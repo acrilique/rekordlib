@@ -1656,11 +1656,7 @@ pub const DeviceExport = struct {
     ) (OpenPdbError || PlaylistTreeError || OpenOLError || error{DatabaseNotFound})!PlaylistTree {
         return switch (try e.readStore()) {
             .pdb => |db| try getPlaylistsDb(e.alloc, db),
-            .ol => |lib| try olPlaylistTree(
-                e.alloc,
-                lib.playlists,
-                if (e.pendingOl()) |store| store.playlists.items else &.{},
-            ),
+            .ol => |lib| try olPlaylistTree(e.alloc, lib.playlists, e.pendingOl()),
         };
     }
 
@@ -4012,6 +4008,85 @@ pub const DeviceExport = struct {
         try appendOlPlaylistMember(store, playlist_id, track_id);
     }
 
+    /// Renames a playlist or a playlist folder; its id, place in the tree
+    /// and entries stay. `node` must name an existing node, else
+    /// `UnknownForeignKey`. The OneLibrary side follows: mirrored when
+    /// the export carries both databases, renamed outright on an OL-only
+    /// export.
+    pub fn renamePlaylistNode(
+        e: *DeviceExport,
+        node: PlaylistNodeId,
+        name: []const u8,
+    ) PlaylistEditError!void {
+        const id = node.int();
+        switch (try e.mutationStore()) {
+            .pdb => |db| {
+                const state = try e.writerState();
+                try e.primeOlStore();
+                if (!state.playlist_nodes.contains(id)) return error.UnknownForeignKey;
+                const old = (try findPlaylistNodeRow(db, id)) orelse return error.UnknownForeignKey;
+                const a = db.arena.allocator();
+                const name_str = try pdb.DeviceSQLString.fromUtf8(a, name);
+                // The renamed row re-enters at the end of the table:
+                // give the siblings distinct ordinals first, so ones an
+                // older writer left tied keep their order.
+                try e.densifyPlaylistSiblingsPdb(db, state, old.parent_id);
+                const boxed = try a.create(pdb.PlaylistTreeNode);
+                boxed.* = old.*;
+                boxed.name = name_str;
+                // Add before remove: a failure past the add cannot lose
+                // the node.
+                var row = pdb.Row{ .playlist_tree_node = boxed };
+                _ = try db.addRow(&row);
+                try db.removeRow(.playlist_tree, @ptrCast(old));
+
+                if (try e.olStore()) |store| {
+                    if (try e.olPlaylistRowMut(store, id)) |ol_row|
+                        ol_row.name = try store.arena.allocator().dupe(u8, name);
+                }
+            },
+            .ol => |store| {
+                if (!store.playlist_is_folder.contains(id)) return error.UnknownForeignKey;
+                const ol_row = (try e.olPlaylistRowMut(store, id)) orelse
+                    return error.UnknownForeignKey;
+                ol_row.name = try store.arena.allocator().dupe(u8, name);
+            },
+        }
+    }
+
+    /// [olTreeRowMut](#rekordlib.device_export.olTreeRowMut) for the
+    /// `playlist` row of `id`.
+    fn olPlaylistRowMut(e: *DeviceExport, store: *OlStore, id: i64) OlMirrorError!?*onelibrary.Playlist {
+        const lib = if (onelibrary.mode == .off) null else try e.openOneLibrary();
+        return olTreeRowMut(onelibrary.Playlist, store, lib, &store.playlists, &store.playlist_updates, id);
+    }
+
+    /// Renumbers the nodes parented to `parent_id` densely from 0 in
+    /// their display order, in place, and leaves the parent's next
+    /// ordinal past them.
+    fn densifyPlaylistSiblingsPdb(
+        e: *DeviceExport,
+        db: *pdb.Database,
+        state: *WriterState,
+        parent_id: u32,
+    ) PlaylistEditError!void {
+        var siblings = std.ArrayList(*pdb.PlaylistTreeNode).empty;
+        defer siblings.deinit(e.alloc);
+        var it = try db.rowsOf(pdb.PlaylistTreeNode);
+        while (try it.next()) |row| {
+            if (row.parent_id == parent_id) try siblings.append(e.alloc, row);
+        }
+        std.mem.sort(*pdb.PlaylistTreeNode, siblings.items, {}, struct {
+            fn before(_: void, a: *pdb.PlaylistTreeNode, b: *pdb.PlaylistTreeNode) bool {
+                return a.sort_order < b.sort_order;
+            }
+        }.before);
+        try state.playlist_child_counts.ensureUnusedCapacity(state.arena.allocator(), 1);
+        for (siblings.items, 0..) |row, i| row.sort_order = @intCast(i);
+        state.playlist_child_counts.getOrPutAssumeCapacity(parent_id).value_ptr.* =
+            .{ .next = @intCast(siblings.items.len) };
+    }
+
     /// Replaces the entries of `playlist` with `ordered`, in that order —
     /// the way to reorder a playlist, or to drop or insert entries at
     /// chosen positions. A track may appear more than once. `playlist`
@@ -4689,6 +4764,7 @@ pub const DeviceExport = struct {
         try olDrain(w, &store.keys);
         try olDrain(w, &store.images);
         try olDrain(w, &store.playlists);
+        try olDrainTreeUpdates(onelibrary.Playlist, w, &store.playlist_updates);
         try olDrain(w, &store.histories);
         try olDrainContents(w, store);
         try olDrainPlaylistPairs(w, &store.playlist_pairs);
@@ -5057,6 +5133,16 @@ pub fn getPlaylistsDb(
     return .{ .arena = arena, .roots = try roots.toOwnedSlice(a) };
 }
 
+/// The playlist-tree row of `id`: its boxed payload, the identity
+/// [pdb.Database.removeRow](#rekordlib.pdb.Database.removeRow) wants.
+fn findPlaylistNodeRow(db: *pdb.Database, id: u32) pdb.RowIterError!?*pdb.PlaylistTreeNode {
+    var it = try db.rowsOf(pdb.PlaylistTreeNode);
+    while (try it.next()) |row| {
+        if (row.id == id) return row;
+    }
+    return null;
+}
+
 fn siblingBefore(_: void, a: *const pdb.PlaylistTreeNode, b: *const pdb.PlaylistTreeNode) bool {
     return a.sort_order < b.sort_order;
 }
@@ -5073,15 +5159,16 @@ pub fn getPlaylistsOl(
     alloc: std.mem.Allocator,
     lib: *const onelibrary.Library,
 ) std.mem.Allocator.Error!PlaylistTree {
-    return olPlaylistTree(alloc, lib.playlists, &.{});
+    return olPlaylistTree(alloc, lib.playlists, null);
 }
 
 /// [getPlaylistsOl](#rekordlib.device_export.getPlaylistsOl) over the
-/// disk rows plus the store's pending ones.
+/// disk rows as the store's unsaved edits leave them — a queued update
+/// standing in for its row — plus the store's pending ones.
 fn olPlaylistTree(
     alloc: std.mem.Allocator,
     disk: []const onelibrary.Playlist,
-    pending: []const onelibrary.Playlist,
+    store: ?*const OlStore,
 ) std.mem.Allocator.Error!PlaylistTree {
     const arena = try alloc.create(std.heap.ArenaAllocator);
     errdefer alloc.destroy(arena);
@@ -5090,7 +5177,15 @@ fn olPlaylistTree(
     const a = arena.allocator();
 
     var groups = OlPlaylistGroups.init(a);
-    for ([_][]const onelibrary.Playlist{ disk, pending }) |rows| for (rows) |*row| {
+    const pending: []const onelibrary.Playlist = if (store) |st| st.playlists.items else &.{};
+    const updates: []const onelibrary.Playlist = if (store) |st| st.playlist_updates.items else &.{};
+    for ([_][]const onelibrary.Playlist{ disk, pending }, 0..) |rows, source| for (rows) |*disk_row| {
+        var row = disk_row;
+        if (source == 0) {
+            for (updates) |*update| {
+                if (update.playlist_id == row.playlist_id) row = update;
+            }
+        }
         const gop = try groups.getOrPut(row.playlist_id_parent orelse 0);
         if (!gop.found_existing) gop.value_ptr.* = .empty;
         try gop.value_ptr.append(a, row);
@@ -6134,6 +6229,11 @@ const OlStore = struct {
     images: std.ArrayListUnmanaged(onelibrary.Image) = .empty,
     contents: std.ArrayListUnmanaged(onelibrary.Content) = .empty,
     playlists: std.ArrayListUnmanaged(onelibrary.Playlist) = .empty,
+    /// Complete replacement rows for `playlist` rows already on disk — a
+    /// rename — rewritten by the next
+    /// [save](#rekordlib.device_export.DeviceExport.save). At most one
+    /// per playlist id.
+    playlist_updates: std.ArrayListUnmanaged(onelibrary.Playlist) = .empty,
     playlist_pairs: std.ArrayListUnmanaged(OlPlaylistPair) = .empty,
     histories: std.ArrayListUnmanaged(onelibrary.History) = .empty,
     history_pairs: std.ArrayListUnmanaged(OlHistoryPair) = .empty,
@@ -6251,6 +6351,7 @@ const OlStore = struct {
             store.images.items.len > 0 or
             store.contents.items.len > 0 or
             store.playlists.items.len > 0 or
+            store.playlist_updates.items.len > 0 or
             store.playlist_pairs.items.len > 0 or
             store.histories.items.len > 0 or
             store.history_pairs.items.len > 0 or
@@ -6300,6 +6401,41 @@ fn olDrain(w: onelibrary.Writer, list: anytype) onelibrary.SqlError!void {
 fn olDrainPlaylistPairs(w: onelibrary.Writer, list: anytype) onelibrary.SqlError!void {
     try w.addAllToPlaylist(list.items);
     list.clearRetainingCapacity();
+}
+
+/// Drains queued whole-row updates of a tree table in one batch,
+/// cleared only after commit.
+fn olDrainTreeUpdates(comptime T: type, w: onelibrary.Writer, list: anytype) onelibrary.SqlError!void {
+    try w.updateAll(T, list.items);
+    list.clearRetainingCapacity();
+}
+
+/// The store's own row of tree table `T` (a `playlist` or `myTag` row)
+/// under `id`, for the caller to edit in place: a pending insert, a
+/// queued update, or — queued by this call — a copy of the disk row.
+/// Null when no such row exists. The pointer is good until the lists
+/// next grow.
+fn olTreeRowMut(
+    comptime T: type,
+    store: *OlStore,
+    lib: ?*const onelibrary.Library,
+    pending: *std.ArrayListUnmanaged(T),
+    updates: *std.ArrayListUnmanaged(T),
+    id: i64,
+) std.mem.Allocator.Error!?*T {
+    const pk = comptime bin.fieldsOf(T)[0].name;
+    for (pending.items) |*row| {
+        if (@field(row, pk) == id) return row;
+    }
+    for (updates.items) |*row| {
+        if (@field(row, pk) == id) return row;
+    }
+    const disk = (lib orelse return null).byId(T, id) orelse return null;
+    const a = store.arena.allocator();
+    var copy = disk.*;
+    if (copy.name) |name| copy.name = try a.dupe(u8, name);
+    try updates.append(a, copy);
+    return &updates.items[updates.items.len - 1];
 }
 
 /// Drains pending history pairs in one batch, cleared only after commit.

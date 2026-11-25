@@ -4542,6 +4542,133 @@ test "OL-only roots remove and re-list playlist entries" {
     try expectPlaylistTracks(&ex, fresh, &.{ two, one, two, one });
 }
 
+fn expectChildNames(nodes: []const device_export.PlaylistNode, want: []const []const u8) !void {
+    try testing.expectEqual(want.len, nodes.len);
+    for (want, nodes) |name, node| try testing.expectEqualStrings(name, switch (node) {
+        .folder => |folder| folder.name,
+        .playlist => |playlist| playlist.name,
+    });
+}
+
+test "playlist nodes can be renamed" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var folder: device_export.PlaylistNodeId = undefined;
+    var first: device_export.PlaylistNodeId = undefined;
+    var second: device_export.PlaylistNodeId = undefined;
+    var track: device_export.TrackId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(tmp_path, io, alloc);
+        defer ex.deinit();
+        track = (try ex.addTrack(.{ .title = "t", .file_path = "/Contents/t.mp3" })).id;
+        folder = try ex.createPlaylistFolder("F", .root);
+        first = try ex.createPlaylist("A", folder);
+        second = try ex.createPlaylist("B", folder);
+        try ex.addTrackToPlaylist(second, track);
+
+        // An unsaved node renames and reads back at once.
+        try ex.renamePlaylistNode(second, "Bee");
+        var tree = try ex.getPlaylists();
+        defer tree.deinit();
+        try expectChildNames(tree.roots[0].folder.children.items, &.{ "A", "Bee" });
+        try ex.save();
+    }
+    {
+        // Older writers left every sibling at sort_order 0: a rename
+        // must not reorder them.
+        var db = try parseExportPdb(alloc, io, tmp_path);
+        defer db.deinit();
+        var it = try db.rowsOf(pdb.PlaylistTreeNode);
+        while (try it.next()) |node| node.sort_order = 0;
+        const image = try db.serialize(alloc);
+        defer alloc.free(image);
+        try tmp.dir.writeFile(io, .{ .sub_path = "PIONEER/rekordbox/export.pdb", .data = image });
+    }
+    {
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+        try ex.renamePlaylistNode(first, "Ay");
+        try ex.renamePlaylistNode(folder, "Folder");
+        try testing.expectError(error.UnknownForeignKey, ex.renamePlaylistNode(.root, "x"));
+        try testing.expectError(error.UnknownForeignKey, ex.renamePlaylistNode(@fromBackingInt(@intCast(999)), "x"));
+        {
+            var tree = try ex.getPlaylists();
+            defer tree.deinit();
+            try expectChildNames(tree.roots, &.{"Folder"});
+            try expectChildNames(tree.roots[0].folder.children.items, &.{ "Ay", "Bee" });
+        }
+        try ex.save();
+    }
+
+    var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+    defer ex.deinit();
+    var tree = try ex.getPlaylists();
+    defer tree.deinit();
+    try expectChildNames(tree.roots, &.{"Folder"});
+    try testing.expectEqual(folder, tree.roots[0].folder.id);
+    try expectChildNames(tree.roots[0].folder.children.items, &.{ "Ay", "Bee" });
+    try testing.expectEqual(first, tree.roots[0].folder.children.items[0].playlist.id);
+    try expectPlaylistTracks(&ex, second, &.{track});
+    // A node created next still lands after its renamed siblings.
+    _ = try ex.createPlaylist("C", folder);
+    var tree2 = try ex.getPlaylists();
+    defer tree2.deinit();
+    try expectChildNames(tree2.roots[0].folder.children.items, &.{ "Ay", "Bee", "C" });
+
+    if (onelibrary.mode == .off) return;
+    const db_path = try tmpOlDbPath(&tmp, alloc);
+    defer alloc.free(db_path);
+    var db = try onelibrary.Db.open(io, db_path);
+    defer db.close();
+    var lib = try onelibrary.Library.load(alloc, db);
+    defer lib.deinit();
+    try testing.expectEqual(@as(usize, 3), lib.playlists.len);
+    try testing.expectEqualStrings("Folder", lib.byId(onelibrary.Playlist, folder.int()).?.name.?);
+    try testing.expectEqualStrings("Ay", lib.byId(onelibrary.Playlist, first.int()).?.name.?);
+    try testing.expectEqualStrings("Bee", lib.byId(onelibrary.Playlist, second.int()).?.name.?);
+    try testing.expectEqual(@as(i64, 1), lib.byId(onelibrary.Playlist, folder.int()).?.attribute.?);
+}
+
+test "OL-only roots rename playlist nodes" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    const saved: device_export.PlaylistNodeId = @fromBackingInt(@intCast(1));
+    {
+        var ex = try device_export.DeviceExport.open(root, io, alloc);
+        defer ex.deinit();
+        const fresh = try ex.createPlaylist("Fresh", .root);
+        try ex.renamePlaylistNode(saved, "renamed");
+        try ex.renamePlaylistNode(saved, "renamed twice");
+        try ex.renamePlaylistNode(fresh, "Fresher");
+        try testing.expectError(error.UnknownForeignKey, ex.renamePlaylistNode(@fromBackingInt(@intCast(999)), "x"));
+        var tree = try ex.getPlaylists();
+        defer tree.deinit();
+        try expectChildNames(tree.roots, &.{ "renamed twice", "Fresher" });
+        try ex.save();
+    }
+    var ex = try device_export.DeviceExport.open(root, io, alloc);
+    defer ex.deinit();
+    var tree = try ex.getPlaylists();
+    defer tree.deinit();
+    try expectChildNames(tree.roots, &.{ "renamed twice", "Fresher" });
+    try testing.expectEqual(saved, tree.roots[0].playlist.id);
+    try expectPlaylistTracks(&ex, saved, &.{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)) });
+}
+
 test "getPlaylistTrackIds returns entries in order" {
     const alloc = testing.allocator;
     const io = testing.io;

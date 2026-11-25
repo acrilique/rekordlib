@@ -118,6 +118,8 @@ defer columns.deinit(alloc);
 
 The result feeds `buildAnalysis` exactly like `buildColumnsFromPcm`'s does. Rolling your own DSP pipeline means filling a `WaveformColumns` (or a whole `Analysis`) yourself.
 
+`renamePlaylistNode` renames a playlist or a folder, keeping its id, its place in the tree and its entries.
+
 A playlist's entries can be changed afterwards. `removeTrackFromPlaylist` drops every entry of one track, and `setPlaylistTracks` replaces the whole list, which is how entries are reordered:
 
 ```zig
