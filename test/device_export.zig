@@ -1491,6 +1491,22 @@ test "create refuses a root that already has an export" {
     );
 }
 
+test "create refuses a root that only has a OneLibrary db" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    try testing.expectError(
+        error.ExportAlreadyExists,
+        device_export.DeviceExport.create(root, io, alloc),
+    );
+}
+
 test "save is byte-stable" {
     const alloc = testing.allocator;
     const io = testing.io;

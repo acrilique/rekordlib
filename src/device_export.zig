@@ -502,7 +502,7 @@ pub const OpenError =
 
 /// Error of [DeviceExport.create](#rekordlib.device_export.DeviceExport.create):
 /// `ExportAlreadyExists` is the exists-guard refusing a root that already
-/// carries a `PIONEER/rekordbox/export.pdb`; the rest is opening the
+/// carries a `PIONEER/rekordbox/export.pdb` or `exportLibrary.db`; the rest is opening the
 /// working directory to pin it, the exists-guard's access check, and
 /// building the in-memory database and setting images.
 pub const CreateError =
@@ -1363,13 +1363,15 @@ pub const DeviceExport = struct {
         errdefer if (dir_path) |p| alloc.free(p);
 
         // Refuse to build over an existing export rather than orphan it.
-        const pdb_path = try layout.exportPdb(alloc);
-        defer alloc.free(pdb_path);
-        if (dir.access(io, pdb_path, .{})) |_| {
-            return error.ExportAlreadyExists;
-        } else |err| switch (err) {
-            error.FileNotFound => {},
-            else => return err,
+        inline for (.{ Layout.exportPdb, Layout.exportLibraryDb }) |path_fn| {
+            const db_path = try path_fn(layout, alloc);
+            defer alloc.free(db_path);
+            if (dir.access(io, db_path, .{})) |_| {
+                return error.ExportAlreadyExists;
+            } else |err| switch (err) {
+                error.FileNotFound => {},
+                else => return err,
+            }
         }
 
         var db = try pdb.Database.create(alloc, .plain, &pdb.standard_table_page_types);
