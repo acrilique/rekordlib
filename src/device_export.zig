@@ -865,6 +865,11 @@ pub const MovePlaylistError = PlaylistEditError || error{CyclicMove};
 /// The tag methods fail for the same reasons as the playlist ones.
 pub const TagError = PlaylistError;
 
+/// Error of the methods that change or remove existing tag rows: the
+/// [TagError](#rekordlib.device_export.TagError) reasons, plus the row
+/// removals.
+pub const TagEditError = TagError || pdb.Database.RemoveRowError;
+
 /// The play-history methods fail for the same reasons as the playlist ones.
 pub const HistoryError = PlaylistError;
 
@@ -1958,6 +1963,12 @@ pub const DeviceExport = struct {
                     else
                         &pending[i - indices.len];
                     if ((row.content_id orelse continue) != track_id) continue;
+                    // A junction on disk the session already removed.
+                    if (i < indices.len) {
+                        if (store) |s| {
+                            if (myTagPairQueued(s.my_tag_pair_deletes.items, row.*)) continue;
+                        }
+                    }
                     // A diverged id outside the u32 tag-id space has no
                     // representation in the returned vocabulary.
                     const tag_id = std.math.cast(u32, row.myTag_id orelse continue) orelse continue;
@@ -4663,6 +4674,74 @@ pub const DeviceExport = struct {
         }
     }
 
+    /// Takes `tags` off `track`: every junction joining the track to one
+    /// of them goes, duplicates included; the tags themselves stay. A
+    /// tag the track does not carry, or an id the export does not know,
+    /// removes nothing. The OneLibrary side follows: a junction that
+    /// never saved is dropped, one in the db is deleted at the next
+    /// [save](#rekordlib.device_export.DeviceExport.save).
+    pub fn removeTagsFromTrack(
+        e: *DeviceExport,
+        track: TrackId,
+        tags: []const TagId,
+    ) TagEditError!void {
+        const track_id = track.int();
+        _ = try e.tagStateMut();
+        try e.primeOlStore();
+        try e.ensureExtLoaded();
+
+        if (e.ext_pdb_state == .loaded) {
+            const db = &e.ext_pdb_state.loaded;
+            var payloads = std.ArrayList(*const anyopaque).empty;
+            defer payloads.deinit(e.alloc);
+            if (try rowsOfOrEmpty(db, pdb.TrackTag)) |rows| {
+                var it = rows;
+                while (try it.next()) |junction| {
+                    if (junction.track_id != track_id) continue;
+                    for (tags) |tag| {
+                        if (junction.tag_id != tag.int()) continue;
+                        try payloads.append(e.alloc, junction);
+                        break;
+                    }
+                }
+            }
+            if (payloads.items.len > 0) e.ext_dirty = true;
+            for (payloads.items) |payload|
+                try db.removeRow(pdb.rowPageType(pdb.TrackTag), payload);
+        }
+
+        const store = (try e.olStore()) orelse return;
+        for (tags) |tag| try e.dropOlMyTagPair(store, .{
+            .myTag_id = tag.int(),
+            .content_id = track_id,
+        });
+    }
+
+    /// Drops one track-to-tag junction from the OL side: pending rows
+    /// never land, and rows the db carries are queued for deletion.
+    fn dropOlMyTagPair(
+        e: *DeviceExport,
+        store: *OlStore,
+        pair: onelibrary.MyTagContent,
+    ) OlMirrorError!void {
+        var kept: usize = 0;
+        for (store.my_tag_pairs.items) |pending| {
+            if (pending.myTag_id == pair.myTag_id and pending.content_id == pair.content_id) continue;
+            store.my_tag_pairs.items[kept] = pending;
+            kept += 1;
+        }
+        store.my_tag_pairs.shrinkRetainingCapacity(kept);
+
+        if (onelibrary.mode == .off) return;
+        if (myTagPairQueued(store.my_tag_pair_deletes.items, pair)) return;
+        const lib = (try e.openOneLibrary()) orelse return;
+        const indices: []const u32 = lib.my_tag_contents_by_content.get(pair.content_id.?) orelse return;
+        for (indices) |i| {
+            if (lib.my_tag_contents[i].myTag_id != pair.myTag_id) continue;
+            return store.my_tag_pair_deletes.append(store.arena.allocator(), pair);
+        }
+    }
+
     /// Resolves `(category_id, label)` to a leaf tag, inserting one when
     /// no scanned or previously created leaf matches. The id, row index,
     /// and leaf position mint before the insert.
@@ -4978,6 +5057,7 @@ pub const DeviceExport = struct {
         try olDrainTreeDeletes(onelibrary.Playlist, w, &store.playlist_deletes);
         try olDrainHistoryPairs(w, &store.history_pairs);
         try olDrain(w, &store.my_tags);
+        try olDrainMyTagPairDeletes(w, store);
         try olDrain(w, &store.my_tag_pairs);
         // Updates and deletes name rows already on disk — ids the
         // monotonic counters never re-emit — so their order against the
@@ -6488,6 +6568,11 @@ const OlStore = struct {
     /// Pending `myTag_content` rows — the row type itself, since the
     /// junction carries nothing the insert derives.
     my_tag_pairs: std.ArrayListUnmanaged(onelibrary.MyTagContent) = .empty,
+    /// `myTag_content` rows already on disk that the next
+    /// [save](#rekordlib.device_export.DeviceExport.save) deletes —
+    /// before the pending ones land, so a junction removed and added
+    /// again survives.
+    my_tag_pair_deletes: std.ArrayListUnmanaged(onelibrary.MyTagContent) = .empty,
     /// Complete replacement rows for `content` rows already on disk,
     /// patched by [updateTrack](#rekordlib.device_export.DeviceExport.updateTrack)
     /// and rewritten by the next
@@ -6601,6 +6686,7 @@ const OlStore = struct {
             store.playlist_rewrites.items.len > 0 or
             store.my_tags.items.len > 0 or
             store.my_tag_pairs.items.len > 0 or
+            store.my_tag_pair_deletes.items.len > 0 or
             store.content_updates.items.len > 0 or
             store.content_deletes.items.len > 0;
     }
@@ -6721,6 +6807,20 @@ fn olTreeRowMut(
     if (copy.name) |name| copy.name = try a.dupe(u8, name);
     try updates.append(a, copy);
     return &updates.items[updates.items.len - 1];
+}
+
+fn myTagPairQueued(deletes: []const onelibrary.MyTagContent, pair: onelibrary.MyTagContent) bool {
+    for (deletes) |queued| {
+        if (queued.myTag_id == pair.myTag_id and queued.content_id == pair.content_id) return true;
+    }
+    return false;
+}
+
+/// Drains the queued junction deletes in one batch, cleared only after
+/// commit.
+fn olDrainMyTagPairDeletes(w: onelibrary.Writer, store: *OlStore) onelibrary.SqlError!void {
+    try w.removeAllFromMyTag(store.my_tag_pair_deletes.items);
+    store.my_tag_pair_deletes.clearRetainingCapacity();
 }
 
 /// Drains pending history pairs in one batch, cleared only after commit.

@@ -146,6 +146,8 @@ const tag_ids = try ex.getTrackTagIds(alloc, track.id);
 defer alloc.free(tag_ids);
 ```
 
+`removeTagsFromTrack` takes tags off a track again, by the ids `getTrackTagIds` returns; the tags themselves stay in the tree.
+
 Reading tags never makes `save` write `exportExt.pdb`.
 
 When the export carries a OneLibrary db (explained in the next section), tags that exist only in its `myTag` tree get the same recovery as tags recovered from `exportExt.pdb`. That covers an export with no `exportExt.pdb` at all, and one whose `exportExt.pdb` is missing tags the OneLibrary db already has. If a tag exists only in the `myTag` tree, its category is validated, its label is deduped, and it gets a new id minted clear of the tree (a minted id is allocated fresh, past every id the tree already uses). The next `save` also writes these tags into the tag database under their own ids, keeping both stores in the shape Rekordbox writes.

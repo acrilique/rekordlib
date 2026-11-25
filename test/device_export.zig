@@ -3035,6 +3035,151 @@ test "tag reads leave exportExt.pdb unwritten" {
     );
 }
 
+fn tagIdByLabel(ex: *device_export.DeviceExport, label: []const u8) !device_export.TagId {
+    var tree = try ex.getTags();
+    defer tree.deinit();
+    for (tree.categories) |category| {
+        for (category.tags) |tag| {
+            if (std.mem.eql(u8, tag.label, label)) return tag.id;
+        }
+    }
+    return error.TestUnexpectedResult;
+}
+
+fn expectTrackTags(
+    ex: *device_export.DeviceExport,
+    track: device_export.TrackId,
+    want: []const device_export.TagId,
+) !void {
+    const got = try ex.getTrackTagIds(testing.allocator, track);
+    defer testing.allocator.free(got);
+    try testing.expectEqualSlices(device_export.TagId, want, got);
+}
+
+test "tags can be taken off a track" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var t1: device_export.TrackId = undefined;
+    var t2: device_export.TrackId = undefined;
+    var category: device_export.TagId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(tmp_path, io, alloc);
+        defer ex.deinit();
+        t1 = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
+        t2 = (try ex.addTrack(.{ .title = "two", .file_path = "/Contents/two.mp3" })).id;
+
+        // Nothing to remove leaves the tag database unwritten.
+        try ex.removeTagsFromTrack(t1, &.{@fromBackingInt(@intCast(999))});
+        try ex.save();
+        try testing.expectError(
+            error.FileNotFound,
+            tmp.dir.access(io, "PIONEER/rekordbox/exportExt.pdb", .{}),
+        );
+
+        category = try ex.createTagCategory("Mood");
+        try ex.addTagsToTrack(t1, category, &.{ "Warm", "Vocal", "Dark" });
+        try ex.addTagsToTrack(t1, category, &.{"Dark"});
+        try ex.addTagsToTrack(t2, category, &.{"Warm"});
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+        const warm = try tagIdByLabel(&ex, "Warm");
+        const vocal = try tagIdByLabel(&ex, "Vocal");
+        const dark = try tagIdByLabel(&ex, "Dark");
+
+        try ex.removeTagsFromTrack(t1, &.{ warm, dark, @fromBackingInt(@intCast(999)) });
+        try expectTrackTags(&ex, t1, &.{vocal});
+        try expectTrackTags(&ex, t2, &.{warm});
+
+        // Removed and added again, the junction survives the save.
+        try ex.addTagsToTrack(t1, category, &.{"Warm"});
+        try expectTrackTags(&ex, t1, &.{ vocal, warm });
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+        const warm = try tagIdByLabel(&ex, "Warm");
+        const vocal = try tagIdByLabel(&ex, "Vocal");
+        _ = try tagIdByLabel(&ex, "Dark");
+        try expectTrackTags(&ex, t1, &.{ vocal, warm });
+        try expectTrackTags(&ex, t2, &.{warm});
+    }
+    {
+        var ext = try openSavedExtDb(&tmp, io, alloc);
+        defer ext.deinit();
+        var rows = try collectExtRows(alloc, &ext);
+        defer rows.deinit(alloc);
+        try testing.expectEqual(@as(usize, 4), rows.tags.items.len);
+        try testing.expectEqual(@as(usize, 3), rows.track_tags.items.len);
+    }
+
+    if (onelibrary.mode == .off) return;
+    const db_path = try tmpOlDbPath(&tmp, alloc);
+    defer alloc.free(db_path);
+    var db = try onelibrary.Db.open(io, db_path);
+    defer db.close();
+    var lib = try onelibrary.Library.load(alloc, db);
+    defer lib.deinit();
+    try testing.expectEqual(@as(usize, 4), lib.my_tags.len);
+    try testing.expectEqual(@as(usize, 3), lib.my_tag_contents.len);
+}
+
+test "OL-only roots take tags off a track" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    const track: device_export.TrackId = @fromBackingInt(@intCast(1));
+    var category: device_export.TagId = undefined;
+    {
+        var ex = try device_export.DeviceExport.open(root, io, alloc);
+        defer ex.deinit();
+        category = try ex.createTagCategory("Mood");
+        try ex.addTagsToTrack(track, category, &.{ "Warm", "Hazy" });
+        const hazy = try tagIdByLabel(&ex, "Hazy");
+        const warm = try tagIdByLabel(&ex, "Warm");
+        // A junction that never saved.
+        try ex.removeTagsFromTrack(track, &.{hazy});
+        try expectTrackTags(&ex, track, &.{warm});
+        try ex.addTagsToTrack(track, category, &.{"Hazy"});
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(root, io, alloc);
+        defer ex.deinit();
+        const hazy = try tagIdByLabel(&ex, "Hazy");
+        const warm = try tagIdByLabel(&ex, "Warm");
+        try expectTrackTags(&ex, track, &.{ warm, hazy });
+
+        // Junctions on disk: one goes, one goes and comes back.
+        try ex.removeTagsFromTrack(track, &.{ warm, hazy });
+        try expectTrackTags(&ex, track, &.{});
+        try ex.addTagsToTrack(track, category, &.{"Warm"});
+        try expectTrackTags(&ex, track, &.{warm});
+        try ex.save();
+    }
+    var ex = try device_export.DeviceExport.open(root, io, alloc);
+    defer ex.deinit();
+    try expectTrackTags(&ex, track, &.{try tagIdByLabel(&ex, "Warm")});
+    _ = try tagIdByLabel(&ex, "Hazy");
+    try testing.expectEqual(@as(usize, 1), (try ex.openOneLibrary()).?.my_tag_contents.len);
+}
+
 test "add tags rejects unknown track" {
     const alloc = testing.allocator;
     const io = testing.io;
