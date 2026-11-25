@@ -1643,20 +1643,104 @@ pub const Writer = struct {
     /// failure rolls the whole batch back; a `content_id` no row carries
     /// updates nothing and is not an error.
     pub fn updateAllContents(self: Writer, rows: []const Content) SqlError!void {
+        return self.updateAll(Content, rows);
+    }
+
+    /// [updateAllContents](#rekordlib.onelibrary.Writer.updateAllContents)
+    /// for any keyed [write_tables](#rekordlib.onelibrary.write_tables)
+    /// family — a renamed or moved playlist node, a renamed my-tag: every
+    /// column of each row is rewritten by primary key, atomically.
+    pub fn updateAll(self: Writer, comptime T: type, rows: []const T) SqlError!void {
         if (rows.len == 0) return;
         var tx = try Tx.begin(self.db);
         errdefer tx.deinit();
-        var stmt = try self.db.prepare(comptime updateSql("content", Content));
+        var stmt = try self.db.prepare(comptime updateSql(tableOf(T), T));
         defer stmt.finalize();
+        const pk = comptime pkOf(T);
         for (rows) |row| {
-            inline for (bin.fieldsOf(Content), 1..) |f, i|
+            inline for (bin.fieldsOf(T), 1..) |f, i|
                 try bindCell(stmt, i, @field(row, f.name));
             // The WHERE key binds last: the primary key again.
-            try bindCell(
-                stmt,
-                bin.fieldsOf(Content).len + 1,
-                row.content_id,
-            );
+            try bindCell(stmt, bin.fieldsOf(T).len + 1, @field(row, pk));
+            if ((try stmt.step()) != .done) return error.Sqlite;
+            try stmt.resetAndClear();
+        }
+        try tx.commit();
+    }
+
+    /// Removes many tree rows of `T` — [Playlist](#rekordlib.onelibrary.Playlist),
+    /// [History](#rekordlib.onelibrary.History), or
+    /// [MyTag](#rekordlib.onelibrary.MyTag) — with the junction rows
+    /// naming them, all atomically. Only the listed ids go: the schema
+    /// carries no FK, so a folder's or category's children are the
+    /// caller's to list.
+    pub fn deleteCascadeAll(self: Writer, comptime T: type, ids: []const i64) SqlError!void {
+        if (ids.len == 0) return;
+        const table = comptime tableOf(T);
+        const pk = comptime pkOf(T);
+        const junction = comptime junctionOf(T);
+        var tx = try Tx.begin(self.db);
+        errdefer tx.deinit();
+        const sqls = [_][:0]const u8{
+            "DELETE FROM " ++ junction ++ " WHERE " ++ pk ++ " = ?1;",
+            "DELETE FROM " ++ table ++ " WHERE " ++ pk ++ " = ?1;",
+        };
+        inline for (sqls) |sql| {
+            var stmt = try self.db.prepare(sql);
+            defer stmt.finalize();
+            for (ids) |id| {
+                try stmt.bindInt(1, id);
+                if ((try stmt.step()) != .done) return error.Sqlite;
+                try stmt.resetAndClear();
+            }
+        }
+        try tx.commit();
+    }
+
+    /// Replaces the whole membership of many playlists atomically: each
+    /// item — a struct carrying `playlist_id` and a `content_ids` slice
+    /// — loses its `playlist_content` rows and gains one per content id,
+    /// numbered densely from 1 in slice order. The shape behind removing
+    /// or reordering entries: the caller states the list it wants.
+    pub fn replaceAllPlaylistContents(self: Writer, items: anytype) SqlError!void {
+        if (items.len == 0) return;
+        var tx = try Tx.begin(self.db);
+        errdefer tx.deinit();
+        var clear = try self.db.prepare("DELETE FROM playlist_content WHERE playlist_id = ?1;");
+        defer clear.finalize();
+        var add = try self.db.prepare(
+            "INSERT INTO playlist_content (playlist_id, content_id, sequenceNo) VALUES (?1, ?2, ?3);",
+        );
+        defer add.finalize();
+        for (items) |item| {
+            try clear.bindInt(1, item.playlist_id);
+            if ((try clear.step()) != .done) return error.Sqlite;
+            try clear.resetAndClear();
+            for (item.content_ids, 1..) |content_id, sequence_no| {
+                try add.bindInt(1, item.playlist_id);
+                try add.bindInt(2, content_id);
+                try add.bindInt(3, @intCast(sequence_no));
+                if ((try add.step()) != .done) return error.Sqlite;
+                try add.resetAndClear();
+            }
+        }
+        try tx.commit();
+    }
+
+    /// Removes many track-to-tag junctions atomically: every
+    /// `myTag_content` row matching a pair's `myTag_id` and `content_id`
+    /// goes, duplicates included. Pairs with a null id match nothing.
+    pub fn removeAllFromMyTag(self: Writer, pairs: []const MyTagContent) SqlError!void {
+        if (pairs.len == 0) return;
+        var tx = try Tx.begin(self.db);
+        errdefer tx.deinit();
+        var stmt = try self.db.prepare(
+            "DELETE FROM myTag_content WHERE myTag_id = ?1 AND content_id = ?2;",
+        );
+        defer stmt.finalize();
+        for (pairs) |pair| {
+            try stmt.bindInt(1, pair.myTag_id orelse continue);
+            try stmt.bindInt(2, pair.content_id orelse continue);
             if ((try stmt.step()) != .done) return error.Sqlite;
             try stmt.resetAndClear();
         }
@@ -1800,6 +1884,17 @@ fn tableOf(comptime T: type) []const u8 {
         if (T == t.row) return t.table;
     }
     @compileError("Writer does not write " ++ @typeName(T));
+}
+
+/// The junction table whose rows name a tree row of `T` by `T`'s primary
+/// key column.
+fn junctionOf(comptime T: type) []const u8 {
+    return switch (T) {
+        Playlist => "playlist_content",
+        History => "history_content",
+        MyTag => "myTag_content",
+        else => @compileError(@typeName(T) ++ " has no junction table"),
+    };
 }
 
 /// The primary-key column of a row type — the first field, which every

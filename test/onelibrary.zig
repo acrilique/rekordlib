@@ -796,6 +796,77 @@ test "O3 mutate: playlist append is dense and 1-based" {
     try testing.expectEqual(@as(i64, 2), lib.playlist_contents[entries[1]].sequenceNo.?);
 }
 
+test "O3 mutate: tree rows update, delete with their junctions, and re-list" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const db_path = try tmpDbPath(&tmp, alloc, "onelibrary.db");
+    defer alloc.free(db_path);
+    var w = try onelibrary.Writer.create(io, db_path, .{ .plaintext = true, .created_date = "2026-08-23" });
+    defer w.db.close();
+
+    for ([_]i64{ 1, 2, 3 }) |id| try w.insertContent(.{ .content_id = id });
+    try w.insertAll(&[_]onelibrary.Playlist{
+        .{ .playlist_id = 1, .sequenceNo = 0, .name = "keep", .attribute = 0, .playlist_id_parent = 0 },
+        .{ .playlist_id = 2, .sequenceNo = 1, .name = "drop", .attribute = 0, .playlist_id_parent = 0 },
+    });
+    for ([_]i64{ 1, 2, 3 }) |id| _ = try w.addContentToPlaylist(1, id);
+    _ = try w.addContentToPlaylist(2, 1);
+    try w.insertAll(&[_]onelibrary.History{
+        .{ .history_id = 1, .sequenceNo = 0, .name = "HISTORY 001", .attribute = 0, .history_id_parent = 0 },
+    });
+    _ = try w.addContentToHistory(1, 1);
+    try w.insertAll(&[_]onelibrary.MyTag{
+        .{ .myTag_id = 1, .sequenceNo = 0, .name = "Genre", .attribute = 1, .myTag_id_parent = 0 },
+        .{ .myTag_id = 2, .sequenceNo = 0, .name = "House", .attribute = 0, .myTag_id_parent = 1 },
+        .{ .myTag_id = 3, .sequenceNo = 1, .name = "Techno", .attribute = 0, .myTag_id_parent = 1 },
+    });
+    try w.insertAll(&[_]onelibrary.MyTagContent{
+        .{ .myTag_id = 2, .content_id = 1 },
+        .{ .myTag_id = 2, .content_id = 1 },
+        .{ .myTag_id = 2, .content_id = 2 },
+        .{ .myTag_id = 3, .content_id = 1 },
+    });
+
+    try w.updateAll(onelibrary.Playlist, &.{
+        .{ .playlist_id = 1, .sequenceNo = 4, .name = "kept", .attribute = 0, .playlist_id_parent = 0 },
+    });
+    try w.updateAll(onelibrary.MyTag, &.{
+        .{ .myTag_id = 2, .sequenceNo = 0, .name = "Deep House", .attribute = 0, .myTag_id_parent = 1 },
+    });
+    const Rewrite = struct { playlist_id: i64, content_ids: []const i64 };
+    try w.replaceAllPlaylistContents(&[_]Rewrite{.{ .playlist_id = 1, .content_ids = &.{ 3, 1 } }});
+    try w.deleteCascadeAll(onelibrary.Playlist, &.{2});
+    try w.deleteCascadeAll(onelibrary.History, &.{1});
+    try w.removeAllFromMyTag(&.{.{ .myTag_id = 2, .content_id = 1 }});
+    try w.deleteCascadeAll(onelibrary.MyTag, &.{3});
+
+    var lib = try onelibrary.Library.load(alloc, w.db);
+    defer lib.deinit();
+
+    try testing.expectEqual(@as(usize, 1), lib.playlists.len);
+    try testing.expectEqualStrings("kept", lib.playlists[0].name.?);
+    try testing.expectEqual(@as(i64, 4), lib.playlists[0].sequenceNo.?);
+    try testing.expectEqual(@as(usize, 2), lib.playlist_contents.len);
+    const entries = lib.playlist_contents_by_playlist.get(1).?;
+    try testing.expectEqual(@as(i64, 3), lib.playlist_contents[entries[0]].content_id.?);
+    try testing.expectEqual(@as(i64, 1), lib.playlist_contents[entries[0]].sequenceNo.?);
+    try testing.expectEqual(@as(i64, 1), lib.playlist_contents[entries[1]].content_id.?);
+    try testing.expectEqual(@as(i64, 2), lib.playlist_contents[entries[1]].sequenceNo.?);
+
+    try testing.expectEqual(@as(usize, 0), lib.histories.len);
+    try testing.expectEqual(@as(usize, 0), lib.history_contents.len);
+
+    try testing.expectEqual(@as(usize, 2), lib.my_tags.len);
+    try testing.expectEqualStrings("Deep House", lib.byId(onelibrary.MyTag, 2).?.name.?);
+    try testing.expectEqual(@as(usize, 1), lib.my_tag_contents.len);
+    try testing.expectEqual(@as(i64, 2), lib.my_tag_contents[0].content_id.?);
+    try testing.expectEqual(@as(i64, 3), try w.numberOfContents());
+}
+
 test "O3 mutate: history rows insert and append dense from 1" {
     if (onelibrary.mode == .off) return;
     const alloc = testing.allocator;
