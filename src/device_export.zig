@@ -356,14 +356,14 @@ pub const Settings = struct {
 pub fn SettingPatch(comptime kind: SettingKind) type {
     const Payload = SettingPayload(kind);
     comptime var n: usize = 0;
-    for (@typeInfo(Payload).@"struct".fields) |field| {
+    for (bin.fieldsOf(Payload)) |field| {
         if (!std.mem.startsWith(u8, field.name, "unknown")) n += 1;
     }
     var names: [n][]const u8 = undefined;
     var types: [n]type = undefined;
-    var attrs: [n]std.builtin.Type.StructField.Attributes = undefined;
+    var attrs: [n]std.builtin.Type.Struct.FieldAttributes = undefined;
     var i: usize = 0;
-    for (@typeInfo(Payload).@"struct".fields) |field| {
+    for (bin.fieldsOf(Payload)) |field| {
         if (std.mem.startsWith(u8, field.name, "unknown")) continue;
         names[i] = field.name;
         types[i] = ?field.type;
@@ -402,7 +402,7 @@ pub const SettingsPatch = struct {
 pub fn wholeSetting(payload: anytype) SettingPatch(settingKindOf(@TypeOf(payload))) {
     const Patch = SettingPatch(settingKindOf(@TypeOf(payload)));
     var patch: Patch = .{};
-    inline for (@typeInfo(Patch).@"struct".fields) |field| {
+    inline for (bin.fieldsOf(Patch)) |field| {
         @field(patch, field.name) = @field(payload, field.name);
     }
     return patch;
@@ -616,7 +616,7 @@ pub const HistoryId = enum(u32) {
 
     /// The underlying integer.
     pub fn int(id: HistoryId) u32 {
-        return @intFromEnum(id);
+        return @backingInt(id);
     }
 };
 
@@ -628,7 +628,7 @@ pub const HistoryId = enum(u32) {
 /// thin: it names no row on its own, it just keeps ids from compiling
 /// against each other (a
 /// [PlaylistNodeId](#rekordlib.device_export.PlaylistNodeId) where a
-/// track id is wanted, say). Any integer names a track: `@enumFromInt`
+/// track id is wanted, say). Any integer names a track: `@fromBackingInt`
 /// builds one, [int](#rekordlib.device_export.TrackId.int) reads it
 /// back.
 pub const TrackId = enum(u32) {
@@ -636,7 +636,7 @@ pub const TrackId = enum(u32) {
 
     /// The underlying integer.
     pub fn int(id: TrackId) u32 {
-        return @intFromEnum(id);
+        return @backingInt(id);
     }
 };
 
@@ -654,7 +654,7 @@ pub const PlaylistNodeId = enum(u32) {
 
     /// The underlying integer.
     pub fn int(id: PlaylistNodeId) u32 {
-        return @intFromEnum(id);
+        return @backingInt(id);
     }
 };
 
@@ -669,7 +669,7 @@ pub const TagId = enum(u32) {
 
     /// The underlying integer.
     pub fn int(id: TagId) u32 {
-        return @intFromEnum(id);
+        return @backingInt(id);
     }
 };
 
@@ -1516,7 +1516,7 @@ pub const DeviceExport = struct {
         var merged: Payload = pending orelse
             (try loadSettingFile(Payload, e.io, e.dir, e.alloc, e.layout, filename)) orelse
             Payload{};
-        inline for (@typeInfo(SettingPatch(kind)).@"struct".fields) |field| {
+        inline for (bin.fieldsOf(SettingPatch(kind))) |field| {
             if (@field(patch, field.name)) |value| @field(merged, field.name) = value;
         }
         return merged;
@@ -1703,7 +1703,7 @@ pub const DeviceExport = struct {
                     }
                 }.before);
                 const ids = try alloc.alloc(TrackId, entries.items.len);
-                for (entries.items, ids) |entry, *id| id.* = @enumFromInt(entry.track_id);
+                for (entries.items, ids) |entry, *id| id.* = @fromBackingInt(@intCast(entry.track_id));
                 return ids;
             },
             .ol => |lib| {
@@ -1724,7 +1724,7 @@ pub const DeviceExport = struct {
                     if (olIdQueued(deletes, content_id)) continue;
                     // A diverged id outside the u32 track-id space has no
                     // representation in the returned vocabulary.
-                    try ids.append(alloc, @enumFromInt(std.math.cast(u32, content_id) orelse continue));
+                    try ids.append(alloc, @fromBackingInt(@intCast(std.math.cast(u32, content_id) orelse continue)));
                 }
                 return ids.toOwnedSlice(alloc);
             },
@@ -1771,7 +1771,7 @@ pub const DeviceExport = struct {
                     }
                 }.before);
                 const ids = try alloc.alloc(TrackId, entries.items.len);
-                for (entries.items, ids) |entry, *id| id.* = @enumFromInt(entry.track_id);
+                for (entries.items, ids) |entry, *id| id.* = @fromBackingInt(@intCast(entry.track_id));
                 return ids;
             },
             .ol => |lib| {
@@ -1792,7 +1792,7 @@ pub const DeviceExport = struct {
                     if (olIdQueued(deletes, content_id)) continue;
                     // A diverged id outside the u32 track-id space has no
                     // representation in the returned vocabulary.
-                    try ids.append(alloc, @enumFromInt(std.math.cast(u32, content_id) orelse continue));
+                    try ids.append(alloc, @fromBackingInt(@intCast(std.math.cast(u32, content_id) orelse continue)));
                 }
                 return ids.toOwnedSlice(alloc);
             },
@@ -2110,7 +2110,7 @@ pub const DeviceExport = struct {
             .genre_id = genre_id orelse 0,
             .label_id = label_id orelse 0,
             .key_id = key_id orelse 0,
-            .color_id = @intFromEnum(row.color),
+            .color_id = @backingInt(row.color),
             .image_id = image_id,
             .djComment = try a.dupe(u8, track.comment),
             .rating = row.rating,
@@ -2121,7 +2121,7 @@ pub const DeviceExport = struct {
             .path = try a.dupe(u8, track.file_path),
             .fileName = try a.dupe(u8, track.filename),
             .fileSize = row.file_size,
-            .fileType = @intFromEnum(row.file_type),
+            .fileType = @backingInt(row.file_type),
             .bitrate = row.bitrate,
             .bitDepth = row.sample_depth,
             .samplingRate = row.sample_rate,
@@ -2219,7 +2219,7 @@ pub const DeviceExport = struct {
         const state = try e.writerStateMut();
         if (track.file_path.len > 0) {
             if (state.tracks_by_path.get(track.file_path)) |id|
-                return .{ .id = @enumFromInt(id), .is_new = false };
+                return .{ .id = @fromBackingInt(@intCast(id)), .is_new = false };
         }
         try e.primeOlStore();
 
@@ -2284,7 +2284,7 @@ pub const DeviceExport = struct {
         for (anlz_files) |slot| if (slot) |file|
             e.pending_anlz.appendAssumeCapacity(file);
 
-        return .{ .id = @enumFromInt(track_id), .is_new = true };
+        return .{ .id = @fromBackingInt(@intCast(track_id)), .is_new = true };
     }
 
     /// The OL-only body of
@@ -2310,7 +2310,7 @@ pub const DeviceExport = struct {
             if (try e.olContentIdByPath(store, track.file_path)) |id| {
                 const existing = std.math.cast(u32, id) orelse
                     return error.IdSpaceExhausted;
-                return .{ .id = @enumFromInt(existing), .is_new = false };
+                return .{ .id = @fromBackingInt(@intCast(existing)), .is_new = false };
             }
         }
 
@@ -2391,7 +2391,7 @@ pub const DeviceExport = struct {
         for (anlz_files) |slot| if (slot) |file|
             e.pending_anlz.appendAssumeCapacity(file);
 
-        return .{ .id = @enumFromInt(content_id), .is_new = true };
+        return .{ .id = @fromBackingInt(@intCast(content_id)), .is_new = true };
     }
 
     /// Updates track `id` with the non-null fields of `patch`. Null
@@ -3654,7 +3654,7 @@ pub const DeviceExport = struct {
         name: []const u8,
         parent: PlaylistNodeId,
     ) PlaylistError!PlaylistNodeId {
-        return @enumFromInt(try e.createPlaylistNode(name, parent.int(), true));
+        return @fromBackingInt(@intCast(try e.createPlaylistNode(name, parent.int(), true)));
     }
 
     /// Creates a playlist — a leaf node holding tracks through
@@ -3671,7 +3671,7 @@ pub const DeviceExport = struct {
         name: []const u8,
         parent: PlaylistNodeId,
     ) PlaylistError!PlaylistNodeId {
-        return @enumFromInt(try e.createPlaylistNode(name, parent.int(), false));
+        return @fromBackingInt(@intCast(try e.createPlaylistNode(name, parent.int(), false)));
     }
 
     /// Inserts the node row and records it in the writer state. The name
@@ -3828,10 +3828,10 @@ pub const DeviceExport = struct {
         e: *DeviceExport,
         name: []const u8,
     ) HistoryError!HistoryId {
-        return @enumFromInt(switch (try e.mutationStore()) {
+        return @fromBackingInt(@intCast(switch (try e.mutationStore()) {
             .pdb => |db| try e.createHistoryPlaylistPdb(db, name),
             .ol => |store| try createHistoryPlaylistOl(store, name),
-        });
+        }));
     }
 
     /// The pdb-backed body of [createHistoryPlaylist](#rekordlib.device_export.DeviceExport.createHistoryPlaylist).
@@ -3973,7 +3973,7 @@ pub const DeviceExport = struct {
 
         if (try e.olStore()) |store|
             try mirrorMyTagRow(store, name, id, position, true, 0);
-        return @enumFromInt(id);
+        return @fromBackingInt(@intCast(id));
     }
 
     /// Associates `labels` with `track` under `category` in the tag
@@ -4587,7 +4587,7 @@ fn buildTree(
             if (done.folder) |folder| {
                 const parent = &levels.items[levels.items.len - 1];
                 try parent.nodes.append(a, .{ .folder = .{
-                    .id = @enumFromInt(folder.id),
+                    .id = @fromBackingInt(@intCast(folder.id)),
                     .name = folder.name,
                     .children = done.nodes,
                 } });
@@ -4609,7 +4609,7 @@ fn buildTree(
             });
         } else {
             const name = try node.name.utf8(a);
-            try top.nodes.append(a, .{ .playlist = .{ .id = @enumFromInt(node.id), .name = name } });
+            try top.nodes.append(a, .{ .playlist = .{ .id = @fromBackingInt(@intCast(node.id)), .name = name } });
         }
     }
     return roots;
@@ -4720,7 +4720,7 @@ pub fn getHistoryPlaylistsDb(
     errdefer sessions.deinit(a);
     while (try it.next()) |row| {
         try sessions.append(a, .{
-            .id = @enumFromInt(row.id),
+            .id = @fromBackingInt(@intCast(row.id)),
             .name = try decodeOrEmpty(row.name, a),
         });
     }
@@ -4752,7 +4752,7 @@ pub fn getHistoryPlaylistsOl(
     errdefer sessions.deinit(a);
     for (rows.items) |row| {
         try sessions.append(a, .{
-            .id = @enumFromInt(@as(u32, @intCast(row.history_id))),
+            .id = @fromBackingInt(@intCast(@as(u32, @intCast(row.history_id)))),
             .name = try a.dupe(u8, row.name orelse ""),
         });
     }
@@ -4803,7 +4803,7 @@ fn buildTreeOl(
             if (done.folder) |folder| {
                 const parent = &levels.items[levels.items.len - 1];
                 try parent.nodes.append(a, .{ .folder = .{
-                    .id = @enumFromInt(folder.id),
+                    .id = @fromBackingInt(@intCast(folder.id)),
                     .name = folder.name,
                     .children = done.nodes,
                 } });
@@ -4826,7 +4826,7 @@ fn buildTreeOl(
             });
         } else {
             const name = try a.dupe(u8, node.name orelse "");
-            try top.nodes.append(a, .{ .playlist = .{ .id = @enumFromInt(id), .name = name } });
+            try top.nodes.append(a, .{ .playlist = .{ .id = @fromBackingInt(@intCast(id)), .name = name } });
         }
     }
     return roots;
@@ -5043,7 +5043,7 @@ fn fillTrackView(
 ) TrackViewError!TrackView {
     const s = row.offsets.inner;
     var v: TrackView = .{
-        .id = @enumFromInt(row.id),
+        .id = @fromBackingInt(@intCast(row.id)),
         .title = try decodeOrEmpty(s.title, a),
         .artist = dimName(&dims.artists, row.artist_id),
         .album = dimName(&dims.albums, row.album_id),
@@ -5113,7 +5113,7 @@ fn fillTrackViewOl(
     c: *const onelibrary.Content,
 ) std.mem.Allocator.Error!TrackView {
     var v: TrackView = .{
-        .id = @enumFromInt(olScalar(u32, c.content_id)),
+        .id = @fromBackingInt(@intCast(olScalar(u32, c.content_id))),
         .title = try olDupeOrEmpty(a, c.title),
         .artist = try olDimName(lib, a, onelibrary.Artist, c.artist_id_artist),
         .album = try olDimName(lib, a, onelibrary.Album, c.album_id),
@@ -5184,15 +5184,15 @@ fn olScalar(comptime T: type, v: ?i64) T {
     return std.math.cast(T, v orelse 0) orelse 0;
 }
 
-/// An OL enum column — the mirror's `@intFromEnum` inverted, degrading
+/// An OL enum column — the mirror's `@backingInt` inverted, degrading
 /// NULL or an out-of-range value to `default`. The open (`_`) enums make
 /// every in-range value representable; degradation only covers what the
 /// backing integer cannot hold.
 fn olEnumValue(comptime E: type, default: E, v: ?i64) E {
     const I = @typeInfo(E).@"enum".tag_type;
-    const raw = std.math.cast(I, v orelse @intFromEnum(default)) orelse
-        @intFromEnum(default);
-    return @enumFromInt(raw);
+    const raw = std.math.cast(I, v orelse @backingInt(default)) orelse
+        @backingInt(default);
+    return @fromBackingInt(@intCast(raw));
 }
 
 /// A dimension name resolved through the library's id-keyed rows; a NULL
@@ -5317,7 +5317,7 @@ fn applyTrackPatchToContent(
     if (patch.sample_depth) |v| c.bitDepth = v;
     if (patch.sample_rate) |v| c.samplingRate = v;
     if (patch.file_size) |v| c.fileSize = v;
-    if (patch.file_type) |v| c.fileType = @intFromEnum(v);
+    if (patch.file_type) |v| c.fileType = @backingInt(v);
     if (patch.autoload_hotcues) |v| c.isHotCueAutoLoadOn = if (v) 1 else 0;
 
     if (patch.artist) |v|
@@ -5410,7 +5410,7 @@ fn applyTrackPatchToContentOl(
     if (patch.sample_depth) |v| c.bitDepth = v;
     if (patch.sample_rate) |v| c.samplingRate = v;
     if (patch.file_size) |v| c.fileSize = v;
-    if (patch.file_type) |v| c.fileType = @intFromEnum(v);
+    if (patch.file_type) |v| c.fileType = @backingInt(v);
     if (patch.autoload_hotcues) |v| c.isHotCueAutoLoadOn = if (v) 1 else 0;
 
     if (patch.artist) |v|
@@ -5950,7 +5950,7 @@ fn dropJunctionsForContent(list: anytype, content_id: i64) void {
 /// library snapshot it came from.
 fn dupeContent(a: std.mem.Allocator, src: *const onelibrary.Content) std.mem.Allocator.Error!onelibrary.Content {
     var c = src.*;
-    inline for (@typeInfo(onelibrary.Content).@"struct".fields) |f| {
+    inline for (bin.fieldsOf(onelibrary.Content)) |f| {
         if (f.type == ?[]const u8) {
             if (@field(c, f.name)) |v| @field(c, f.name) = try a.dupe(u8, v);
         }

@@ -619,7 +619,7 @@ pub fn OffsetArrayContainer(comptime T: type) type {
 /// mapping slots to fields in declaration order, which is the wire slot
 /// order. Zero-field types are allowed, with `Item` of `void`.
 fn OffsetItemsOf(comptime T: type, comptime Item: type) type {
-    const fields = std.meta.fields(T);
+    const fields = bin.fieldsOf(T);
     for (fields) |field| {
         if (field.type != Item)
             @compileError(
@@ -1013,7 +1013,7 @@ fn rowFieldKind(comptime T: type) RowFieldKind {
 /// its offset width.
 fn validateRowType(comptime T: type) void {
     comptime {
-        const fields = std.meta.fields(T);
+        const fields = bin.fieldsOf(T);
         for (fields, 0..) |field, i| {
             if (!isOffsetContainer(field.type)) continue;
             for (fields[0..i]) |prev| {
@@ -1031,7 +1031,7 @@ fn validateRowType(comptime T: type) void {
 fn fixedLen(comptime T: type) usize {
     return comptime blk: {
         var len: usize = 0;
-        for (std.meta.fields(T)) |field| {
+        for (bin.fieldsOf(T)) |field| {
             switch (rowFieldKind(field.type)) {
                 .int => len += bin.intBytes(field.type),
                 .@"enum" => len += bin.intBytes(@typeInfo(field.type).@"enum".tag_type),
@@ -1057,7 +1057,7 @@ pub fn decodeRow(comptime T: type, c: *bin.Cursor) RowDecodeError!T {
     errdefer {
         if (c.alloc) |alloc| rowDeinit(T, &row, alloc);
     }
-    inline for (std.meta.fields(T)) |field| {
+    inline for (bin.fieldsOf(T)) |field| {
         switch (comptime rowFieldKind(field.type)) {
             .offset_container => {
                 @field(row, field.name) = try field.type.decode(
@@ -1070,9 +1070,9 @@ pub fn decodeRow(comptime T: type, c: *bin.Cursor) RowDecodeError!T {
             .int => @field(row, field.name) = try c.takeInt(field.type, .little),
             .@"enum" => {
                 const en = @typeInfo(field.type).@"enum";
-                if (en.is_exhaustive)
+                if (en.mode == .exhaustive)
                     @compileError("decodeRow: enum fields must be non-exhaustive, `" ++ @typeName(field.type) ++ "` is not");
-                @field(row, field.name) = @enumFromInt(try c.takeInt(en.tag_type, .little));
+                @field(row, field.name) = @fromBackingInt(@intCast(try c.takeInt(en.tag_type, .little)));
             },
         }
     }
@@ -1083,7 +1083,7 @@ pub fn decodeRow(comptime T: type, c: *bin.Cursor) RowDecodeError!T {
 /// Writes the fields of `row` in declaration order; see
 /// [decodeRow](#rekordlib.pdb.decodeRow) for the supported field types.
 pub fn encodeRow(comptime T: type, row: *const T, e: *bin.Emitter) RowEncodeError!void {
-    inline for (std.meta.fields(T)) |field| {
+    inline for (bin.fieldsOf(T)) |field| {
         switch (comptime rowFieldKind(field.type)) {
             .offset_container => try @field(row.*, field.name).encode(
                 e,
@@ -1094,7 +1094,7 @@ pub fn encodeRow(comptime T: type, row: *const T, e: *bin.Emitter) RowEncodeErro
             .int => try e.putInt(field.type, @field(row.*, field.name), .little),
             .@"enum" => try e.putInt(
                 @typeInfo(field.type).@"enum".tag_type,
-                @intFromEnum(@field(row.*, field.name)),
+                @backingInt(@field(row.*, field.name)),
                 .little,
             ),
         }
@@ -1106,7 +1106,7 @@ pub fn encodeRow(comptime T: type, row: *const T, e: *bin.Emitter) RowEncodeErro
 /// sizes.
 pub fn rowHeapBytesRequired(comptime T: type, row: *const T) u32 {
     var total: u32 = @intCast(fixedLen(T));
-    inline for (std.meta.fields(T)) |field| {
+    inline for (bin.fieldsOf(T)) |field| {
         switch (comptime rowFieldKind(field.type)) {
             .offset_container => total += @field(row.*, field.name).heapBytesRequired(
                 OffsetSize.fromSubtype(@field(row.*, "subtype")),
@@ -1121,7 +1121,7 @@ pub fn rowHeapBytesRequired(comptime T: type, row: *const T) u32 {
 /// Field-by-field equality: strings and offset-array containers through
 /// their `eql`, everything else by value.
 pub fn rowEql(comptime T: type, a: *const T, b: *const T) bool {
-    inline for (std.meta.fields(T)) |field| {
+    inline for (bin.fieldsOf(T)) |field| {
         switch (comptime rowFieldKind(field.type)) {
             .offset_container, .string => {
                 if (!@field(a.*, field.name).eql(@field(b.*, field.name))) return false;
@@ -1136,7 +1136,7 @@ pub fn rowEql(comptime T: type, a: *const T, b: *const T) bool {
 
 /// Frees the row's strings and offset-array containers.
 pub fn rowDeinit(comptime T: type, row: *T, alloc: std.mem.Allocator) void {
-    inline for (std.meta.fields(T)) |field| {
+    inline for (bin.fieldsOf(T)) |field| {
         switch (comptime rowFieldKind(field.type)) {
             .offset_container, .string => @field(row.*, field.name).deinit(alloc),
             .int, .@"enum" => {},
@@ -1412,7 +1412,7 @@ pub const TrackStrings = struct {
     /// Path of the file.
     file_path: DeviceSQLString = DeviceSQLString.empty(),
 
-    pub const offset_count = std.meta.fields(@This()).len;
+    pub const offset_count = bin.fieldsOf(@This()).len;
     pub const OffsetItem = DeviceSQLString;
 };
 
@@ -1569,7 +1569,7 @@ fn rowMatchesPageType(
         return db_type == .plain and T.page_type == page_type;
     } else {
         return db_type == .ext and
-            @intFromEnum(page_type) == @intFromEnum(T.ext_page_type);
+            @backingInt(page_type) == @backingInt(T.ext_page_type);
     }
 }
 
@@ -1579,7 +1579,7 @@ fn rowMatchesPageType(
 /// against page headers (see [DatabaseType](#rekordlib.pdb.DatabaseType)).
 pub fn rowPageType(comptime T: type) PageType {
     if (@hasDecl(T, "page_type")) return T.page_type;
-    return @enumFromInt(@intFromEnum(T.ext_page_type));
+    return @fromBackingInt(@intCast(@backingInt(T.ext_page_type)));
 }
 
 /// A table row: one of the row types below, boxed behind a pointer, so
@@ -1624,7 +1624,7 @@ pub const Row = union(enum) {
         db_type: DatabaseType,
     ) RowDecodeError!Row {
         const alloc = c.alloc orelse return bin.ReadError.OutOfMemory;
-        return inline for (std.meta.fields(Row)) |field| {
+        return inline for (bin.fieldsOf(Row)) |field| {
             if (rowMatchesPageType(RowPayload(field.type), page_type, db_type)) {
                 const payload = try alloc.create(RowPayload(field.type));
                 errdefer alloc.destroy(payload);
@@ -1687,7 +1687,7 @@ fn RowPayload(comptime boxed: type) type {
 // database type: `Row.decode` dispatches on first match, so a duplicate
 // would silently parse one type's bytes as another.
 comptime {
-    const fields = std.meta.fields(Row);
+    const fields = bin.fieldsOf(Row);
     for (fields, 0..) |a, i| {
         const a_type = RowPayload(a.type);
         for (fields[i + 1 ..]) |b| {
@@ -1696,7 +1696,7 @@ comptime {
                 if (@hasDecl(a_type, "page_type") and @hasDecl(b_type, "page_type"))
                     a_type.page_type == b_type.page_type
                 else if (@hasDecl(a_type, "ext_page_type") and @hasDecl(b_type, "ext_page_type"))
-                    @intFromEnum(a_type.ext_page_type) == @intFromEnum(b_type.ext_page_type)
+                    @backingInt(a_type.ext_page_type) == @backingInt(b_type.ext_page_type)
                 else
                     false;
             if (clash)
@@ -2119,7 +2119,7 @@ pub const Header = struct {
 
     /// Finds the first table whose page type equals `page_type`, or null.
     /// Ext callers pass the raw colliding value, e.g.
-    /// `@enumFromInt(@intFromEnum(ExtPageType.tag))`.
+    /// `@fromBackingInt(@backingInt(ExtPageType.tag))`.
     pub fn findTable(header: *const Header, page_type: PageType) ?*const Table {
         return findTableIn(header.tables, page_type);
     }
@@ -3159,7 +3159,7 @@ pub const RowIterator = struct {
 /// are [RowIterError](#rekordlib.pdb.RowIterError).
 pub fn RowIter(comptime T: type) type {
     const field_name = comptime name: {
-        for (std.meta.fields(Row)) |field| {
+        for (bin.fieldsOf(Row)) |field| {
             if (RowPayload(field.type) == T) break :name field.name;
         }
         @compileError("RowIter: " ++ @typeName(T) ++ " is not a Row payload type");
@@ -3304,13 +3304,13 @@ pub fn padTrackCommentToMinimum(
 /// indexes 9, 10, 14, 15, and 18 hold currently-unknown page types that
 /// must stay in place or CDJ players crash.
 pub const standard_table_page_types = [20]PageType{
-    .tracks,          .genres,          .artists,
-    .albums,          .labels,          .keys,
-    .colors,          .playlist_tree,   .playlist_entries,
-    @enumFromInt(9),  @enumFromInt(10), .history_playlists,
-    .history_entries, .artwork,         @enumFromInt(14),
-    @enumFromInt(15), .columns,         .menu,
-    @enumFromInt(18), .history,
+    .tracks,                       .genres,                       .artists,
+    .albums,                       .labels,                       .keys,
+    .colors,                       .playlist_tree,                .playlist_entries,
+    @fromBackingInt(@intCast(9)),  @fromBackingInt(@intCast(10)), .history_playlists,
+    .history_entries,              .artwork,                      @fromBackingInt(@intCast(14)),
+    @fromBackingInt(@intCast(15)), .columns,                      .menu,
+    @fromBackingInt(@intCast(18)), .history,
 };
 
 /// The two-entry table order of a fresh `exportExt.pdb`, for
@@ -3318,8 +3318,8 @@ pub const standard_table_page_types = [20]PageType{
 /// the wire values that mean albums and labels in a plain database (see
 /// [ExtPageType](#rekordlib.pdb.ExtPageType)).
 pub const ext_table_page_types = [2]PageType{
-    @enumFromInt(@intFromEnum(ExtPageType.tag)),
-    @enumFromInt(@intFromEnum(ExtPageType.track_tag)),
+    @fromBackingInt(@intCast(@backingInt(ExtPageType.tag))),
+    @fromBackingInt(@intCast(@backingInt(ExtPageType.track_tag))),
 };
 
 /// The default menu rows rekordbox inserts into a new export, in row
@@ -3350,7 +3350,7 @@ const default_menus = [_]struct {
     .{ .category_id = 17, .content_pointer = 5, .unknown = 99, .visibility = .visible, .sort_order = 5 },
     .{ .category_id = 19, .content_pointer = 22, .unknown = 99, .visibility = .visible, .sort_order = 6 },
     .{ .category_id = 20, .content_pointer = 18, .unknown = 99, .visibility = .visible, .sort_order = 7 },
-    .{ .category_id = 27, .content_pointer = 26, .unknown = 99, .visibility = @enumFromInt(2), .sort_order = 8 },
+    .{ .category_id = 27, .content_pointer = 26, .unknown = 99, .visibility = @fromBackingInt(@intCast(2)), .sort_order = 8 },
     .{ .category_id = 24, .content_pointer = 17, .unknown = 99, .visibility = .visible, .sort_order = 9 },
     .{ .category_id = 22, .content_pointer = 27, .unknown = 99, .visibility = .visible, .sort_order = 10 },
 };
@@ -3358,7 +3358,7 @@ const default_menus = [_]struct {
 /// The [Row](#rekordlib.pdb.Row) variant holding a `*T` payload.
 fn rowOf(comptime T: type, payload: *T) Row {
     const tag = comptime blk: {
-        for (std.meta.fields(Row)) |field| {
+        for (bin.fieldsOf(Row)) |field| {
             if (RowPayload(field.type) == T) break :blk field.name;
         }
         @compileError("rowOf: no Row variant holds " ++ @typeName(T));

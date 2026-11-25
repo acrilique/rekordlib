@@ -88,16 +88,16 @@ test "empty file roundtrips" {
     defer alloc.free(again);
     try testing.expectEqualSlices(u8, out, again);
     // The `PMAI` file header is derived on write.
-    try testing.expectEqual(@as(u32, @intFromEnum(anlz.Kind.file)), std.mem.readInt(u32, again[0..4], .big));
+    try testing.expectEqual(@as(u32, @backingInt(anlz.Kind.file)), std.mem.readInt(u32, again[0..4], .big));
 }
 
 test "derived headers roundtrip through content size" {
     // Port of rekordcrate's header_for_section_roundtrips_through_content_size:
     // the derived header of a section without preamble is `size` 12 and
     // `total_size` 12 + content, which the size accessors invert.
-    const content = [_]u8{0} ** 100;
+    const content: [100]u8 = @splat(0);
     const plain = try anlz.sectionHeader(.{ .unknown = .{
-        .kind = @enumFromInt(anlz.fourcc("PQT2")),
+        .kind = @fromBackingInt(@intCast(anlz.fourcc("PQT2"))),
         .content_data = &content,
     } });
     try testing.expectEqual(@as(u32, 12), plain.size);
@@ -118,7 +118,7 @@ test "unknown section kinds roundtrip verbatim" {
     const path_raw = [6]u8{ 0x00, '/', 0x00, 'a', 0x00, 0x00 };
     var unknown_content = [6]u8{ 1, 2, 3, 4, 5, 6 };
     const sections = [_]anlz.Content{
-        .{ .unknown = .{ .kind = @enumFromInt(anlz.fourcc("PQT2")), .header_data = &.{ 0xAA, 0xBB }, .content_data = &unknown_content } },
+        .{ .unknown = .{ .kind = @fromBackingInt(@intCast(anlz.fourcc("PQT2"))), .header_data = &.{ 0xAA, 0xBB }, .content_data = &unknown_content } },
         .{ .path = .{ .path = .{ .raw = &path_raw } } },
     };
 
@@ -130,7 +130,7 @@ test "unknown section kinds roundtrip verbatim" {
     var parsed = try anlz.Anlz.parse(alloc, out);
     defer parsed.deinit();
     try testing.expectEqual(@as(usize, 2), parsed.sections.len);
-    try testing.expectEqual(@as(u32, 0x50515432), @intFromEnum(parsed.sections[0].unknown.kind));
+    try testing.expectEqual(@as(u32, 0x50515432), @backingInt(parsed.sections[0].unknown.kind));
     const unknown = parsed.sections[0].unknown;
     try testing.expectEqualSlices(u8, &.{ 0xAA, 0xBB }, unknown.header_data);
     try testing.expectEqualSlices(u8, &unknown_content, unknown.content_data);
@@ -181,16 +181,16 @@ test "parse rejects sections with inconsistent sizes" {
 
     // Path whose stored length does not match the section content size:
     // prefix says 6 bytes, the section reserves 14.
-    var path_preamble = [_]u8{0} ** 4;
+    var path_preamble: [4]u8 = @splat(0);
     std.mem.writeInt(u32, path_preamble[0..4], 6, .big);
-    const path_section = try buildRawSection(alloc, .path, &path_preamble, &([_]u8{0} ** 14));
+    const path_section = try buildRawSection(alloc, .path, &path_preamble, &@as([14]u8, @splat(0)));
     defer alloc.free(path_section);
     const path_file = try buildRawFile(alloc, &test_file_header_data, path_section);
     defer alloc.free(path_file);
     try testing.expectError(error.InvalidFormat, anlz.Anlz.parse(alloc, path_file));
 
     // Extended cue list with a nonzero unknown field.
-    var ext_preamble = [_]u8{0} ** 8;
+    var ext_preamble: [8]u8 = @splat(0);
     std.mem.writeInt(u32, ext_preamble[0..4], 1, .big);
     std.mem.writeInt(u16, ext_preamble[6..8], 1, .big);
     const ext_body = try buildRawSection(alloc, .extended_cue_list, &ext_preamble, &.{});
@@ -200,18 +200,18 @@ test "parse rejects sections with inconsistent sizes" {
     try testing.expectError(error.UnexpectedValue, anlz.Anlz.parse(alloc, ext_file));
 
     // Song structure with an entry size other than 24.
-    var pssi_preamble = [_]u8{0} ** 20;
+    var pssi_preamble: [20]u8 = @splat(0);
     std.mem.writeInt(u32, pssi_preamble[0..4], 23, .big);
     std.mem.writeInt(u16, pssi_preamble[4..6], 1, .big);
     std.mem.writeInt(u16, pssi_preamble[6..8], 1, .big); // unencrypted mood
-    const pssi_body = try buildRawSection(alloc, .song_structure, &pssi_preamble, &([_]u8{0} ** 24));
+    const pssi_body = try buildRawSection(alloc, .song_structure, &pssi_preamble, &@as([24]u8, @splat(0)));
     defer alloc.free(pssi_body);
     const pssi_file = try buildRawFile(alloc, &test_file_header_data, pssi_body);
     defer alloc.free(pssi_file);
     try testing.expectError(error.UnexpectedValue, anlz.Anlz.parse(alloc, pssi_file));
 
     // Waveform detail with an entry size other than 1.
-    var pwv3_preamble = [_]u8{0} ** 12;
+    var pwv3_preamble: [12]u8 = @splat(0);
     std.mem.writeInt(u32, pwv3_preamble[0..4], 2, .big);
     const pwv3_body = try buildRawSection(alloc, .waveform_detail, &pwv3_preamble, &.{});
     defer alloc.free(pwv3_body);
@@ -221,7 +221,7 @@ test "parse rejects sections with inconsistent sizes" {
 
     // Waveform detail whose unknown preamble field is not the constant found
     // in all known files.
-    var pwv3_preamble2 = [_]u8{0} ** 12;
+    var pwv3_preamble2: [12]u8 = @splat(0);
     std.mem.writeInt(u32, pwv3_preamble2[0..4], 1, .big);
     std.mem.writeInt(u32, pwv3_preamble2[8..12], 1, .big);
     const pwv3_body2 = try buildRawSection(alloc, .waveform_detail, &pwv3_preamble2, &.{});
@@ -231,11 +231,11 @@ test "parse rejects sections with inconsistent sizes" {
     try testing.expectError(error.UnexpectedValue, anlz.Anlz.parse(alloc, pwv3_file2));
 
     // Song structure whose phrase count does not match the content size.
-    var pssi_preamble2 = [_]u8{0} ** 20;
+    var pssi_preamble2: [20]u8 = @splat(0);
     std.mem.writeInt(u32, pssi_preamble2[0..4], 24, .big);
     std.mem.writeInt(u16, pssi_preamble2[4..6], 2, .big);
     std.mem.writeInt(u16, pssi_preamble2[6..8], 1, .big);
-    const pssi_body2 = try buildRawSection(alloc, .song_structure, &pssi_preamble2, &([_]u8{0} ** 24));
+    const pssi_body2 = try buildRawSection(alloc, .song_structure, &pssi_preamble2, &@as([24]u8, @splat(0)));
     defer alloc.free(pssi_body2);
     const pssi_file2 = try buildRawFile(alloc, &test_file_header_data, pssi_body2);
     defer alloc.free(pssi_file2);
@@ -247,7 +247,7 @@ test "parse rejects non-canonical header sizes" {
 
     // Beat grid whose header size is 20 instead of the canonical 24; the
     // total size is consistent, so only the size check catches it.
-    const beat_grid = try buildRawSection(alloc, .beat_grid, &([_]u8{0} ** 12), &.{});
+    const beat_grid = try buildRawSection(alloc, .beat_grid, &@as([12]u8, @splat(0)), &.{});
     defer alloc.free(beat_grid);
     std.mem.writeInt(u32, beat_grid[4..8], 20, .big);
     const grid_file = try buildRawFile(alloc, &test_file_header_data, beat_grid);
@@ -255,9 +255,9 @@ test "parse rejects non-canonical header sizes" {
     try testing.expectError(error.UnexpectedValue, anlz.Anlz.parse(alloc, grid_file));
 
     // Cue list whose single entry announces a total length other than 56.
-    var preamble = [_]u8{0} ** 12;
+    var preamble: [12]u8 = @splat(0);
     std.mem.writeInt(u16, preamble[6..8], 1, .big); // one cue
-    var entry = [_]u8{0} ** 57;
+    var entry: [57]u8 = @splat(0);
     std.mem.writeInt(u32, entry[0..4], anlz.fourcc("PCPT"), .big);
     std.mem.writeInt(u32, entry[4..8], 16, .big);
     std.mem.writeInt(u32, entry[8..12], 57, .big);
@@ -979,7 +979,7 @@ test "column stats build drives the analyzer laws" {
     // ratio ladder, the PWV5 share law, the PWV7 envelope quantizers, the
     // span-max PWV4, and the two calibrated preview ladders.
     const alloc = testing.allocator;
-    const bands = [_]anlz.Band{.{ .low = 10, .mid = 20, .high = 30 }} ** 150;
+    const bands: [150]anlz.Band = @splat(.{ .low = 10, .mid = 20, .high = 30 });
 
     const columns = try anlz.buildColumnsFromBands(alloc, &bands);
     defer columns.deinit(alloc);
@@ -1036,7 +1036,7 @@ test "column stats previews aggregate their spans" {
     // every preview tier (the old midpoint resampler missed it), and the
     // PWAV/PWV2 calibration maps the loudest span to 23/13.
     const alloc = testing.allocator;
-    var bands = [_]anlz.Band{.{ .low = 10, .mid = 10, .high = 10 }} ** 12000;
+    var bands: [12000]anlz.Band = @splat(.{ .low = 10, .mid = 10, .high = 10 });
     bands[3] = .{ .low = 200, .mid = 200, .high = 200 }; // span 0, not its midpoint (column 5)
     const columns = try anlz.buildColumnsFromBands(alloc, &bands);
     defer columns.deinit(alloc);
@@ -1091,7 +1091,7 @@ test "column stats Band.peak drives the mono heights" {
     // peaks supplied, the band-max fallback's uniform rendering gives way
     // to the real amplitude ratio (quadratic law: band max 100 against a
     // 255 peak codes 4).
-    var bands = [_]anlz.Band{.{ .low = 100, .mid = 100, .high = 100 }} ** 40;
+    var bands: [40]anlz.Band = @splat(.{ .low = 100, .mid = 100, .high = 100 });
     const cols_fb = try anlz.buildColumnsFromBands(alloc, &bands);
     defer cols_fb.deinit(alloc);
     bands[20] = .{ .low = 100, .mid = 100, .high = 100, .peak = 255 };
@@ -1108,7 +1108,7 @@ test "column stats Band.peak drives the mono heights" {
 
 test "column stats PWV7 envelope decays like the analyzer" {
     const alloc = testing.allocator;
-    var bands = [_]anlz.Band{.{}} ** 600;
+    var bands: [600]anlz.Band = @splat(.{});
     bands[0] = .{ .high = 255 };
     const columns = try anlz.buildColumnsFromBands(alloc, &bands);
     defer columns.deinit(alloc);
@@ -1142,7 +1142,7 @@ test "column stats silence encodes the analyzer floors" {
     // PWAV (2, 5) / PWV2 1, PWV3 is (0, 7), PWV5 colors (7, 7, 7) with
     // height 0, and only PWV4/PWV6/PWV7 are all zero — `anlz.Silence`.
     const alloc = testing.allocator;
-    const bands = [_]anlz.Band{.{}} ** 64;
+    const bands: [64]anlz.Band = @splat(.{});
     const columns = try anlz.buildColumnsFromBands(alloc, &bands);
     defer columns.deinit(alloc);
     try testing.expectEqual(anlz.WaveformPreviewColumn{ .height = 0, .whiteness = 7 }, columns.detail_mono[7]);
@@ -1198,7 +1198,7 @@ test "built anlz input assembles consistently" {
     // cue list.
     const alloc = testing.allocator;
     const sr: u32 = 44_100;
-    const bands = [_]anlz.Band{.{ .low = 50, .mid = 100, .high = 150 }} ** 150;
+    const bands: [150]anlz.Band = @splat(.{ .low = 50, .mid = 100, .high = 150 });
     const markers = [_]anlz.BeatMarker{
         .{ .index = 1, .sample_offset = 0.0 },
         .{ .index = 5, .sample_offset = 60.0 / 120.0 * @as(f64, @floatFromInt(sr)) * 4.0 },
@@ -1235,7 +1235,7 @@ test "built anlz input serializes and re-parses" {
     // end.
     const alloc = testing.allocator;
     const sr: u32 = 44_100;
-    const bands = [_]anlz.Band{.{ .low = 50, .mid = 100, .high = 150 }} ** 150;
+    const bands: [150]anlz.Band = @splat(.{ .low = 50, .mid = 100, .high = 150 });
     const markers = [_]anlz.BeatMarker{
         .{ .index = 1, .sample_offset = 0.0 },
         .{ .index = 5, .sample_offset = 60.0 / 120.0 * @as(f64, @floatFromInt(sr)) * 4.0 },
@@ -1834,7 +1834,7 @@ test "buildColumnsFromPcm reproduces the fixtures byte-for-byte" {
 test "buildColumnsFromPcm encodes digital silence exactly like the analyzer" {
     // A short all-zero track reproduces every section's silence encoding.
     const alloc = testing.allocator;
-    const zeros = [_]f32{0} ** 11025; // 0.25 s
+    const zeros: [11025]f32 = @splat(0); // 0.25 s
     var analysis = try anlz.buildColumnsFromPcm(alloc, .{ .planar = .{
         .left = &zeros,
         .right = &zeros,
@@ -1876,7 +1876,7 @@ test "buildColumnsFromPcm encodes digital silence exactly like the analyzer" {
 
 test "buildColumnsFromPcm requires stereo" {
     const alloc = testing.allocator;
-    const zeros = [_]f32{0} ** 128;
+    const zeros: [128]f32 = @splat(0);
     try testing.expectError(error.ChannelMismatch, anlz.buildColumnsFromPcm(alloc, .{ .planar = .{
         .left = &zeros,
         .right = zeros[0..64],

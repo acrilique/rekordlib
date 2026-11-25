@@ -78,7 +78,7 @@ pub fn Setting(comptime Data: type) type {
             const unknown = try c.takeInt(u16, .little);
             if (unknown != 0) return error.UnexpectedValue;
             if (!c.atEnd()) return error.InvalidFormat;
-            const expected = std.hash.crc.Crc16Xmodem.hash(buf[checksumOffset() .. data_offset + data_len]);
+            const expected = std.hash.crc.@"CRC-16/XMODEM".hash(buf[checksumOffset() .. data_offset + data_len]);
             if (checksum != expected) return error.ChecksumMismatch;
             return .{
                 .brand = brand,
@@ -102,7 +102,7 @@ pub fn Setting(comptime Data: type) type {
             try e.putInt(u16, s.unknown, .little);
             // The range is relative to where this setting starts in the
             // emitter, so appending to a non-empty emitter works too.
-            const crc = std.hash.crc.Crc16Xmodem.hash(e.written()[start + checksumOffset() .. checksum_at]);
+            const crc = std.hash.crc.@"CRC-16/XMODEM".hash(e.written()[start + checksumOffset() .. checksum_at]);
             e.patchIntAt(checksum_at, u16, crc, .little);
         }
 
@@ -949,7 +949,7 @@ pub const MixerIndicatorBrightness = enum(u8) {
 
 fn stringField(comptime s: []const u8) [string_field_len]u8 {
     comptime std.debug.assert(s.len < string_field_len);
-    var field = [_]u8{0} ** string_field_len;
+    var field: [string_field_len]u8 = @splat(0);
     @memcpy(field[0..s.len], s);
     return field;
 }

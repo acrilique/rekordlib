@@ -64,7 +64,7 @@ test "mysetting default roundtrip" {
 
 test "devsetting unknown enum values roundtrip verbatim" {
     var s = setting.Setting(setting.DevSetting).default();
-    s.data.key_display_format = @enumFromInt(0x7F);
+    s.data.key_display_format = @fromBackingInt(@intCast(0x7F));
     try expectRoundtripVerbatim(s);
 }
 
@@ -73,8 +73,8 @@ test "mysetting unknown fields and enum values roundtrip verbatim" {
     s.data.unknown1 = .{ 1, 2, 3, 4, 5, 6, 7, 8 };
     s.data.unknown2 = 0xAA;
     s.data.unknown3 = .{ 0x5A, 0xA5, 0x5A };
-    s.data.language = @enumFromInt(0x7F);
-    s.data.tempo_range = @enumFromInt(0x00);
+    s.data.language = @fromBackingInt(@intCast(0x7F));
+    s.data.tempo_range = @fromBackingInt(@intCast(0x00));
     try expectRoundtripVerbatim(s);
 }
 
@@ -89,14 +89,14 @@ test "djmmysetting default roundtrip" {
 test "mysetting2 unknown fields and enum values roundtrip verbatim" {
     var s = setting.Setting(setting.MySetting2).default();
     s.data.unknown2 = 0xAA;
-    s.data.waveform = @enumFromInt(0x7F);
+    s.data.waveform = @fromBackingInt(@intCast(0x7F));
     try expectRoundtripVerbatim(s);
 }
 
 test "djmmysetting unknown fields and enum values roundtrip verbatim" {
     var s = setting.Setting(setting.DJMMySetting).default();
     s.data.unknown1 = .{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
-    s.data.midi_channel = @enumFromInt(0x7F);
+    s.data.midi_channel = @fromBackingInt(@intCast(0x7F));
     // The five setting-like bytes newer exports carry in `unknown2`.
     s.data.unknown2[0..5].* = .{ 0x80, 0x82, 0x84, 0x81, 0x81 };
     try expectRoundtripVerbatim(s);

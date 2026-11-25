@@ -1,7 +1,8 @@
 const std = @import("std");
 const testing = std.testing;
 
-const onelibrary = @import("rekordlib").onelibrary;
+const rekordlib = @import("rekordlib");
+const onelibrary = rekordlib.onelibrary;
 const testutil = @import("util.zig");
 
 /// Copies the with_anlz `exportLibrary.db` into a temp dir (the WAL-persisted
@@ -540,7 +541,7 @@ fn expectSchemaEql(a: onelibrary.Db, b: onelibrary.Db) !void {
 fn expectTableEql(comptime T: type, expected: []const T, actual: []const T) !void {
     try testing.expectEqual(expected.len, actual.len);
     for (expected, actual) |*e, *a| {
-        inline for (@typeInfo(T).@"struct".fields) |f| {
+        inline for (rekordlib.bin.fieldsOf(T)) |f| {
             const ev = @field(e, f.name);
             const av = @field(a, f.name);
             switch (f.type) {

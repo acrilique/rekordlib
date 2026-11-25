@@ -77,7 +77,7 @@ test "non-ascii string roundtrips as ucs2le" {
 }
 
 test "too long string is rejected" {
-    const humongous = [_]u8{'A'} ** 65536;
+    const humongous: [65536]u8 = @splat('A');
     try testing.expectError(
         error.TooLong,
         pdb.DeviceSQLString.fromUtf8(testing.allocator, &humongous),
@@ -308,7 +308,7 @@ test "heap bytes and alignment" {
     try testing.expectEqual(@as(u16, 4), ucs2.requiredAlignment());
 
     // Long-form ASCII bodies need no alignment either.
-    const long_ascii_bytes = [_]u8{'a'} ** 127;
+    const long_ascii_bytes: [127]u8 = @splat('a');
     var long_ascii = try pdb.DeviceSQLString.fromUtf8(alloc, &long_ascii_bytes);
     defer long_ascii.deinit(alloc);
     try testing.expect(std.meta.activeTag(long_ascii.long) == .ascii);
@@ -838,11 +838,11 @@ test "page header roundtrips and validates its constants" {
     try bin.validateConstantFields(pdb.PageHeader, header);
 
     // Unknown page types roundtrip verbatim.
-    var page_type_bytes = [_]u8{0} ** 0x20;
+    var page_type_bytes: [0x20]u8 = @splat(0);
     page_type_bytes[8] = 0x63;
     var c2 = bin.Cursor.init(&page_type_bytes);
     const exotic = try bin.takeStruct(&c2, pdb.PageHeader, .little);
-    try testing.expectEqual(@as(u32, 0x63), @intFromEnum(exotic.page_type));
+    try testing.expectEqual(@as(u32, 0x63), @backingInt(exotic.page_type));
 
     // A nonzero magic or unknown2 is rejected.
     try testing.expectError(
@@ -936,7 +936,7 @@ test "index page content pads to capacity with empty entries and zeros" {
     for (0..1004) |_| {
         try testing.expect((try bin.takeStruct(&c, pdb.IndexEntry, .little)).isEmpty());
     }
-    try testing.expectEqualSlices(u8, &([_]u8{0} ** 20), try c.takeBytes(20));
+    try testing.expectEqualSlices(u8, &@as([20]u8, @splat(0)), try c.takeBytes(20));
     try testing.expect(c.atEnd());
 }
 
@@ -959,7 +959,7 @@ test "database parse rejects a page size off the index entry grid" {
     // quantize their entries at 4-byte strides, so a file with this page
     // size could be parsed but never saved whole — it must fail at the
     // trust boundary instead of saving back silently emptied.
-    var buf = [_]u8{0} ** 4097;
+    var buf: [4097]u8 = @splat(0);
     std.mem.writeInt(u32, buf[4..8], 4097, .little);
     std.mem.writeInt(u32, buf[16..20], 5, .little);
     std.mem.writeInt(u32, buf[20..24], 1, .little);
@@ -1128,8 +1128,8 @@ test "tag page fixture parses with known field values" {
     const header = try bin.takeStruct(&c, pdb.PageHeader, .little);
     try testing.expectEqual(@as(u32, 8), header.page_index);
     try testing.expectEqual(
-        @intFromEnum(pdb.ExtPageType.tag),
-        @intFromEnum(header.page_type),
+        @backingInt(pdb.ExtPageType.tag),
+        @backingInt(header.page_type),
     );
     try testing.expectEqual(@as(u32, 20), header.next_page);
     try testing.expectEqual(@as(u32, 2), header.unknown1);
@@ -1204,8 +1204,8 @@ test "track tag page fixture parses with known field values" {
     const header = try bin.takeStruct(&c, pdb.PageHeader, .little);
     try testing.expectEqual(@as(u32, 10), header.page_index);
     try testing.expectEqual(
-        @intFromEnum(pdb.ExtPageType.track_tag),
-        @intFromEnum(header.page_type),
+        @backingInt(pdb.ExtPageType.track_tag),
+        @backingInt(header.page_type),
     );
     try testing.expectEqual(@as(u32, 21), header.next_page);
     try testing.expectEqual(@as(u32, 54), header.unknown1);
@@ -1455,7 +1455,7 @@ test "num_rows database row counts per table" {
     // page is kept raw and written back verbatim.
     try testing.expectError(
         error.UnparsedPage,
-        countTableRows(&db, @enumFromInt(18)),
+        countTableRows(&db, @fromBackingInt(@intCast(18))),
     );
 }
 
@@ -2050,7 +2050,7 @@ test "row decode dispatches by page type" {
     var c4 = bin.Cursor.initAlloc(alloc, e.written());
     try testing.expectError(
         error.NotImplemented,
-        pdb.Row.decode(&c4, @enumFromInt(0x63), .plain),
+        pdb.Row.decode(&c4, @fromBackingInt(@intCast(0x63)), .plain),
     );
     var c5 = bin.Cursor.initAlloc(alloc, e.written());
     try testing.expectError(
@@ -2112,14 +2112,14 @@ test "row decode gates plain and ext dispatch by database type" {
     var c3 = bin.Cursor.initAlloc(alloc, te.written());
     var tag = try pdb.Row.decode(
         &c3,
-        @enumFromInt(@intFromEnum(pdb.ExtPageType.tag)),
+        @fromBackingInt(@intCast(@backingInt(pdb.ExtPageType.tag))),
         .ext,
     );
     defer tag.deinit(alloc);
     try testing.expect(std.meta.activeTag(tag) == .tag);
     try testing.expectEqual(
-        @intFromEnum(pdb.ExtPageType.tag),
-        @intFromEnum(tag.pageType()),
+        @backingInt(pdb.ExtPageType.tag),
+        @backingInt(tag.pageType()),
     );
     var c4 = bin.Cursor.initAlloc(alloc, te.written());
     try testing.expectError(error.InvalidFormat, pdb.Row.decode(&c4, .albums, .plain));
@@ -2408,7 +2408,7 @@ test "data page decode rejects malformed pages" {
         );
     }
     {
-        var c = bin.Cursor.init(&([_]u8{0} ** 8));
+        var c = bin.Cursor.init(&@as([8]u8, @splat(0)));
         try testing.expectError(
             error.UnexpectedValue,
             pdb.DataPageContent.decode(&c, alloc, 0x28, .{ .packed_row_counts = .{ .num_rows = 1 } }, .plain),
@@ -2417,7 +2417,7 @@ test "data page decode rejects malformed pages" {
 
     // More row groups than the page holds on write.
     {
-        var many = [_]pdb.RowGroup{.{}} ** 2;
+        var many: [2]pdb.RowGroup = @splat(.{});
         const content = pdb.DataPageContent{ .row_groups = &many };
         var e = bin.Emitter.init(alloc);
         defer e.deinit();

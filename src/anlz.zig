@@ -263,7 +263,7 @@ pub const CueList = struct {
 
     fn parse(c: *bin.Cursor, alloc: std.mem.Allocator, header: Header) ParseError!CueList {
         if (header.size != header_size) return error.UnexpectedValue;
-        const list_type: CueListType = @enumFromInt(try c.takeInt(u32, .big));
+        const list_type: CueListType = @fromBackingInt(@intCast(try c.takeInt(u32, .big)));
         const unknown = try c.takeInt(u16, .big);
         const len_cues = try c.takeInt(u16, .big);
         const memory_count = try c.takeInt(u32, .big);
@@ -286,7 +286,7 @@ pub const CueList = struct {
     }
 
     fn writeTo(cl: *const CueList, e: *bin.Emitter) WriteError!void {
-        try e.putInt(u32, @intFromEnum(cl.list_type), .big);
+        try e.putInt(u32, @backingInt(cl.list_type), .big);
         try e.putInt(u16, cl.unknown, .big);
         try e.putInt(u16, try narrow(u16, cl.cues.len), .big);
         try e.putInt(u32, try narrow(u32, derivedMemoryCount(cl.list_type, cl.cues.len)), .big);
@@ -527,7 +527,7 @@ pub const ExtendedCueList = struct {
 
     fn parse(c: *bin.Cursor, alloc: std.mem.Allocator, header: Header) ParseError!ExtendedCueList {
         if (header.size != header_size) return error.UnexpectedValue;
-        const list_type: CueListType = @enumFromInt(try c.takeInt(u32, .big));
+        const list_type: CueListType = @fromBackingInt(@intCast(try c.takeInt(u32, .big)));
         const len_cues = try c.takeInt(u16, .big);
         const unknown = try c.takeInt(u16, .big);
         try bin.validateConstantFields(ExtendedCueList, .{ .list_type = list_type, .unknown = unknown });
@@ -546,7 +546,7 @@ pub const ExtendedCueList = struct {
     }
 
     fn writeTo(cl: *const ExtendedCueList, e: *bin.Emitter) WriteError!void {
-        try e.putInt(u32, @intFromEnum(cl.list_type), .big);
+        try e.putInt(u32, @backingInt(cl.list_type), .big);
         try e.putInt(u16, try narrow(u16, cl.cues.len), .big);
         try e.putInt(u16, cl.unknown, .big);
         for (cl.cues) |*cue| try cue.writeTo(e);
@@ -1133,7 +1133,7 @@ pub const Content = union(enum) {
 // type's bytes as another while `sectionHeader` still writes the kind and
 // sizes of the type that declared it.
 comptime {
-    const fields = std.meta.fields(Content);
+    const fields = bin.fieldsOf(Content);
     for (fields, 0..) |a, i| {
         if (a.type == Unknown) continue;
         for (fields[i + 1 ..]) |b| {
@@ -1156,7 +1156,7 @@ fn parseContent(c: *bin.Cursor, alloc: std.mem.Allocator, header: Header) ParseE
     if (header.size < 12 or header.total_size < header.size) return error.InvalidFormat;
     const region = try c.takeBytes(header.total_size - 12);
     var sub = bin.Cursor.initAlloc(alloc, region);
-    const content: Content = inline for (std.meta.fields(Content)) |field| {
+    const content: Content = inline for (bin.fieldsOf(Content)) |field| {
         const T = field.type;
         if (T == Unknown) continue;
         if (T.kind == header.kind) break @unionInit(Content, field.name, try T.parse(&sub, alloc, header));
@@ -1183,7 +1183,7 @@ pub fn sectionKind(content: *const Content) Kind {
 /// as the shared `unknown` variant — none of them name a payload type, so
 /// they fail to compile here.
 pub fn ContentOf(comptime kind: Kind) type {
-    inline for (std.meta.fields(Content)) |field| {
+    inline for (bin.fieldsOf(Content)) |field| {
         if (field.type != Unknown and field.type.kind == kind) return field.type;
     }
     @compileError("no section content carries this kind; the entry kinds (file, cue, extended_cue) and unknown values never appear as top-level sections");
@@ -2069,7 +2069,7 @@ pub fn buildColumnsFromBands(
     {
         // Between pwav_ladder[20] and [21], clear of both boundaries.
         const pwav_target: f32 = 35000;
-        var levels = [_]f32{0} ** MONO_PREVIEW_COLUMNS;
+        var levels: [MONO_PREVIEW_COLUMNS]f32 = @splat(0);
         var max_level: f32 = 0;
         for (0..MONO_PREVIEW_COLUMNS) |j| {
             const rs = spanStartOf(n, j, MONO_PREVIEW_COLUMNS);
@@ -2839,7 +2839,7 @@ fn bandScalesAndPreview(alloc: std.mem.Allocator, vals: []const [3]u16, per_seco
     if (d == 0 or vmax == 0) {
         // All-silence track: the scales stay at the ctor init (100 → 1.0)
         // and PWV6 is all zero.
-        return .{ .scale_u16 = .{ 100, 100, 100 }, .pwv6 = [_][3]u8{.{ 0, 0, 0 }} ** 1200 };
+        return .{ .scale_u16 = .{ 100, 100, 100 }, .pwv6 = @splat(.{ 0, 0, 0 }) };
     }
     const s_sec = d / per_second;
     const widths = [3]usize{ s_sec, (s_sec * 2) / 3, s_sec / 3 };
@@ -3369,7 +3369,7 @@ const PwavPwv2Engine = struct {
     buf_len: usize = 0,
 
     // Writer choreography state.
-    arr1b8: [400]f32 = [_]f32{0} ** 400,
+    arr1b8: [400]f32 = @splat(0),
     grp_cnt: i64 = 0,
     grp_sum: f32 = 0.0,
     lvl_span: i64 = 0,
@@ -3377,17 +3377,17 @@ const PwavPwv2Engine = struct {
     armed: u8 = 0,
     pending: u8 = 0,
     last_add_span: i64 = 0,
-    b_acc: [3][400]f32 = [_][400]f32{[_]f32{0} ** 400} ** 3,
+    b_acc: [3][400]f32 = @splat(@splat(0)),
     b_span: [3]i64 = .{ 0, 0, 0 },
     b_credit: [3]f32 = .{ 0, 0, 0 },
     b_cursor: [3]i64 = .{ 0, 0, 0 },
     b_prev: [3]i64 = .{ 0, 0, 0 },
-    p_acc: [2][100]i64 = [_][100]i64{[_]i64{0} ** 100} ** 2,
+    p_acc: [2][100]i64 = @splat(@splat(0)),
     p_span: [2]i64 = .{ 0, 0 },
     p_prev: [2]i64 = .{ 0, 0 },
-    pwav_f: [400][5]i64 = [_][5]i64{[_]i64{0} ** 5} ** 400,
+    pwav_f: [400][5]i64 = @splat(@splat(0)),
     pwav_cursor: i64 = 0,
-    pwv2_code: [100]i64 = [_]i64{0} ** 100,
+    pwv2_code: [100]i64 = @splat(0),
     pwv2_cursor: i64 = 0,
 
     fn init(alloc: std.mem.Allocator, n: usize) !PwavPwv2Engine {

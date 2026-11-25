@@ -75,7 +75,7 @@ pub const Cursor = struct {
     }
 
     pub fn takeFloat(c: *Cursor, comptime T: type, comptime endian: std.builtin.Endian) ReadError!T {
-        const I = std.meta.Int(.unsigned, @bitSizeOf(T));
+        const I = @Int(.unsigned, @bitSizeOf(T));
         return @bitCast(try c.takeInt(I, endian));
     }
 };
@@ -128,7 +128,7 @@ pub const Emitter = struct {
     }
 
     pub fn putFloat(e: *Emitter, comptime T: type, value: T, comptime endian: std.builtin.Endian) WriteError!void {
-        const I = std.meta.Int(.unsigned, @bitSizeOf(T));
+        const I = @Int(.unsigned, @bitSizeOf(T));
         try e.putInt(I, @bitCast(value), endian);
     }
 
@@ -173,6 +173,31 @@ fn PackedBacking(comptime T: type) type {
     };
 }
 
+/// One field of a struct or union, as [fieldsOf](#rekordlib.bin.fieldsOf)
+/// reports it.
+pub const Field = struct {
+    name: [:0]const u8,
+    type: type,
+};
+
+/// The fields of struct or union `T` as name/type pairs, in declaration
+/// order.
+pub inline fn fieldsOf(comptime T: type) []const Field {
+    return comptime blk: {
+        const names, const types = switch (@typeInfo(T)) {
+            .@"struct" => |s| .{ s.field_names, s.field_types },
+            .@"union" => |u| .{ u.field_names, u.field_types },
+            else => @compileError("fieldsOf: expected a struct or union, found `" ++ @typeName(T) ++ "`"),
+        };
+        var fields: [names.len]Field = undefined;
+        for (&fields, names, types) |*field, name, FieldType| {
+            field.* = .{ .name = name, .type = FieldType };
+        }
+        const result = fields;
+        break :blk &result;
+    };
+}
+
 fn isPackedStruct(comptime T: type) bool {
     const ti = @typeInfo(T);
     return ti == .@"struct" and ti.@"struct".layout == .@"packed";
@@ -212,18 +237,18 @@ pub fn takeStruct(c: *Cursor, comptime T: type, comptime endian: std.builtin.End
         return @bitCast(try c.takeInt(PackedBacking(T), endian));
     }
     var out: T = .{};
-    inline for (@typeInfo(T).@"struct".fields) |field| {
+    inline for (fieldsOf(T)) |field| {
         if (comptime hasCodec(field.type)) {
             @field(out, field.name) = try field.type.decode(c);
         } else switch (@typeInfo(field.type)) {
             .int => @field(out, field.name) = try c.takeInt(field.type, endian),
             .float => {
-                const I = std.meta.Int(.unsigned, @bitSizeOf(field.type));
+                const I = @Int(.unsigned, @bitSizeOf(field.type));
                 @field(out, field.name) = @bitCast(try c.takeInt(I, endian));
             },
             .@"enum" => |e| {
-                if (e.is_exhaustive) @compileError("takeStruct: enum fields must be non-exhaustive, `" ++ @typeName(field.type) ++ "` is not");
-                @field(out, field.name) = @enumFromInt(try c.takeInt(e.tag_type, endian));
+                if (e.mode == .exhaustive) @compileError("takeStruct: enum fields must be non-exhaustive, `" ++ @typeName(field.type) ++ "` is not");
+                @field(out, field.name) = @fromBackingInt(@intCast(try c.takeInt(e.tag_type, endian)));
             },
             .array => |a| {
                 if (a.child != u8) @compileError("takeStruct: array fields must be `[N]u8`, `" ++ @typeName(field.type) ++ "` is not");
@@ -262,13 +287,13 @@ pub fn putStruct(e: *Emitter, value: anytype, comptime endian: std.builtin.Endia
         };
         return e.putInt(PackedBacking(T), @bitCast(v), endian);
     }
-    inline for (@typeInfo(T).@"struct".fields) |field| {
+    inline for (fieldsOf(T)) |field| {
         if (comptime hasCodec(field.type)) {
             try @field(value, field.name).encode(e);
         } else switch (@typeInfo(field.type)) {
             .int => try e.putInt(field.type, @field(value, field.name), endian),
             .float => try e.putFloat(field.type, @field(value, field.name), endian),
-            .@"enum" => |en| try e.putInt(en.tag_type, @intFromEnum(@field(value, field.name)), endian),
+            .@"enum" => |en| try e.putInt(en.tag_type, @backingInt(@field(value, field.name)), endian),
             .array => |a| {
                 if (a.child != u8) @compileError("putStruct: array fields must be `[N]u8`, `" ++ @typeName(field.type) ++ "` is not");
                 try e.putBytes(&@field(value, field.name));
@@ -314,7 +339,7 @@ pub fn serializedLen(comptime T: type) usize {
     return comptime blk: {
         if (isPackedStruct(T)) break :blk intBytes(PackedBacking(T));
         var len: usize = 0;
-        for (@typeInfo(T).@"struct".fields) |field| {
+        for (fieldsOf(T)) |field| {
             if (hasCodec(field.type))
                 @compileError("serializedLen: codec fields have a data-dependent length, `" ++ @typeName(T) ++ "." ++ field.name ++ "`");
             switch (@typeInfo(field.type)) {

@@ -12,7 +12,7 @@ The code for pdb, ANLZ and setting files was initially a port from [rekordcrate]
 
 ## Build
 
-Requires Zig 0.16.0 or newer.
+Requires Zig 0.17.0 or newer.
 
 ```bash
 zig build

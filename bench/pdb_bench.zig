@@ -6,13 +6,13 @@
 //!
 //! Run from the package root:
 //!
-//!     zig build bench -Doptimize=ReleaseFast
+//!     zig build bench -Doptimize=fast
 //!
 //! Pass benchmark names to run a subset (prefix match), `--iters=N` to
 //! override every iteration count, `--fixture=PATH` to parse another file:
 //!
-//!     zig build bench -Doptimize=ReleaseFast -- build_tracks alloc_pages
-//!     zig build bench -Doptimize=ReleaseFast -- serialize --iters=100
+//!     zig build bench -Doptimize=fast -- build_tracks alloc_pages
+//!     zig build bench -Doptimize=fast -- serialize --iters=100
 //!
 //! Every iteration is timed separately; the report shows min, median, and
 //! mean, plus a throughput figure derived from the per-iteration workload.
@@ -411,9 +411,9 @@ pub fn main(init: std.process.Init) !void {
         } else try filters.append(alloc, try alloc.dupe(u8, arg));
     }
 
-    if (@import("builtin").mode != .ReleaseFast) {
+    if (@import("builtin").mode != .fast) {
         std.debug.print(
-            "warning: built in {s} mode; use -Doptimize=ReleaseFast for meaningful numbers\n\n",
+            "warning: built in {s} mode; use -Doptimize=fast for meaningful numbers\n\n",
             .{@tagName(@import("builtin").mode)},
         );
     }

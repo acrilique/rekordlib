@@ -37,6 +37,7 @@
 //!   with_anlz fixture is `testdata/ol/`.
 
 const std = @import("std");
+const bin = @import("bin.zig");
 const budget = @import("budget.zig");
 const util = @import("util.zig");
 const opts = @import("options");
@@ -559,7 +560,7 @@ pub const Db = struct {
         var total: u64 = sizeOf(cwd.statFile(io, path, .{}));
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         inline for (.{ "-wal", "-shm" }) |suffix| {
-            const side = std.fmt.bufPrintZ(&buf, "{s}{s}", .{ path, suffix }) catch return total;
+            const side = std.mem.printSentinel(&buf, "{s}{s}", .{ path, suffix }, 0) catch return total;
             total += sizeOf(cwd.statFile(io, side, .{}));
         }
         return total;
@@ -1178,7 +1179,7 @@ fn loadTable(
     var stmt = try db.prepare(sql);
     defer stmt.finalize();
 
-    const fields = @typeInfo(T).@"struct".fields;
+    const fields = bin.fieldsOf(T);
     if (stmt.columnCount() != fields.len) return error.SchemaMismatch;
     inline for (fields, 0..) |f, i| {
         if (!std.mem.eql(u8, stmt.columnName(i), f.name)) return error.SchemaMismatch;
@@ -1200,7 +1201,7 @@ fn loadTable(
 /// per-row pool replaces one allocation per text cell. Nullable columns
 /// read NULL as null.
 fn decodeRow(comptime T: type, a: std.mem.Allocator, stmt: Stmt) LoadError!T {
-    const fields = @typeInfo(T).@"struct".fields;
+    const fields = bin.fieldsOf(T);
     var row: T = undefined;
     var texts: [fields.len]?[]const u8 = undefined;
     var len: usize = 0;
@@ -1237,7 +1238,7 @@ fn decodeRow(comptime T: type, a: std.mem.Allocator, stmt: Stmt) LoadError!T {
 /// Field-wise equality of one row pair
 /// ([Library.eql](#rekordlib.onelibrary.Library.eql)'s inner loop).
 fn rowEql(comptime T: type, a: *const T, b: *const T) bool {
-    inline for (@typeInfo(T).@"struct".fields) |f| {
+    inline for (bin.fieldsOf(T)) |f| {
         if (!cellEql(f.type, @field(a, f.name), @field(b, f.name))) return false;
     }
     return true;
@@ -1648,12 +1649,12 @@ pub const Writer = struct {
         var stmt = try self.db.prepare(comptime updateSql("content", Content));
         defer stmt.finalize();
         for (rows) |row| {
-            inline for (@typeInfo(Content).@"struct".fields, 1..) |f, i|
+            inline for (bin.fieldsOf(Content), 1..) |f, i|
                 try bindCell(stmt, i, @field(row, f.name));
             // The WHERE key binds last: the primary key again.
             try bindCell(
                 stmt,
-                @typeInfo(Content).@"struct".fields.len + 1,
+                bin.fieldsOf(Content).len + 1,
                 row.content_id,
             );
             if ((try stmt.step()) != .done) return error.Sqlite;
@@ -1804,7 +1805,7 @@ fn tableOf(comptime T: type) []const u8 {
 /// keyed model declares first (schema order). Junction rows fail the
 /// check: their first column is nullable.
 fn pkOf(comptime T: type) []const u8 {
-    const field = @typeInfo(T).@"struct".fields[0];
+    const field = bin.fieldsOf(T)[0];
     if (field.type != i64)
         @compileError(@typeName(T) ++ " has no primary-key first column");
     return field.name;
@@ -1869,9 +1870,9 @@ fn rowOf(comptime rows: type) type {
 
 /// The row type of a (non-empty) tuple argument.
 fn tupleRow(comptime s: std.builtin.Type.Struct, comptime rows: type) type {
-    if (!s.is_tuple or s.fields.len == 0)
+    if (!s.is_tuple or s.field_types.len == 0)
         @compileError("expected a slice, array, or tuple of rows, found " ++ @typeName(rows));
-    return s.fields[0].type;
+    return s.field_types[0];
 }
 
 /// True for a tuple argument or a pointer to one.
@@ -1885,7 +1886,7 @@ fn tupleArg(comptime rows: type) bool {
 }
 
 fn bindAndStep(stmt: Stmt, row: anytype) SqlError!void {
-    inline for (@typeInfo(@TypeOf(row)).@"struct".fields, 1..) |f, i|
+    inline for (bin.fieldsOf(@TypeOf(row)), 1..) |f, i|
         try bindCell(stmt, i, @field(row, f.name));
     if ((try stmt.step()) != .done) return error.Sqlite;
 }
@@ -1895,12 +1896,12 @@ fn insertSql(comptime table: []const u8, comptime T: type) [:0]const u8 {
         // content's 47 columns push the concatenation past the default quota
         @setEvalBranchQuota(100_000);
         var sql: []const u8 = "INSERT INTO " ++ table ++ " (";
-        for (@typeInfo(T).@"struct".fields, 0..) |f, i| {
+        for (bin.fieldsOf(T), 0..) |f, i| {
             if (i > 0) sql = sql ++ ", ";
             sql = sql ++ f.name;
         }
         sql = sql ++ ") VALUES (";
-        for (@typeInfo(T).@"struct".fields, 0..) |_, i| {
+        for (bin.fieldsOf(T), 0..) |_, i| {
             if (i > 0) sql = sql ++ ", ";
             sql = sql ++ std.fmt.comptimePrint("?{d}", .{i + 1});
         }
@@ -1914,7 +1915,7 @@ fn insertSql(comptime table: []const u8, comptime T: type) [:0]const u8 {
 fn updateSql(comptime table: []const u8, comptime T: type) [:0]const u8 {
     comptime {
         @setEvalBranchQuota(100_000);
-        const fields = @typeInfo(T).@"struct".fields;
+        const fields = bin.fieldsOf(T);
         var sql: []const u8 = "UPDATE " ++ table ++ " SET ";
         for (fields, 0..) |f, i| {
             if (i > 0) sql = sql ++ ", ";
