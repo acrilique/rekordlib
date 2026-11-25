@@ -118,6 +118,13 @@ defer columns.deinit(alloc);
 
 The result feeds `buildAnalysis` exactly like `buildColumnsFromPcm`'s does. Rolling your own DSP pipeline means filling a `WaveformColumns` (or a whole `Analysis`) yourself.
 
+A playlist's entries can be changed afterwards. `removeTrackFromPlaylist` drops every entry of one track, and `setPlaylistTracks` replaces the whole list, which is how entries are reordered:
+
+```zig
+try ex.removeTrackFromPlaylist(playlist, track.id);
+try ex.setPlaylistTracks(playlist, &.{ track.id, other.id });
+```
+
 Tags live in the tag database (`exportExt.pdb`), which loads lazily on first use. Both this db and the OneLibrary one organize them as the same tree — categories at the top, tags as the leaves under a category, each row pointing at its parent by id:
 
 ```zig

@@ -4406,6 +4406,142 @@ test "OL-only roots round-trip playlists" {
     try testing.expectEqualSlices(device_export.TrackId, &.{@fromBackingInt(@intCast(2))}, cascaded);
 }
 
+fn expectPlaylistTracks(
+    ex: *device_export.DeviceExport,
+    playlist: device_export.PlaylistNodeId,
+    want: []const device_export.TrackId,
+) !void {
+    const got = try ex.getPlaylistTrackIds(testing.allocator, playlist);
+    defer testing.allocator.free(got);
+    try testing.expectEqualSlices(device_export.TrackId, want, got);
+}
+
+test "playlist entries can be removed and re-listed" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var t: [3]device_export.TrackId = undefined;
+    var playlist: device_export.PlaylistNodeId = undefined;
+    var folder: device_export.PlaylistNodeId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(tmp_path, io, alloc);
+        defer ex.deinit();
+        for (&t, 0..) |*id, i| {
+            const path = try std.fmt.allocPrint(alloc, "/Contents/{d}.mp3", .{i});
+            defer alloc.free(path);
+            id.* = (try ex.addTrack(.{ .title = "t", .file_path = path })).id;
+        }
+        folder = try ex.createPlaylistFolder("F", .root);
+        playlist = try ex.createPlaylist("P", .root);
+        for ([_]usize{ 0, 1, 2, 0 }) |i| try ex.addTrackToPlaylist(playlist, t[i]);
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+
+        // Every entry of the track goes; the change reads back unsaved.
+        try ex.removeTrackFromPlaylist(playlist, t[0]);
+        try expectPlaylistTracks(&ex, playlist, &.{ t[1], t[2] });
+        try ex.removeTrackFromPlaylist(playlist, t[0]);
+        try expectPlaylistTracks(&ex, playlist, &.{ t[1], t[2] });
+
+        try ex.addTrackToPlaylist(playlist, t[0]);
+        try ex.setPlaylistTracks(playlist, &.{ t[2], t[0], t[1], t[2] });
+        try expectPlaylistTracks(&ex, playlist, &.{ t[2], t[0], t[1], t[2] });
+
+        const unknown: device_export.TrackId = @fromBackingInt(@intCast(999));
+        try testing.expectError(error.UnknownForeignKey, ex.setPlaylistTracks(playlist, &.{ t[0], unknown }));
+        try testing.expectError(error.UnknownForeignKey, ex.setPlaylistTracks(folder, &.{t[0]}));
+        try testing.expectError(error.UnknownForeignKey, ex.removeTrackFromPlaylist(folder, t[0]));
+        try testing.expectError(error.UnknownForeignKey, ex.removeTrackFromPlaylist(@fromBackingInt(@intCast(999)), t[0]));
+        try expectPlaylistTracks(&ex, playlist, &.{ t[2], t[0], t[1], t[2] });
+
+        // A later append continues the re-listed playlist.
+        try ex.addTrackToPlaylist(playlist, t[1]);
+        try ex.save();
+    }
+    {
+        var db = try parseExportPdb(alloc, io, tmp_path);
+        defer db.deinit();
+        var indices: [5]u32 = undefined;
+        var count: usize = 0;
+        var it = try db.rowsOf(pdb.PlaylistEntry);
+        while (try it.next()) |entry| : (count += 1) indices[count] = entry.entry_index;
+        try testing.expectEqual(@as(usize, 5), count);
+        std.mem.sort(u32, &indices, {}, std.sort.asc(u32));
+        try testing.expectEqualSlices(u32, &.{ 1, 2, 3, 4, 5 }, &indices);
+    }
+    {
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+        try expectPlaylistTracks(&ex, playlist, &.{ t[2], t[0], t[1], t[2], t[1] });
+
+        // A track removed after a re-list leaves it too.
+        try ex.setPlaylistTracks(playlist, &.{ t[0], t[1], t[0] });
+        try ex.removeTrack(t[0], .{});
+        try expectPlaylistTracks(&ex, playlist, &.{t[1]});
+        try ex.save();
+    }
+
+    if (onelibrary.mode == .off) return;
+    const db_path = try tmpOlDbPath(&tmp, alloc);
+    defer alloc.free(db_path);
+    var db = try onelibrary.Db.open(io, db_path);
+    defer db.close();
+    var lib = try onelibrary.Library.load(alloc, db);
+    defer lib.deinit();
+    try testing.expectEqual(@as(usize, 1), lib.playlist_contents.len);
+    try testing.expectEqual(@as(i64, t[1].int()), lib.playlist_contents[0].content_id.?);
+    try testing.expectEqual(@as(i64, 1), lib.playlist_contents[0].sequenceNo.?);
+}
+
+test "OL-only roots remove and re-list playlist entries" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    const one: device_export.TrackId = @fromBackingInt(@intCast(1));
+    const two: device_export.TrackId = @fromBackingInt(@intCast(2));
+    const saved: device_export.PlaylistNodeId = @fromBackingInt(@intCast(1));
+    var fresh: device_export.PlaylistNodeId = undefined;
+    {
+        var ex = try device_export.DeviceExport.open(root, io, alloc);
+        defer ex.deinit();
+
+        // A playlist on disk loses an entry before the save lands it.
+        try ex.removeTrackFromPlaylist(saved, one);
+        try expectPlaylistTracks(&ex, saved, &.{two});
+
+        // One created this session re-lists its pending entries.
+        fresh = try ex.createPlaylist("Fresh", .root);
+        try ex.addTrackToPlaylist(fresh, one);
+        try ex.addTrackToPlaylist(fresh, two);
+        try ex.setPlaylistTracks(fresh, &.{ two, one, two });
+        try ex.addTrackToPlaylist(fresh, one);
+        try expectPlaylistTracks(&ex, fresh, &.{ two, one, two, one });
+
+        try testing.expectError(error.UnknownForeignKey, ex.setPlaylistTracks(fresh, &.{@fromBackingInt(@intCast(999))}));
+        try testing.expectError(error.UnknownForeignKey, ex.removeTrackFromPlaylist(@fromBackingInt(@intCast(999)), one));
+        try ex.save();
+    }
+    var ex = try device_export.DeviceExport.open(root, io, alloc);
+    defer ex.deinit();
+    try expectPlaylistTracks(&ex, saved, &.{two});
+    try expectPlaylistTracks(&ex, fresh, &.{ two, one, two, one });
+}
+
 test "getPlaylistTrackIds returns entries in order" {
     const alloc = testing.allocator;
     const io = testing.io;

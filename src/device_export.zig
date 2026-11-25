@@ -850,6 +850,11 @@ pub const PlaylistError =
     pdb.DatabaseModifyError ||
     OlMirrorError;
 
+/// Error of the methods that change or remove existing playlist rows:
+/// the [PlaylistError](#rekordlib.device_export.PlaylistError) reasons,
+/// plus the row removals.
+pub const PlaylistEditError = PlaylistError || pdb.Database.RemoveRowError;
+
 /// The tag methods fail for the same reasons as the playlist ones.
 pub const TagError = PlaylistError;
 
@@ -1729,32 +1734,51 @@ pub const DeviceExport = struct {
                 return ids;
             },
             .ol => |lib| {
-                // The cached disk snapshot, minus the cascade-delete
-                // tombstones (the session's view of a removal before its
-                // save).
-                const deletes: []const i64 = if (e.ol_state == .store)
-                    e.ol_state.store.content_deletes.items
-                else
-                    &.{};
-                const indices: []const u32 =
-                    lib.playlist_contents_by_playlist.get(playlist_id) orelse &.{};
+                const members = try e.olPlaylistMembers(alloc, lib, playlist_id);
+                defer alloc.free(members);
                 var ids = std.ArrayList(TrackId).empty;
                 defer ids.deinit(alloc);
-                for (indices) |i| {
-                    const row = &lib.playlist_contents[i];
-                    const content_id = row.content_id orelse continue;
-                    if (olIdQueued(deletes, content_id)) continue;
+                for (members) |content_id| {
                     // A diverged id outside the u32 track-id space has no
                     // representation in the returned vocabulary.
                     try ids.append(alloc, @fromBackingInt(@intCast(std.math.cast(u32, content_id) orelse continue)));
                 }
-                if (e.pendingOl()) |store| for (store.playlist_pairs.items) |pair| {
-                    if (pair.playlist_id != playlist_id) continue;
-                    try ids.append(alloc, @fromBackingInt(@intCast(std.math.cast(u32, pair.content_id) orelse continue)));
-                };
                 return ids.toOwnedSlice(alloc);
             },
         }
+    }
+
+    /// The content ids of an OL-only playlist's entries, in order, as
+    /// the session sees them: a queued re-list
+    /// ([setOlPlaylistMembers](#rekordlib.device_export.setOlPlaylistMembers))
+    /// is the whole membership; otherwise the cached disk snapshot,
+    /// minus the cascade-delete tombstones, then the pending appends.
+    /// The caller owns the slice.
+    fn olPlaylistMembers(
+        e: *const DeviceExport,
+        alloc: std.mem.Allocator,
+        lib: *const onelibrary.Library,
+        playlist_id: i64,
+    ) std.mem.Allocator.Error![]i64 {
+        const store = e.pendingOl();
+        if (store) |st| {
+            if (playlistRewriteIndex(st, playlist_id)) |i|
+                return alloc.dupe(i64, st.playlist_rewrites.items[i].content_ids.items);
+        }
+        const deletes: []const i64 = if (store) |st| st.content_deletes.items else &.{};
+        const indices: []const u32 =
+            lib.playlist_contents_by_playlist.get(playlist_id) orelse &.{};
+        var ids = std.ArrayList(i64).empty;
+        defer ids.deinit(alloc);
+        for (indices) |i| {
+            const content_id = lib.playlist_contents[i].content_id orelse continue;
+            if (olIdQueued(deletes, content_id)) continue;
+            try ids.append(alloc, content_id);
+        }
+        if (store) |st| for (st.playlist_pairs.items) |pair| {
+            if (pair.playlist_id == playlist_id) try ids.append(alloc, pair.content_id);
+        };
+        return ids.toOwnedSlice(alloc);
     }
 
     /// The export's play-history sessions (the `HISTORY 001`-style rows a
@@ -3964,12 +3988,8 @@ pub const DeviceExport = struct {
         const gop = state.playlist_entry_counts.getOrPutAssumeCapacity(playlist_id);
         gop.value_ptr.* = entry_mint;
 
-        if (try e.olStore()) |store| {
-            try store.playlist_pairs.append(store.arena.allocator(), .{
-                .playlist_id = playlist_id,
-                .content_id = track_id,
-            });
-        }
+        if (try e.olStore()) |store|
+            try appendOlPlaylistMember(store, playlist_id, track_id);
     }
 
     /// The OL-only body of
@@ -3989,10 +4009,145 @@ pub const DeviceExport = struct {
         if ((try contentRefById(e, store, track_id)) == null)
             return error.UnknownForeignKey;
 
-        try store.playlist_pairs.append(store.arena.allocator(), .{
-            .playlist_id = playlist_id,
-            .content_id = track_id,
-        });
+        try appendOlPlaylistMember(store, playlist_id, track_id);
+    }
+
+    /// Replaces the entries of `playlist` with `ordered`, in that order —
+    /// the way to reorder a playlist, or to drop or insert entries at
+    /// chosen positions. A track may appear more than once. `playlist`
+    /// must name an existing playlist (not a folder) and every id an
+    /// existing track, else `UnknownForeignKey`, with the playlist left
+    /// as it was. Positions renumber densely from 1, and the OneLibrary
+    /// side follows like
+    /// [addTrackToPlaylist](#rekordlib.device_export.DeviceExport.addTrackToPlaylist)'s:
+    /// mirrored when the export carries both databases, written outright
+    /// on an OL-only export.
+    pub fn setPlaylistTracks(
+        e: *DeviceExport,
+        playlist: PlaylistNodeId,
+        ordered: []const TrackId,
+    ) PlaylistEditError!void {
+        const playlist_id = playlist.int();
+        switch (try e.mutationStore()) {
+            .pdb => |db| {
+                const state = try e.writerState();
+                try e.primeOlStore();
+                if (state.playlist_nodes.get(playlist_id) orelse true)
+                    return error.UnknownForeignKey;
+                const ids = try e.alloc.alloc(u32, ordered.len);
+                defer e.alloc.free(ids);
+                for (ordered, ids) |track, *id| {
+                    if (!state.track_ids.contains(track.int())) return error.UnknownForeignKey;
+                    id.* = track.int();
+                }
+                try e.setPlaylistEntriesPdb(db, playlist_id, ids);
+            },
+            .ol => |store| {
+                if (store.playlist_is_folder.get(playlist_id) orelse true)
+                    return error.UnknownForeignKey;
+                const ids = try e.alloc.alloc(i64, ordered.len);
+                defer e.alloc.free(ids);
+                for (ordered, ids) |track, *id| {
+                    if ((try contentRefById(e, store, track.int())) == null)
+                        return error.UnknownForeignKey;
+                    id.* = track.int();
+                }
+                try setOlPlaylistMembers(store, playlist_id, ids);
+            },
+        }
+    }
+
+    /// Removes every entry of `track` from `playlist`; the entries left
+    /// keep their order and renumber densely from 1. A track the
+    /// playlist does not hold removes nothing. `playlist` must name an
+    /// existing playlist (not a folder), else `UnknownForeignKey`. The
+    /// OneLibrary side follows as in
+    /// [setPlaylistTracks](#rekordlib.device_export.DeviceExport.setPlaylistTracks).
+    pub fn removeTrackFromPlaylist(
+        e: *DeviceExport,
+        playlist: PlaylistNodeId,
+        track: TrackId,
+    ) PlaylistEditError!void {
+        const playlist_id = playlist.int();
+        switch (try e.mutationStore()) {
+            .pdb => |db| {
+                const state = try e.writerState();
+                try e.primeOlStore();
+                if (state.playlist_nodes.get(playlist_id) orelse true)
+                    return error.UnknownForeignKey;
+                const current = try e.getPlaylistTrackIds(e.alloc, playlist);
+                defer e.alloc.free(current);
+                var kept = std.ArrayList(u32).empty;
+                defer kept.deinit(e.alloc);
+                for (current) |id| {
+                    if (id != track) try kept.append(e.alloc, id.int());
+                }
+                if (kept.items.len == current.len) return;
+                try e.setPlaylistEntriesPdb(db, playlist_id, kept.items);
+            },
+            .ol => |store| {
+                if (store.playlist_is_folder.get(playlist_id) orelse true)
+                    return error.UnknownForeignKey;
+                const lib = switch (try e.readStore()) {
+                    .ol => |lib| lib,
+                    .pdb => unreachable,
+                };
+                const current = try e.olPlaylistMembers(e.alloc, lib, playlist_id);
+                defer e.alloc.free(current);
+                var kept: usize = 0;
+                for (current) |id| {
+                    if (id == track.int()) continue;
+                    current[kept] = id;
+                    kept += 1;
+                }
+                if (kept == current.len) return;
+                try setOlPlaylistMembers(store, playlist_id, current[0..kept]);
+            },
+        }
+    }
+
+    /// Rewrites `playlist_id`'s entry rows as `track_ids`, numbered from
+    /// 1. The new rows land before the old ones go, so a failure can
+    /// leave extra entries behind, never lose the playlist's. The caller
+    /// has validated both keys.
+    fn setPlaylistEntriesPdb(
+        e: *DeviceExport,
+        db: *pdb.Database,
+        playlist_id: u32,
+        track_ids: []const u32,
+    ) PlaylistEditError!void {
+        const state = try e.writerState();
+        var old = std.ArrayList(*const anyopaque).empty;
+        defer old.deinit(e.alloc);
+        if (try rowsOfOrEmpty(db, pdb.PlaylistEntry)) |rows| {
+            var it = rows;
+            while (try it.next()) |entry| {
+                if (entry.playlist_id == playlist_id) try old.append(e.alloc, entry);
+            }
+        }
+        try state.playlist_entry_counts.ensureUnusedCapacity(state.arena.allocator(), 1);
+
+        const a = db.arena.allocator();
+        var entry_mint: IdMint(u32) = .{};
+        for (track_ids) |track_id| {
+            const boxed = try a.create(pdb.PlaylistEntry);
+            boxed.* = .{
+                .entry_index = try entry_mint.mint(),
+                .track_id = track_id,
+                .playlist_id = playlist_id,
+            };
+            var row = pdb.Row{ .playlist_entry = boxed };
+            _ = try db.addRow(&row);
+        }
+        for (old.items) |payload| try db.removeRow(.playlist_entries, payload);
+        state.playlist_entry_counts.getOrPutAssumeCapacity(playlist_id).value_ptr.* = entry_mint;
+
+        if (try e.olStore()) |store| {
+            const ids = try e.alloc.alloc(i64, track_ids.len);
+            defer e.alloc.free(ids);
+            for (track_ids, ids) |track_id, *id| id.* = track_id;
+            try setOlPlaylistMembers(store, playlist_id, ids);
+        }
     }
 
     /// Creates a play-history session and returns its id. The session
@@ -4537,6 +4692,7 @@ pub const DeviceExport = struct {
         try olDrain(w, &store.histories);
         try olDrainContents(w, store);
         try olDrainPlaylistPairs(w, &store.playlist_pairs);
+        try olDrainPlaylistRewrites(e.alloc, w, store);
         try olDrainHistoryPairs(w, &store.history_pairs);
         try olDrain(w, &store.my_tags);
         try olDrain(w, &store.my_tag_pairs);
@@ -5858,6 +6014,76 @@ const OlPlaylistPair = struct {
     content_id: i64,
 };
 
+/// The complete membership a playlist takes at the next
+/// [save](#rekordlib.device_export.DeviceExport.save), replacing its
+/// `playlist_content` rows through
+/// [Writer.replaceAllPlaylistContents](#rekordlib.onelibrary.Writer.replaceAllPlaylistContents).
+const OlPlaylistRewrite = struct {
+    playlist_id: i64,
+    content_ids: std.ArrayListUnmanaged(i64) = .empty,
+};
+
+fn playlistRewriteIndex(store: *const OlStore, playlist_id: i64) ?usize {
+    for (store.playlist_rewrites.items, 0..) |rewrite, i| {
+        if (rewrite.playlist_id == playlist_id) return i;
+    }
+    return null;
+}
+
+/// Queues `content_ids` as `playlist_id`'s whole membership, replacing
+/// an earlier re-list and absorbing the playlist's pending appends.
+fn setOlPlaylistMembers(
+    store: *OlStore,
+    playlist_id: i64,
+    content_ids: []const i64,
+) std.mem.Allocator.Error!void {
+    const a = store.arena.allocator();
+    var list: std.ArrayListUnmanaged(i64) = .empty;
+    try list.appendSlice(a, content_ids);
+    if (playlistRewriteIndex(store, playlist_id)) |i| {
+        store.playlist_rewrites.items[i].content_ids = list;
+    } else {
+        try store.playlist_rewrites.append(a, .{ .playlist_id = playlist_id, .content_ids = list });
+    }
+
+    var kept: usize = 0;
+    for (store.playlist_pairs.items) |pair| {
+        if (pair.playlist_id == playlist_id) continue;
+        store.playlist_pairs.items[kept] = pair;
+        kept += 1;
+    }
+    store.playlist_pairs.shrinkRetainingCapacity(kept);
+}
+
+/// Appends one membership: onto the playlist's queued re-list when it
+/// has one, else as a pending pair.
+fn appendOlPlaylistMember(
+    store: *OlStore,
+    playlist_id: i64,
+    content_id: i64,
+) std.mem.Allocator.Error!void {
+    const a = store.arena.allocator();
+    if (playlistRewriteIndex(store, playlist_id)) |i|
+        return store.playlist_rewrites.items[i].content_ids.append(a, content_id);
+    try store.playlist_pairs.append(a, .{ .playlist_id = playlist_id, .content_id = content_id });
+}
+
+/// Drains the queued playlist re-lists in one batch, cleared only after
+/// commit.
+fn olDrainPlaylistRewrites(
+    alloc: std.mem.Allocator,
+    w: onelibrary.Writer,
+    store: *OlStore,
+) (onelibrary.SqlError || std.mem.Allocator.Error)!void {
+    const Item = struct { playlist_id: i64, content_ids: []const i64 };
+    const items = try alloc.alloc(Item, store.playlist_rewrites.items.len);
+    defer alloc.free(items);
+    for (store.playlist_rewrites.items, items) |rewrite, *item|
+        item.* = .{ .playlist_id = rewrite.playlist_id, .content_ids = rewrite.content_ids.items };
+    try w.replaceAllPlaylistContents(items);
+    store.playlist_rewrites.clearRetainingCapacity();
+}
+
 /// A play-history entry waiting for save. The Writer derives its
 /// `sequenceNo` at insert time.
 const OlHistoryPair = struct {
@@ -5911,6 +6137,11 @@ const OlStore = struct {
     playlist_pairs: std.ArrayListUnmanaged(OlPlaylistPair) = .empty,
     histories: std.ArrayListUnmanaged(onelibrary.History) = .empty,
     history_pairs: std.ArrayListUnmanaged(OlHistoryPair) = .empty,
+    /// Playlists whose whole membership the next
+    /// [save](#rekordlib.device_export.DeviceExport.save) replaces, at
+    /// most one per playlist. A playlist listed here has no rows in
+    /// `playlist_pairs`: its appends extend the re-list instead.
+    playlist_rewrites: std.ArrayListUnmanaged(OlPlaylistRewrite) = .empty,
     my_tags: std.ArrayListUnmanaged(onelibrary.MyTag) = .empty,
     /// Pending `myTag_content` rows — the row type itself, since the
     /// junction carries nothing the insert derives.
@@ -6023,6 +6254,7 @@ const OlStore = struct {
             store.playlist_pairs.items.len > 0 or
             store.histories.items.len > 0 or
             store.history_pairs.items.len > 0 or
+            store.playlist_rewrites.items.len > 0 or
             store.my_tags.items.len > 0 or
             store.my_tag_pairs.items.len > 0 or
             store.content_updates.items.len > 0 or
@@ -6252,6 +6484,15 @@ fn dropOlContentRef(
 
     dropJunctionsForContent(&store.playlist_pairs, content_id);
     dropJunctionsForContent(&store.history_pairs, content_id);
+    for (store.playlist_rewrites.items) |*rewrite| {
+        var kept: usize = 0;
+        for (rewrite.content_ids.items) |id| {
+            if (id == content_id) continue;
+            rewrite.content_ids.items[kept] = id;
+            kept += 1;
+        }
+        rewrite.content_ids.shrinkRetainingCapacity(kept);
+    }
     dropJunctionsForContent(&store.my_tag_pairs, content_id);
 
     switch (ref) {
