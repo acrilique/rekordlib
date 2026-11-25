@@ -118,7 +118,7 @@ pub const Beat = struct {
     /// Time in milliseconds after which this beat would occur (at normal
     /// playback speed). The write side works in samples:
     /// [BeatMarker](#rekordlib.anlz.BeatMarker).`sample_offset`, converted
-    /// by [samplesToMs](#rekordlib.anlz.samplesToMs).
+    /// by `samplesToMs`.
     time: u32 = 0,
 };
 
@@ -1357,7 +1357,7 @@ pub const COLOR_PREVIEW_COLUMNS: usize = 1200;
 
 /// The size of a waveform in libdjinterop's terms: how many columns it has,
 /// and how many audio samples each column spans.
-pub const WaveformExtents = struct {
+const WaveformExtents = struct {
     /// Number of columns.
     size: u64,
     /// Audio samples represented by one column.
@@ -1369,7 +1369,7 @@ pub const WaveformExtents = struct {
 /// a track, at [DETAIL_HZ](#rekordlib.anlz.DETAIL_HZ) columns per second:
 /// `size = ceil(sample_count / (sample_rate / DETAIL_HZ))` columns of
 /// `sample_rate / DETAIL_HZ` samples each. Null when `sample_rate` is 0.
-pub fn detailExtents(sample_count: u64, sample_rate: u32) ?WaveformExtents {
+fn detailExtents(sample_count: u64, sample_rate: u32) ?WaveformExtents {
     if (sample_rate == 0) return null;
     const samples_per_entry = @as(f64, @floatFromInt(sample_rate)) / DETAIL_HZ;
     const columns = @as(f64, @floatFromInt(sample_count)) / samples_per_entry;
@@ -1379,15 +1379,15 @@ pub fn detailExtents(sample_count: u64, sample_rate: u32) ?WaveformExtents {
     };
 }
 
-/// The preview companion of [detailExtents](#rekordlib.anlz.detailExtents):
+/// The preview companion of `detailExtents`:
 /// previews are fixed-width, so the size is
 /// [COLOR_PREVIEW_COLUMNS](#rekordlib.anlz.COLOR_PREVIEW_COLUMNS) whatever
 /// the track, and each column spans `sample_count / COLOR_PREVIEW_COLUMNS`
 /// samples. The color tier is the one reported because libdjinterop's
 /// rekordbox adapter maps its own fixed-size 3-band overview onto `PWV6`.
 /// Null when `sample_rate` is 0, mirroring
-/// [detailExtents](#rekordlib.anlz.detailExtents).
-pub fn previewExtents(sample_count: u64, sample_rate: u32) ?WaveformExtents {
+/// `detailExtents`.
+fn previewExtents(sample_count: u64, sample_rate: u32) ?WaveformExtents {
     if (sample_rate == 0) return null;
     return .{
         .size = COLOR_PREVIEW_COLUMNS,
@@ -1399,9 +1399,9 @@ pub fn previewExtents(sample_count: u64, sample_rate: u32) ?WaveformExtents {
 /// Rekordbox's quantization of a waveform detail column height from the
 /// peak sample magnitude of its 150 Hz window: `min(31, floor(31.5·p²))`,
 /// with full scale (≥ 0.992) reaching 31.
-/// [detailHeightCode](#rekordlib.anlz.detailHeightCode) is the exact
+/// `detailHeightCode` is the exact
 /// integer-domain form Rekordbox itself computes.
-pub fn detailHeight(peak: f64) u5 {
+fn detailHeight(peak: f64) u5 {
     const level = 31.5 * peak * peak;
     if (!(level < 31.0)) return 31; // saturates; also maps NaN to 31
     return @intFromFloat(level);
@@ -1409,16 +1409,16 @@ pub fn detailHeight(peak: f64) u5 {
 
 /// Rekordbox's mono downmix for the s16 paths (PWV3/PWAV/PWV2): the
 /// arithmetic mean `(L + R) / 2`, not a max-channel pick — anti-phase
-/// input cancels. See [waveMonoMix](#rekordlib.anlz.waveMonoMix) for the
+/// input cancels. See `waveMonoMix` for the
 /// different float-path mix.
-pub fn monoMix(left: f64, right: f64) f64 {
+fn monoMix(left: f64, right: f64) f64 {
     return (left + right) / 2.0;
 }
 
 /// Rekordbox's quantizer for the 3-band sections (`PWV7`/`PWV6` band
 /// values and the `PWV5` color channels): `min(127, floor(127·env))` for
 /// a per-band envelope in 0..1 — linear in amplitude.
-pub fn bandValue(envelope: f64) u7 {
+fn bandValue(envelope: f64) u7 {
     const level = 127.0 * envelope;
     if (!(level < 127.0)) return 127; // saturates; also maps NaN to 127
     if (level > 0.0) return @intFromFloat(level);
@@ -1430,9 +1430,9 @@ pub fn bandValue(envelope: f64) u7 {
 /// digital silence 7): a monotone step function thresholding at 111.1,
 /// 139.7, 168.7, 197.5, 238.6, 297.4 and 420.5 Hz. On program material
 /// the code tracks an internal filterbank;
-/// [whitenessRatio](#rekordlib.anlz.whitenessRatio) is the coded column
+/// `whitenessRatio` is the coded column
 /// law.
-pub fn whitenessTone(freq_hz: f64) u3 {
+fn whitenessTone(freq_hz: f64) u3 {
     if (freq_hz < 0.0 or freq_hz != freq_hz) return 7;
     const thresholds = [7]f64{ 111.06, 139.69, 168.74, 197.51, 238.59, 297.42, 420.54 };
     var code: u8 = 7;
@@ -1451,8 +1451,8 @@ pub fn whitenessTone(freq_hz: f64) u3 {
 /// exactly 7. The reference is a maximum over Rekordbox's internal color
 /// filterbank, which has more channels than the three visible ones.
 /// Scale-free: unlike the 3-band path there is no adaptive gain.
-/// [pwv5Colors](#rekordlib.anlz.pwv5Colors) is the complete coded law.
-pub fn colorShare(ratio: f64) u3 {
+/// `pwv5Colors` is the complete coded law.
+fn colorShare(ratio: f64) u3 {
     const level = 7.0 * ratio;
     if (!(level < 7.0)) return 7; // saturates; also maps NaN to 7
     if (level > 0.0) return @intFromFloat(level);
@@ -1470,7 +1470,7 @@ pub fn colorShare(ratio: f64) u3 {
 /// column peak of `|LPF150(mono)|` and `peak` the column peak of the s16
 /// mono mix; the code is the smallest `w` in 0..7 with
 /// `0.875 − 0.125·w ≤ ratio`, and a silent column (peak 0) encodes 7.
-pub fn whitenessRatio(filtered_peak: u16, peak: u16) u3 {
+fn whitenessRatio(filtered_peak: u16, peak: u16) u3 {
     if (peak == 0) return 7;
     const ratio = @as(f64, @floatFromInt(filtered_peak)) /
         @as(f64, @floatFromInt(peak));
@@ -1487,7 +1487,7 @@ pub fn whitenessRatio(filtered_peak: u16, peak: u16) u3 {
 /// track_peak · 32767)` then `h = trunc(u² · 2.9327451233027466e-08)` —
 /// the constant is 31.488/32767². `peak` and `track_peak` are s16
 /// column / track peaks of the truncated `(L+R)/2` mix.
-pub fn detailHeightCode(peak: u16, track_peak: u16) u5 {
+fn detailHeightCode(peak: u16, track_peak: u16) u5 {
     if (track_peak == 0) return 0;
     const scaled = @as(f64, @floatFromInt(peak)) /
         @as(f64, @floatFromInt(track_peak)) * 32767.0;
@@ -1503,7 +1503,7 @@ pub fn detailHeightCode(peak: u16, track_peak: u16) u5 {
 /// adaptive scale stored as u16·100, the byte is
 /// `trunc(env · 2⁻¹⁵ · scale/100 · 128)` — all factors in float32.
 /// Quiet tracks pin the scale at the 0.8 clamp floor.
-pub fn pwv7BandLinear(envelope: u16, scale_hundredths: u16) u8 {
+fn pwv7BandLinear(envelope: u16, scale_hundredths: u16) u8 {
     const env: f32 = @floatFromInt(envelope);
     const scale: f32 = @as(f32, @floatFromInt(scale_hundredths)) * 0.01;
     const v = env * (1.0 / 32768.0) * scale * 128.0;
@@ -1514,7 +1514,7 @@ pub fn pwv7BandLinear(envelope: u16, scale_hundredths: u16) u8 {
 /// The high band of `PWV7`: `trunc((64 − cos(π·env·2⁻¹⁵)·64) · scale/100)`
 /// — quadratic for small envelopes, saturating. The envelope reduces to
 /// float32 before the float64 `cos`.
-pub fn pwv7BandQuadratic(envelope: u16, scale_hundredths: u16) u8 {
+fn pwv7BandQuadratic(envelope: u16, scale_hundredths: u16) u8 {
     const env: f32 = @floatFromInt(envelope);
     const scale: f32 = @as(f32, @floatFromInt(scale_hundredths)) * 0.01;
     const arg: f64 = @as(f64, env * (1.0 / 32768.0)) * std.math.pi;
@@ -1528,12 +1528,12 @@ pub fn pwv7BandQuadratic(envelope: u16, scale_hundredths: u16) u8 {
 /// then the two suppression corrections and the 1.3 blue boost are
 /// applied in float32, and the codes are `byte >> 5` — not
 /// `min(7, floor(7·A/A_ref))` (see
-/// [colorShare](#rekordlib.anlz.colorShare)): the >>5 quantizer lets
+/// `colorShare`): the >>5 quantizer lets
 /// non-dominant channels pin at 7 already at A/A_ref ≥ 0.878. All-zero
 /// input is digital silence and encodes (7,7,7).
-pub const ColorCodes = struct { red: u3, green: u3, blue: u3 };
+const ColorCodes = struct { red: u3, green: u3, blue: u3 };
 
-pub fn pwv5Colors(red: u16, green: u16, blue: u16) ColorCodes {
+fn pwv5Colors(red: u16, green: u16, blue: u16) ColorCodes {
     if (red == 0 and green == 0 and blue == 0)
         return .{ .red = 7, .green = 7, .blue = 7 };
     const aref: f32 = @floatFromInt(@max(red, @max(green, blue)));
@@ -1570,12 +1570,12 @@ pub fn pwv5Colors(red: u16, green: u16, blue: u16) ColorCodes {
 }
 
 /// The WaveCreator's mono downmix — the mix behind
-/// `PWV4`/`PWV5`/`PWV7`, distinct from [monoMix](#rekordlib.anlz.monoMix)
+/// `PWV4`/`PWV5`/`PWV7`, distinct from `monoMix`
 /// (the s16 paths, a plain mean). The branch operands are bit-masked
 /// absolutes, so the law is:
 /// if `||L|−|R|| ≥ 0.001` take the mean, else take the channel with the
 /// larger magnitude — anti-phase content survives here.
-pub fn waveMonoMix(left: f64, right: f64) f64 {
+fn waveMonoMix(left: f64, right: f64) f64 {
     const dl = @abs(left);
     const dr = @abs(right);
     if (@abs(dl - dr) >= 0.001) return (left + right) * 0.5;
@@ -1618,7 +1618,7 @@ pub const BeatMarker = struct {
     /// [PerformanceData](#rekordlib.anlz.PerformanceData).`sample_rate`.
     /// The wire grid stores milliseconds
     /// ([Beat](#rekordlib.anlz.Beat).`time`);
-    /// [samplesToMs](#rekordlib.anlz.samplesToMs) is the bridge, and
+    /// `samplesToMs` is the bridge, and
     /// integer offsets land here cleanly when exact.
     sample_offset: f64,
 };
@@ -1805,7 +1805,7 @@ pub const CueLists = struct {
 
 /// Converts a sample offset to milliseconds at `sample_rate`, rounded;
 /// zero when `sample_rate` is zero.
-pub fn samplesToMs(samples: f64, sample_rate: u32) u32 {
+fn samplesToMs(samples: f64, sample_rate: u32) u32 {
     if (sample_rate == 0) return 0;
     const rate: f64 = @floatFromInt(sample_rate);
     return std.math.lossyCast(u32, @round(samples / rate * 1000.0));
@@ -1912,8 +1912,8 @@ fn statsEnvelopeAt(vals: []const [3]u16, band: usize, col: usize, win: usize, al
 /// [DETAIL_HZ](#rekordlib.anlz.DETAIL_HZ): the detail sections track the
 /// input columns one-to-one, so if the rate differs, every output
 /// waveform silently stretches or squashes;
-/// [detailExtents](#rekordlib.anlz.detailExtents) and
-/// [previewExtents](#rekordlib.anlz.previewExtents) report the target
+/// `detailExtents` and
+/// `previewExtents` report the target
 /// shape. Band energies map onto the analyzer's s16 record peaks as
 /// `value · 128`. What band data cannot supply is proxied per group, as
 /// documented at each group's site in the body. Digital silence encodes
@@ -2363,7 +2363,7 @@ fn ceilDiv(a: usize, b: usize) usize {
 }
 
 /// The PWV7 b0/b1 quantizer of
-/// [pwv7BandLinear](#rekordlib.anlz.pwv7BandLinear)'s law, on the
+/// `pwv7BandLinear`'s law, on the
 /// fractional f32 envelope: the engine's envelope decays between record
 /// values, so it needs the untruncated input.
 fn pwv7QuantLinear(env: f32, scale_hundredths: u16) u8 {
@@ -2374,7 +2374,7 @@ fn pwv7QuantLinear(env: f32, scale_hundredths: u16) u8 {
 }
 
 /// The PWV7 b2 transform of
-/// [pwv7BandQuadratic](#rekordlib.anlz.pwv7BandQuadratic)'s law, on the
+/// `pwv7BandQuadratic`'s law, on the
 /// fractional f32 envelope.
 fn pwv7QuantQuadratic(env: f32, scale_hundredths: u16) u8 {
     const scale: f32 = @as(f32, @floatFromInt(scale_hundredths)) * 0.01;
@@ -2938,8 +2938,8 @@ fn clampToRecords(x: i64, d: usize) i64 {
 
 /// The s16 path: per 294-sample column, the peak of the truncated
 /// `(L+R)/2` mix and the peak of its 150 Hz tan-form lowpass, quantized by
-/// [detailHeightCode](#rekordlib.anlz.detailHeightCode) and
-/// [whitenessRatio](#rekordlib.anlz.whitenessRatio).
+/// `detailHeightCode` and
+/// `whitenessRatio`.
 const Pwv3Engine = struct {
     n: usize,
     n_columns: usize,
@@ -3816,3 +3816,189 @@ fn analyzePcm(alloc: std.mem.Allocator, src: anytype) AnalyzeError!WaveformColum
     arena.deinit();
     return out;
 }
+
+const testing = std.testing;
+
+test "detailExtents reconstructs every fixture's detail column count" {
+    // sample_count = columns * 294 reconstructs the exact counts measured
+    // in the four ANLZ fixture sets (44.1 kHz, whole-second durations).
+    const e = detailExtents(77181 * 294, 44100).?;
+    try testing.expectEqual(@as(u64, 77181), e.size);
+    try testing.expectEqual(@as(f64, 294.0), e.samples_per_entry);
+    try testing.expectEqual(@as(u64, 59771), detailExtents(59771 * 294, 44100).?.size);
+    try testing.expectEqual(@as(u64, 25866), detailExtents(25866 * 294, 44100).?.size);
+    try testing.expectEqual(@as(u64, 19208), detailExtents(19208 * 294, 44100).?.size);
+    // 48 kHz divides evenly as well.
+    const e48 = detailExtents(320_000, 48000).?;
+    try testing.expectEqual(@as(u64, 1000), e48.size);
+    try testing.expectEqual(@as(f64, 320.0), e48.samples_per_entry);
+}
+
+test "detailExtents ceils partial columns and rejects rate 0" {
+    // 294147 samples at 44.1 kHz = exactly 1000.5 columns.
+    try testing.expectEqual(@as(u64, 1001), detailExtents(294_147, 44100).?.size);
+    // Partial columns ceil: 15 752 931 samples = 53 581.04 columns.
+    try testing.expectEqual(@as(u64, 45069), detailExtents(13_250_199, 44100).?.size);
+    try testing.expectEqual(@as(u64, 53582), detailExtents(15_752_931, 44100).?.size);
+    try testing.expectEqual(@as(u64, 50565), detailExtents(14_866_077, 44100).?.size);
+    try testing.expect(detailExtents(1_000_000, 0) == null);
+}
+
+test "previewExtents reports the fixed color tier" {
+    // Fixed size whatever the track; each column spans sample_count/1200
+    // samples; rate 0 is rejected like detailExtents.
+    const e = previewExtents(1_200_000, 44100).?;
+    try testing.expectEqual(@as(u64, 1200), e.size);
+    try testing.expectEqual(@as(f64, 1000.0), e.samples_per_entry);
+    const e2 = previewExtents(2_400_000, 48_000).?;
+    try testing.expectEqual(@as(u64, 1200), e2.size);
+    try testing.expectEqual(@as(f64, 2000.0), e2.samples_per_entry);
+    try testing.expect(previewExtents(1_000_000, 0) == null);
+}
+
+test "detailHeight is Rekordbox's quadratic quantizer" {
+    // Bin edges at sqrt((h+1)/31.5): 0.1782²·31.5 = 1.0004 → 1.
+    try testing.expectEqual(@as(u5, 0), detailHeight(0.0));
+    try testing.expectEqual(@as(u5, 0), detailHeight(0.1781));
+    try testing.expectEqual(@as(u5, 1), detailHeight(0.1782));
+    try testing.expectEqual(@as(u5, 1), detailHeight(0.2519));
+    try testing.expectEqual(@as(u5, 2), detailHeight(0.2520));
+    try testing.expectEqual(@as(u5, 2), detailHeight(0.3086));
+    try testing.expectEqual(@as(u5, 3), detailHeight(0.3087));
+    try testing.expectEqual(@as(u5, 30), detailHeight(0.9920));
+    try testing.expectEqual(@as(u5, 31), detailHeight(0.9921));
+    try testing.expectEqual(@as(u5, 31), detailHeight(1.0));
+}
+
+test "monoMix is the arithmetic mean, not a channel max" {
+    try testing.expectEqual(@as(f64, 0.25), monoMix(0.5, 0.0));
+    try testing.expectEqual(@as(f64, 0.25), monoMix(0.0, 0.5));
+    try testing.expectEqual(@as(f64, 0.0), monoMix(0.5, -0.5));
+    try testing.expectEqual(@as(f64, 0.5), monoMix(0.5, 0.5));
+}
+
+test "bandValue is Rekordbox's 7-bit envelope quantizer" {
+    try testing.expectEqual(@as(u7, 0), bandValue(0.0));
+    try testing.expectEqual(@as(u7, 0), bandValue(1.0 / 127.0 - 1e-9));
+    try testing.expectEqual(@as(u7, 1), bandValue(1.0 / 127.0));
+    try testing.expectEqual(@as(u7, 63), bandValue(0.5));
+    try testing.expectEqual(@as(u7, 96), bandValue(96.0 / 127.0));
+    try testing.expectEqual(@as(u7, 126), bandValue(0.999));
+    try testing.expectEqual(@as(u7, 127), bandValue(1.0));
+    try testing.expectEqual(@as(u7, 127), bandValue(2.0));
+}
+
+test "whitenessTone reproduces every probe tone's code" {
+    try testing.expectEqual(@as(u3, 0), whitenessTone(0.0)); // DC
+    try testing.expectEqual(@as(u3, 0), whitenessTone(100.0));
+    try testing.expectEqual(@as(u3, 1), whitenessTone(120.0));
+    try testing.expectEqual(@as(u3, 2), whitenessTone(160.0));
+    try testing.expectEqual(@as(u3, 3), whitenessTone(190.0));
+    try testing.expectEqual(@as(u3, 4), whitenessTone(220.0));
+    try testing.expectEqual(@as(u3, 5), whitenessTone(250.0));
+    try testing.expectEqual(@as(u3, 6), whitenessTone(350.0));
+    try testing.expectEqual(@as(u3, 7), whitenessTone(500.0));
+    try testing.expectEqual(@as(u3, 7), whitenessTone(20000.0));
+}
+
+test "colorShare is Rekordbox's 3-bit share quantizer" {
+    try testing.expectEqual(@as(u3, 0), colorShare(0.0));
+    try testing.expectEqual(@as(u3, 0), colorShare(1.0 / 7.0 - 1e-9));
+    try testing.expectEqual(@as(u3, 1), colorShare(1.0 / 7.0));
+    try testing.expectEqual(@as(u3, 3), colorShare(0.5));
+    try testing.expectEqual(@as(u3, 6), colorShare(6.0 / 7.0));
+    try testing.expectEqual(@as(u3, 7), colorShare(1.0));
+    try testing.expectEqual(@as(u3, 7), colorShare(1.5));
+    // Just under the saturation edge.
+    try testing.expectEqual(@as(u3, 6), colorShare(6.0 / 7.0 + 1e-9));
+}
+
+test "whitenessRatio is the LPF150 peak-ratio ladder" {
+    // Real analyzer columns (tones, filtered noise, silence).
+    const cases = [_]struct { fp: u16, pk: u16, want: u3 }{
+        .{ .fp = 14971, .pk = 16383, .want = 0 }, // 100 Hz tone
+        .{ .fp = 13285, .pk = 16383, .want = 1 }, // 127 Hz
+        .{ .fp = 10634, .pk = 16383, .want = 2 }, // 162 Hz
+        .{ .fp = 7621, .pk = 16383, .want = 4 }, // 207 Hz
+        .{ .fp = 5044, .pk = 16383, .want = 5 }, // 264 Hz
+        .{ .fp = 3201, .pk = 16383, .want = 6 }, // 336 Hz
+        .{ .fp = 1995, .pk = 16383, .want = 7 }, // 428 Hz
+        .{ .fp = 3740, .pk = 19613, .want = 6 }, // LP1k noise column
+        .{ .fp = 1554, .pk = 22701, .want = 7 }, // LP10k noise column
+        .{ .fp = 0, .pk = 0, .want = 7 }, // digital silence
+    };
+    for (cases) |c| try testing.expectEqual(c.want, whitenessRatio(c.fp, c.pk));
+}
+
+test "detailHeightCode is the coded two-stage truncation" {
+    // Real analyzer columns (track peak 32767).
+    const cases = [_]struct { p: u16, t: u16, want: u5 }{
+        .{ .p = 16383, .t = 32767, .want = 7 },
+        .{ .p = 0, .t = 32767, .want = 0 },
+        .{ .p = 19613, .t = 32767, .want = 11 },
+        .{ .p = 22701, .t = 32767, .want = 15 },
+    };
+    for (cases) |c| try testing.expectEqual(c.want, detailHeightCode(c.p, c.t));
+    try testing.expectEqual(@as(u5, 31), detailHeightCode(32767, 32767));
+    try testing.expectEqual(@as(u5, 0), detailHeightCode(5, 0)); // silent track
+}
+
+test "pwv7BandLinear reproduces the coded b0/b1 quantizer" {
+    // Real (envelope, scale) pairs, scale at the 0.8 clamp floor.
+    const cases = [_]struct { env: u16, sc: u16, want: u8 }{
+        .{ .env = 318, .sc = 80, .want = 0 },
+        .{ .env = 6741, .sc = 80, .want = 21 },
+        .{ .env = 14439, .sc = 80, .want = 45 },
+        .{ .env = 624, .sc = 80, .want = 1 },
+        .{ .env = 15091, .sc = 80, .want = 47 },
+        .{ .env = 30609, .sc = 80, .want = 95 },
+    };
+    for (cases) |c| try testing.expectEqual(c.want, pwv7BandLinear(c.env, c.sc));
+}
+
+test "pwv7BandQuadratic reproduces the coded b2 transform" {
+    // Real pairs, adaptive scale 1.04: 64·(1−cos(π·x)) — quadratic at
+    // small x, saturating at 128·scale.
+    const cases = [_]struct { env: u16, sc: u16, want: u8 }{
+        .{ .env = 16, .sc = 500, .want = 0 },
+        .{ .env = 8867, .sc = 104, .want = 22 },
+        .{ .env = 10452, .sc = 104, .want = 30 },
+        .{ .env = 13246, .sc = 104, .want = 46 },
+        .{ .env = 14778, .sc = 104, .want = 56 },
+        .{ .env = 17972, .sc = 104, .want = 76 },
+        .{ .env = 17757, .sc = 104, .want = 75 },
+    };
+    for (cases) |c| try testing.expectEqual(c.want, pwv7BandQuadratic(c.env, c.sc));
+}
+
+test "pwv5Colors is the coded byte>>5 law with corrections" {
+    // Real channel triplets (tones, combos, silence).
+    const cases = [_]struct { r: u16, g: u16, b: u16, want: ColorCodes }{
+        .{ .r = 9536, .g = 726, .b = 149, .want = .{ .red = 7, .green = 0, .blue = 0 } },
+        .{ .r = 8283, .g = 3425, .b = 3602, .want = .{ .red = 7, .green = 2, .blue = 4 } },
+        .{ .r = 0, .g = 0, .b = 0, .want = .{ .red = 7, .green = 7, .blue = 7 } },
+        .{ .r = 455, .g = 9065, .b = 9220, .want = .{ .red = 0, .green = 5, .blue = 7 } },
+        .{ .r = 535, .g = 9719, .b = 3541, .want = .{ .red = 0, .green = 6, .blue = 3 } },
+    };
+    for (cases) |c| {
+        const got = pwv5Colors(c.r, c.g, c.b);
+        try testing.expectEqual(c.want.red, got.red);
+        try testing.expectEqual(c.want.green, got.green);
+        try testing.expectEqual(c.want.blue, got.blue);
+    }
+}
+
+test "waveMonoMix is the magnitude-branch WaveCreator mix" {
+    // Anti-phase keeps full magnitude (the larger-magnitude pick) where
+    // `monoMix` would cancel; near-identical channels pick the larger one.
+    try testing.expectEqual(@as(f64, 0.5), waveMonoMix(0.5, 0.5));
+    try testing.expectEqual(@as(f64, -0.5), waveMonoMix(0.5, -0.5));
+    try testing.expectEqual(@as(f64, 0.25), waveMonoMix(0.5, 0.0));
+    try testing.expectEqual(@as(f64, 0.25), waveMonoMix(0.0, 0.5));
+    try testing.expectEqual(@as(f64, 0.3005), waveMonoMix(0.3, 0.3005));
+    try testing.expectEqual(@as(f64, -0.2), waveMonoMix(-0.1995, -0.2));
+}
+
+// ------------------------------------------------------------------------
+// PCM analysis route (analysis.zig)
+// ------------------------------------------------------------------------

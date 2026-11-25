@@ -1364,43 +1364,6 @@ test "built anlz input serializes and re-parses" {
     }, band3_detail.data[0]);
 }
 
-test "detailExtents reconstructs every fixture's detail column count" {
-    // sample_count = columns * 294 reconstructs the exact counts measured
-    // in the four ANLZ fixture sets (44.1 kHz, whole-second durations).
-    const e = anlz.detailExtents(77181 * 294, 44100).?;
-    try testing.expectEqual(@as(u64, 77181), e.size);
-    try testing.expectEqual(@as(f64, 294.0), e.samples_per_entry);
-    try testing.expectEqual(@as(u64, 59771), anlz.detailExtents(59771 * 294, 44100).?.size);
-    try testing.expectEqual(@as(u64, 25866), anlz.detailExtents(25866 * 294, 44100).?.size);
-    try testing.expectEqual(@as(u64, 19208), anlz.detailExtents(19208 * 294, 44100).?.size);
-    // 48 kHz divides evenly as well.
-    const e48 = anlz.detailExtents(320_000, 48000).?;
-    try testing.expectEqual(@as(u64, 1000), e48.size);
-    try testing.expectEqual(@as(f64, 320.0), e48.samples_per_entry);
-}
-
-test "detailExtents ceils partial columns and rejects rate 0" {
-    // 294147 samples at 44.1 kHz = exactly 1000.5 columns.
-    try testing.expectEqual(@as(u64, 1001), anlz.detailExtents(294_147, 44100).?.size);
-    // Partial columns ceil: 15 752 931 samples = 53 581.04 columns.
-    try testing.expectEqual(@as(u64, 45069), anlz.detailExtents(13_250_199, 44100).?.size);
-    try testing.expectEqual(@as(u64, 53582), anlz.detailExtents(15_752_931, 44100).?.size);
-    try testing.expectEqual(@as(u64, 50565), anlz.detailExtents(14_866_077, 44100).?.size);
-    try testing.expect(anlz.detailExtents(1_000_000, 0) == null);
-}
-
-test "previewExtents reports the fixed color tier" {
-    // Fixed size whatever the track; each column spans sample_count/1200
-    // samples; rate 0 is rejected like detailExtents.
-    const e = anlz.previewExtents(1_200_000, 44100).?;
-    try testing.expectEqual(@as(u64, 1200), e.size);
-    try testing.expectEqual(@as(f64, 1000.0), e.samples_per_entry);
-    const e2 = anlz.previewExtents(2_400_000, 48_000).?;
-    try testing.expectEqual(@as(u64, 1200), e2.size);
-    try testing.expectEqual(@as(f64, 2000.0), e2.samples_per_entry);
-    try testing.expect(anlz.previewExtents(1_000_000, 0) == null);
-}
-
 /// The four ANLZ fixture tracks (two per rb generation), relative to
 /// `testdata`.
 const fixture_tracks = [_][]const u8{
@@ -1473,51 +1436,6 @@ test "builders pin preview widths and analyzer-law ranges against fixtures" {
     }
 }
 
-test "detailHeight is Rekordbox's quadratic quantizer" {
-    // Bin edges at sqrt((h+1)/31.5): 0.1782²·31.5 = 1.0004 → 1.
-    try testing.expectEqual(@as(u5, 0), anlz.detailHeight(0.0));
-    try testing.expectEqual(@as(u5, 0), anlz.detailHeight(0.1781));
-    try testing.expectEqual(@as(u5, 1), anlz.detailHeight(0.1782));
-    try testing.expectEqual(@as(u5, 1), anlz.detailHeight(0.2519));
-    try testing.expectEqual(@as(u5, 2), anlz.detailHeight(0.2520));
-    try testing.expectEqual(@as(u5, 2), anlz.detailHeight(0.3086));
-    try testing.expectEqual(@as(u5, 3), anlz.detailHeight(0.3087));
-    try testing.expectEqual(@as(u5, 30), anlz.detailHeight(0.9920));
-    try testing.expectEqual(@as(u5, 31), anlz.detailHeight(0.9921));
-    try testing.expectEqual(@as(u5, 31), anlz.detailHeight(1.0));
-}
-
-test "monoMix is the arithmetic mean, not a channel max" {
-    try testing.expectEqual(@as(f64, 0.25), anlz.monoMix(0.5, 0.0));
-    try testing.expectEqual(@as(f64, 0.25), anlz.monoMix(0.0, 0.5));
-    try testing.expectEqual(@as(f64, 0.0), anlz.monoMix(0.5, -0.5));
-    try testing.expectEqual(@as(f64, 0.5), anlz.monoMix(0.5, 0.5));
-}
-
-test "bandValue is Rekordbox's 7-bit envelope quantizer" {
-    try testing.expectEqual(@as(u7, 0), anlz.bandValue(0.0));
-    try testing.expectEqual(@as(u7, 0), anlz.bandValue(1.0 / 127.0 - 1e-9));
-    try testing.expectEqual(@as(u7, 1), anlz.bandValue(1.0 / 127.0));
-    try testing.expectEqual(@as(u7, 63), anlz.bandValue(0.5));
-    try testing.expectEqual(@as(u7, 96), anlz.bandValue(96.0 / 127.0));
-    try testing.expectEqual(@as(u7, 126), anlz.bandValue(0.999));
-    try testing.expectEqual(@as(u7, 127), anlz.bandValue(1.0));
-    try testing.expectEqual(@as(u7, 127), anlz.bandValue(2.0));
-}
-
-test "whitenessTone reproduces every probe tone's code" {
-    try testing.expectEqual(@as(u3, 0), anlz.whitenessTone(0.0)); // DC
-    try testing.expectEqual(@as(u3, 0), anlz.whitenessTone(100.0));
-    try testing.expectEqual(@as(u3, 1), anlz.whitenessTone(120.0));
-    try testing.expectEqual(@as(u3, 2), anlz.whitenessTone(160.0));
-    try testing.expectEqual(@as(u3, 3), anlz.whitenessTone(190.0));
-    try testing.expectEqual(@as(u3, 4), anlz.whitenessTone(220.0));
-    try testing.expectEqual(@as(u3, 5), anlz.whitenessTone(250.0));
-    try testing.expectEqual(@as(u3, 6), anlz.whitenessTone(350.0));
-    try testing.expectEqual(@as(u3, 7), anlz.whitenessTone(500.0));
-    try testing.expectEqual(@as(u3, 7), anlz.whitenessTone(20000.0));
-}
-
 test "silence floors match the analyzer's own encoding" {
     // Each section emits exactly one value throughout.
     try testing.expectEqual(@as(u8, 162), anlz.Silence.preview_byte);
@@ -1530,108 +1448,6 @@ test "mp3 analysis offset is LAME delay plus one decoder frame" {
     try testing.expectEqual(@as(i32, -2257), anlz.mp3_analysis_offset_samples);
     try testing.expectEqual(@as(i32, -(1105 + 1152)), anlz.mp3_analysis_offset_samples);
 }
-
-test "colorShare is Rekordbox's 3-bit share quantizer" {
-    try testing.expectEqual(@as(u3, 0), anlz.colorShare(0.0));
-    try testing.expectEqual(@as(u3, 0), anlz.colorShare(1.0 / 7.0 - 1e-9));
-    try testing.expectEqual(@as(u3, 1), anlz.colorShare(1.0 / 7.0));
-    try testing.expectEqual(@as(u3, 3), anlz.colorShare(0.5));
-    try testing.expectEqual(@as(u3, 6), anlz.colorShare(6.0 / 7.0));
-    try testing.expectEqual(@as(u3, 7), anlz.colorShare(1.0));
-    try testing.expectEqual(@as(u3, 7), anlz.colorShare(1.5));
-    // Just under the saturation edge.
-    try testing.expectEqual(@as(u3, 6), anlz.colorShare(6.0 / 7.0 + 1e-9));
-}
-
-test "whitenessRatio is the LPF150 peak-ratio ladder" {
-    // Real analyzer columns (tones, filtered noise, silence).
-    const cases = [_]struct { fp: u16, pk: u16, want: u3 }{
-        .{ .fp = 14971, .pk = 16383, .want = 0 }, // 100 Hz tone
-        .{ .fp = 13285, .pk = 16383, .want = 1 }, // 127 Hz
-        .{ .fp = 10634, .pk = 16383, .want = 2 }, // 162 Hz
-        .{ .fp = 7621, .pk = 16383, .want = 4 }, // 207 Hz
-        .{ .fp = 5044, .pk = 16383, .want = 5 }, // 264 Hz
-        .{ .fp = 3201, .pk = 16383, .want = 6 }, // 336 Hz
-        .{ .fp = 1995, .pk = 16383, .want = 7 }, // 428 Hz
-        .{ .fp = 3740, .pk = 19613, .want = 6 }, // LP1k noise column
-        .{ .fp = 1554, .pk = 22701, .want = 7 }, // LP10k noise column
-        .{ .fp = 0, .pk = 0, .want = 7 }, // digital silence
-    };
-    for (cases) |c| try testing.expectEqual(c.want, anlz.whitenessRatio(c.fp, c.pk));
-}
-
-test "detailHeightCode is the coded two-stage truncation" {
-    // Real analyzer columns (track peak 32767).
-    const cases = [_]struct { p: u16, t: u16, want: u5 }{
-        .{ .p = 16383, .t = 32767, .want = 7 },
-        .{ .p = 0, .t = 32767, .want = 0 },
-        .{ .p = 19613, .t = 32767, .want = 11 },
-        .{ .p = 22701, .t = 32767, .want = 15 },
-    };
-    for (cases) |c| try testing.expectEqual(c.want, anlz.detailHeightCode(c.p, c.t));
-    try testing.expectEqual(@as(u5, 31), anlz.detailHeightCode(32767, 32767));
-    try testing.expectEqual(@as(u5, 0), anlz.detailHeightCode(5, 0)); // silent track
-}
-
-test "pwv7BandLinear reproduces the coded b0/b1 quantizer" {
-    // Real (envelope, scale) pairs, scale at the 0.8 clamp floor.
-    const cases = [_]struct { env: u16, sc: u16, want: u8 }{
-        .{ .env = 318, .sc = 80, .want = 0 },
-        .{ .env = 6741, .sc = 80, .want = 21 },
-        .{ .env = 14439, .sc = 80, .want = 45 },
-        .{ .env = 624, .sc = 80, .want = 1 },
-        .{ .env = 15091, .sc = 80, .want = 47 },
-        .{ .env = 30609, .sc = 80, .want = 95 },
-    };
-    for (cases) |c| try testing.expectEqual(c.want, anlz.pwv7BandLinear(c.env, c.sc));
-}
-
-test "pwv7BandQuadratic reproduces the coded b2 transform" {
-    // Real pairs, adaptive scale 1.04: 64·(1−cos(π·x)) — quadratic at
-    // small x, saturating at 128·scale.
-    const cases = [_]struct { env: u16, sc: u16, want: u8 }{
-        .{ .env = 16, .sc = 500, .want = 0 },
-        .{ .env = 8867, .sc = 104, .want = 22 },
-        .{ .env = 10452, .sc = 104, .want = 30 },
-        .{ .env = 13246, .sc = 104, .want = 46 },
-        .{ .env = 14778, .sc = 104, .want = 56 },
-        .{ .env = 17972, .sc = 104, .want = 76 },
-        .{ .env = 17757, .sc = 104, .want = 75 },
-    };
-    for (cases) |c| try testing.expectEqual(c.want, anlz.pwv7BandQuadratic(c.env, c.sc));
-}
-
-test "pwv5Colors is the coded byte>>5 law with corrections" {
-    // Real channel triplets (tones, combos, silence).
-    const cases = [_]struct { r: u16, g: u16, b: u16, want: anlz.ColorCodes }{
-        .{ .r = 9536, .g = 726, .b = 149, .want = .{ .red = 7, .green = 0, .blue = 0 } },
-        .{ .r = 8283, .g = 3425, .b = 3602, .want = .{ .red = 7, .green = 2, .blue = 4 } },
-        .{ .r = 0, .g = 0, .b = 0, .want = .{ .red = 7, .green = 7, .blue = 7 } },
-        .{ .r = 455, .g = 9065, .b = 9220, .want = .{ .red = 0, .green = 5, .blue = 7 } },
-        .{ .r = 535, .g = 9719, .b = 3541, .want = .{ .red = 0, .green = 6, .blue = 3 } },
-    };
-    for (cases) |c| {
-        const got = anlz.pwv5Colors(c.r, c.g, c.b);
-        try testing.expectEqual(c.want.red, got.red);
-        try testing.expectEqual(c.want.green, got.green);
-        try testing.expectEqual(c.want.blue, got.blue);
-    }
-}
-
-test "waveMonoMix is the magnitude-branch WaveCreator mix" {
-    // Anti-phase keeps full magnitude (the larger-magnitude pick) where
-    // `monoMix` would cancel; near-identical channels pick the larger one.
-    try testing.expectEqual(@as(f64, 0.5), anlz.waveMonoMix(0.5, 0.5));
-    try testing.expectEqual(@as(f64, -0.5), anlz.waveMonoMix(0.5, -0.5));
-    try testing.expectEqual(@as(f64, 0.25), anlz.waveMonoMix(0.5, 0.0));
-    try testing.expectEqual(@as(f64, 0.25), anlz.waveMonoMix(0.0, 0.5));
-    try testing.expectEqual(@as(f64, 0.3005), anlz.waveMonoMix(0.3, 0.3005));
-    try testing.expectEqual(@as(f64, -0.2), anlz.waveMonoMix(-0.1995, -0.2));
-}
-
-// ------------------------------------------------------------------------
-// PCM analysis route (analysis.zig)
-// ------------------------------------------------------------------------
 
 /// Reads a PCM-analysis fixture pair: `sub_path` names the `.pcm` file,
 /// whose `.exp` sibling carries the expected section bytes.
