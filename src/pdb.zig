@@ -2506,7 +2506,7 @@ pub const DatabaseEncodeError = bin.WriteError || error{UnexpectedValue};
 const writer_growth_allowance = 64 << 20;
 
 /// The decode half of [Database.parse](#rekordlib.pdb.Database.parse),
-/// extracted so the [Budget](#rekordlib.budget.Budget) error mapping
+/// extracted so the `Budget` error mapping
 /// wraps every fallible step in one place.
 const ParsedImage = struct {
     header: Header,
@@ -2560,7 +2560,7 @@ pub const Database = struct {
     /// strings parse directly into it; [serialize](#rekordlib.pdb.Database.serialize)
     /// never allocates from it.
     arena: *std.heap.ArenaAllocator,
-    /// The [Budget](#rekordlib.budget.Budget) the arena draws through: parse
+    /// The `Budget` the arena draws through: parse
     /// set a ceiling proportional to the input and, on success, raised it
     /// to the [writer_growth_allowance](#rekordlib.pdb.writer_growth_allowance),
     /// so mutations stay bounded too.
@@ -2585,8 +2585,8 @@ pub const Database = struct {
     /// verbatim instead of failing the database, mirroring the pages the
     /// format does not model.
     ///
-    /// Allocations draw through a [Budget](#rekordlib.budget.Budget) whose
-    /// limit is [multiplier](#rekordlib.budget.multiplier) bytes per input
+    /// Allocations draw through a `Budget` whose
+    /// limit is `multiplier` bytes per input
     /// byte; a decode past the limit fails with `DatabaseTooLarge` instead
     /// of exhausting memory. After a successful parse the limit rises to
     /// the input size plus a fixed growth allowance

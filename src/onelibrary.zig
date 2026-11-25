@@ -553,7 +553,7 @@ pub const Db = struct {
 
     /// The on-disk byte sum of the db file and its journal sidecars,
     /// missing files counting zero. Failures also count zero: an
-    /// understated size only tightens the decode [Budget](#rekordlib.budget.Budget)
+    /// understated size only tightens the decode `Budget`
     /// (fail-closed).
     fn physicalSize(io: std.Io, path: [:0]const u8) u64 {
         const cwd = std.Io.Dir.cwd();
@@ -607,7 +607,7 @@ pub const Db = struct {
     /// sidecars). SQLite's page count is attacker-writable metadata: a
     /// forged WAL commit frame or a patched page-1 header can make
     /// `PRAGMA page_count` claim any size without moving a byte of real
-    /// input, so the decode [Budget](#rekordlib.budget.Budget) draws from what the disk
+    /// input, so the decode `Budget` draws from what the disk
     /// actually holds, never from what the header claims. WAL sidecar
     /// bulk is otherwise excluded from the account: the budget wants the
     /// bytes that declare the rows, not uncheckpointed journal growth.
@@ -638,7 +638,7 @@ pub fn sqliteVersion() [:0]const u8 {
 /// Loading error of [Library.load](#rekordlib.onelibrary.Library.load): SQLite errors,
 /// `SchemaMismatch` (a table's columns differ from the pinned schema), and
 /// `LibraryTooLarge` — the decoded size was disproportionate to the
-/// database file, over the [Budget](#rekordlib.budget.Budget) limit, rather than the host
+/// database file, over the `Budget` limit, rather than the host
 /// running out of memory.
 pub const LoadError = SqlError || error{ SchemaMismatch, LibraryTooLarge };
 
@@ -989,7 +989,7 @@ const id_tables = filterTables(struct {
 /// reader layer ([DeviceExport](#rekordlib.device_export.DeviceExport)) interprets raw values.
 pub const Library = struct {
     arena: *std.heap.ArenaAllocator,
-    /// The [Budget](#rekordlib.budget.Budget) the arena draws through, proportional to the db file.
+    /// The `Budget` the arena draws through, proportional to the db file.
     budget: *budget.Budget,
     albums: []const Album = &.{},
     artists: []const Artist = &.{},
@@ -1050,8 +1050,8 @@ pub const Library = struct {
     /// Reads every table of an open db (keyed or plaintext — the models
     /// do not differ); more than one `property` row is a `SchemaMismatch`.
     ///
-    /// Allocations draw through a [Budget](#rekordlib.budget.Budget) whose limit is
-    /// [multiplier](#rekordlib.budget.multiplier) bytes per input byte; a decode past the limit
+    /// Allocations draw through a `Budget` whose limit is
+    /// `multiplier` bytes per input byte; a decode past the limit
     /// fails with `LibraryTooLarge` instead of exhausting memory. A
     /// same-schema source generating rows from thin air — a VIEW over a
     /// recursive CTE with matching column aliases — is exactly what the
