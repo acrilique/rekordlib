@@ -4669,6 +4669,150 @@ test "OL-only roots rename playlist nodes" {
     try expectPlaylistTracks(&ex, saved, &.{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)) });
 }
 
+test "playlist nodes can be removed with their subtree" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var track: device_export.TrackId = undefined;
+    var folder: device_export.PlaylistNodeId = undefined;
+    var inner: device_export.PlaylistNodeId = undefined;
+    var deep: device_export.PlaylistNodeId = undefined;
+    var top: device_export.PlaylistNodeId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(tmp_path, io, alloc);
+        defer ex.deinit();
+        track = (try ex.addTrack(.{ .title = "t", .file_path = "/Contents/t.mp3" })).id;
+        folder = try ex.createPlaylistFolder("F", .root);
+        const a = try ex.createPlaylist("A", folder);
+        inner = try ex.createPlaylistFolder("G", folder);
+        deep = try ex.createPlaylist("B", inner);
+        top = try ex.createPlaylist("Top", .root);
+        for ([_]device_export.PlaylistNodeId{ a, deep, top }) |playlist|
+            try ex.addTrackToPlaylist(playlist, track);
+        try ex.save();
+    }
+    var newer: device_export.PlaylistNodeId = undefined;
+    {
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+
+        try ex.removePlaylistNode(folder);
+        {
+            var tree = try ex.getPlaylists();
+            defer tree.deinit();
+            try expectChildNames(tree.roots, &.{"Top"});
+        }
+        try expectPlaylistTracks(&ex, deep, &.{});
+        try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(deep, track));
+        try testing.expectError(error.UnknownForeignKey, ex.createPlaylist("x", inner));
+        try testing.expectError(error.UnknownForeignKey, ex.removePlaylistNode(folder));
+        try testing.expectError(error.UnknownForeignKey, ex.removePlaylistNode(.root));
+
+        // Ids are not reused, and a node that never saved goes too.
+        newer = try ex.createPlaylist("New", .root);
+        try testing.expect(newer.int() > top.int());
+        const unsaved = try ex.createPlaylist("Unsaved", .root);
+        try ex.addTrackToPlaylist(unsaved, track);
+        try ex.removePlaylistNode(unsaved);
+        try ex.removePlaylistNode(top);
+        try ex.save();
+    }
+    {
+        var db = try parseExportPdb(alloc, io, tmp_path);
+        defer db.deinit();
+        var nodes: usize = 0;
+        var it = try db.rowsOf(pdb.PlaylistTreeNode);
+        while (try it.next()) |node| : (nodes += 1) {
+            try testing.expectEqual(newer.int(), node.id);
+            try testing.expectEqual(@as(u32, 0), node.sort_order);
+        }
+        try testing.expectEqual(@as(usize, 1), nodes);
+        var entries: usize = 0;
+        var et = try db.rowsOf(pdb.PlaylistEntry);
+        while (try et.next()) |_| entries += 1;
+        try testing.expectEqual(@as(usize, 0), entries);
+        var tracks: usize = 0;
+        var tt = try db.rowsOf(pdb.Track);
+        while (try tt.next()) |_| tracks += 1;
+        try testing.expectEqual(@as(usize, 1), tracks);
+    }
+
+    if (onelibrary.mode == .off) return;
+    const db_path = try tmpOlDbPath(&tmp, alloc);
+    defer alloc.free(db_path);
+    var db = try onelibrary.Db.open(io, db_path);
+    defer db.close();
+    var lib = try onelibrary.Library.load(alloc, db);
+    defer lib.deinit();
+    try testing.expectEqual(@as(usize, 1), lib.playlists.len);
+    try testing.expectEqual(@as(i64, newer.int()), lib.playlists[0].playlist_id);
+    try testing.expectEqual(@as(usize, 0), lib.playlist_contents.len);
+    try testing.expectEqual(@as(usize, 1), lib.contents.len);
+}
+
+test "OL-only roots remove playlist nodes" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    const one: device_export.TrackId = @fromBackingInt(@intCast(1));
+    const saved: device_export.PlaylistNodeId = @fromBackingInt(@intCast(1));
+    var folder: device_export.PlaylistNodeId = undefined;
+    var child: device_export.PlaylistNodeId = undefined;
+    {
+        var ex = try device_export.DeviceExport.open(root, io, alloc);
+        defer ex.deinit();
+        folder = try ex.createPlaylistFolder("F", .root);
+        child = try ex.createPlaylist("C", folder);
+        try ex.addTrackToPlaylist(child, one);
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(root, io, alloc);
+        defer ex.deinit();
+        try ex.removePlaylistNode(folder);
+        try expectPlaylistTracks(&ex, child, &.{});
+        try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(child, one));
+        try testing.expectError(error.UnknownForeignKey, ex.removePlaylistNode(child));
+
+        const unsaved = try ex.createPlaylist("Unsaved", .root);
+        try ex.addTrackToPlaylist(unsaved, one);
+        try ex.removePlaylistNode(unsaved);
+        const kept = try ex.createPlaylist("Kept", .root);
+        try ex.addTrackToPlaylist(kept, one);
+        try ex.removePlaylistNode(saved);
+
+        var tree = try ex.getPlaylists();
+        defer tree.deinit();
+        try expectChildNames(tree.roots, &.{"Kept"});
+        try expectPlaylistTracks(&ex, saved, &.{});
+        try ex.save();
+    }
+    var ex = try device_export.DeviceExport.open(root, io, alloc);
+    defer ex.deinit();
+    var tree = try ex.getPlaylists();
+    defer tree.deinit();
+    try expectChildNames(tree.roots, &.{"Kept"});
+    try expectPlaylistTracks(&ex, tree.roots[0].playlist.id, &.{one});
+    try expectPlaylistTracks(&ex, saved, &.{});
+    try expectPlaylistTracks(&ex, child, &.{});
+    const lib = (try ex.openOneLibrary()).?;
+    try testing.expectEqual(@as(usize, 1), lib.playlists.len);
+    try testing.expectEqual(@as(usize, 1), lib.playlist_contents.len);
+    try testing.expectEqual(@as(usize, 2), lib.contents.len);
+}
+
 test "getPlaylistTrackIds returns entries in order" {
     const alloc = testing.allocator;
     const io = testing.io;

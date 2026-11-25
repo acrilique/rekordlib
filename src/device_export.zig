@@ -1758,6 +1758,7 @@ pub const DeviceExport = struct {
     ) std.mem.Allocator.Error![]i64 {
         const store = e.pendingOl();
         if (store) |st| {
+            if (olIdQueued(st.playlist_deletes.items, playlist_id)) return &.{};
             if (playlistRewriteIndex(st, playlist_id)) |i|
                 return alloc.dupe(i64, st.playlist_rewrites.items[i].content_ids.items);
         }
@@ -4054,6 +4055,93 @@ pub const DeviceExport = struct {
         }
     }
 
+    /// Removes a playlist with its entries, or a folder with everything
+    /// under it; the tracks themselves stay. `node` must name an
+    /// existing node, else `UnknownForeignKey`. The ids are not reused
+    /// within the session. The OneLibrary side follows: mirrored when
+    /// the export carries both databases, removed outright on an
+    /// OL-only export.
+    pub fn removePlaylistNode(e: *DeviceExport, node: PlaylistNodeId) PlaylistEditError!void {
+        const id = node.int();
+        var doomed = std.AutoArrayHashMapUnmanaged(i64, void).empty;
+        defer doomed.deinit(e.alloc);
+        try doomed.put(e.alloc, id, {});
+        switch (try e.mutationStore()) {
+            .pdb => |db| {
+                const state = try e.writerState();
+                try e.primeOlStore();
+                if (!state.playlist_nodes.contains(id)) return error.UnknownForeignKey;
+                const parent_id = ((try findPlaylistNodeRow(db, id)) orelse
+                    return error.UnknownForeignKey).parent_id;
+
+                // The subtree: each pass adds the children of the ids
+                // gathered so far, until one adds none.
+                var payloads = std.ArrayList(*const anyopaque).empty;
+                defer payloads.deinit(e.alloc);
+                var grew = true;
+                while (grew) {
+                    grew = false;
+                    var it = try db.rowsOf(pdb.PlaylistTreeNode);
+                    while (try it.next()) |row| {
+                        if (doomed.contains(row.id) or !doomed.contains(row.parent_id)) continue;
+                        try doomed.put(e.alloc, row.id, {});
+                        grew = true;
+                    }
+                }
+                var it = try db.rowsOf(pdb.PlaylistTreeNode);
+                while (try it.next()) |row| {
+                    if (doomed.contains(row.id)) try payloads.append(e.alloc, row);
+                }
+                const node_rows = payloads.items.len;
+                if (try rowsOfOrEmpty(db, pdb.PlaylistEntry)) |rows| {
+                    var entries = rows;
+                    while (try entries.next()) |entry| {
+                        if (doomed.contains(entry.playlist_id)) try payloads.append(e.alloc, entry);
+                    }
+                }
+
+                // Entries before nodes: a failure partway leaves a
+                // playlist short of entries, never entries naming no
+                // playlist.
+                for (payloads.items[node_rows..]) |payload|
+                    try db.removeRow(.playlist_entries, payload);
+                for (payloads.items[0..node_rows]) |payload|
+                    try db.removeRow(.playlist_tree, payload);
+                for (doomed.keys()) |gone| {
+                    const gone_id: u32 = @intCast(gone);
+                    _ = state.playlist_nodes.remove(gone_id);
+                    _ = state.playlist_entry_counts.remove(gone_id);
+                    _ = state.playlist_child_counts.remove(gone_id);
+                }
+                try e.densifyPlaylistSiblingsPdb(db, state, parent_id);
+
+                if (try e.olStore()) |store| {
+                    for (doomed.keys()) |gone| try dropOlPlaylist(store, gone);
+                }
+            },
+            .ol => |store| {
+                if (!store.playlist_is_folder.contains(id)) return error.UnknownForeignKey;
+                const lib = switch (try e.readStore()) {
+                    .ol => |lib| lib,
+                    .pdb => unreachable,
+                };
+                const rows = try olEffectivePlaylists(e.alloc, lib.playlists, store);
+                defer e.alloc.free(rows);
+                var grew = true;
+                while (grew) {
+                    grew = false;
+                    for (rows) |row| {
+                        if (doomed.contains(row.playlist_id) or
+                            !doomed.contains(row.playlist_id_parent orelse 0)) continue;
+                        try doomed.put(e.alloc, row.playlist_id, {});
+                        grew = true;
+                    }
+                }
+                for (doomed.keys()) |gone| try dropOlPlaylist(store, gone);
+            },
+        }
+    }
+
     /// [olTreeRowMut](#rekordlib.device_export.olTreeRowMut) for the
     /// `playlist` row of `id`.
     fn olPlaylistRowMut(e: *DeviceExport, store: *OlStore, id: i64) OlMirrorError!?*onelibrary.Playlist {
@@ -4769,6 +4857,7 @@ pub const DeviceExport = struct {
         try olDrainContents(w, store);
         try olDrainPlaylistPairs(w, &store.playlist_pairs);
         try olDrainPlaylistRewrites(e.alloc, w, store);
+        try olDrainTreeDeletes(onelibrary.Playlist, w, &store.playlist_deletes);
         try olDrainHistoryPairs(w, &store.history_pairs);
         try olDrain(w, &store.my_tags);
         try olDrain(w, &store.my_tag_pairs);
@@ -5162,9 +5251,35 @@ pub fn getPlaylistsOl(
     return olPlaylistTree(alloc, lib.playlists, null);
 }
 
-/// [getPlaylistsOl](#rekordlib.device_export.getPlaylistsOl) over the
-/// disk rows as the store's unsaved edits leave them — a queued update
-/// standing in for its row — plus the store's pending ones.
+/// The `playlist` rows as the session sees them: the disk rows minus
+/// the ones queued for deletion, a queued update standing in for its
+/// row, then the store's pending inserts. The caller owns the slice;
+/// the rows stay the library's and the store's.
+fn olEffectivePlaylists(
+    alloc: std.mem.Allocator,
+    disk: []const onelibrary.Playlist,
+    store: ?*const OlStore,
+) std.mem.Allocator.Error![]*const onelibrary.Playlist {
+    var rows = std.ArrayList(*const onelibrary.Playlist).empty;
+    errdefer rows.deinit(alloc);
+    const st = store orelse {
+        for (disk) |*row| try rows.append(alloc, row);
+        return rows.toOwnedSlice(alloc);
+    };
+    for (disk) |*disk_row| {
+        if (olIdQueued(st.playlist_deletes.items, disk_row.playlist_id)) continue;
+        var row = disk_row;
+        for (st.playlist_updates.items) |*update| {
+            if (update.playlist_id == row.playlist_id) row = update;
+        }
+        try rows.append(alloc, row);
+    }
+    for (st.playlists.items) |*row| try rows.append(alloc, row);
+    return rows.toOwnedSlice(alloc);
+}
+
+/// [getPlaylistsOl](#rekordlib.device_export.getPlaylistsOl) over
+/// [olEffectivePlaylists](#rekordlib.device_export.olEffectivePlaylists).
 fn olPlaylistTree(
     alloc: std.mem.Allocator,
     disk: []const onelibrary.Playlist,
@@ -5177,19 +5292,11 @@ fn olPlaylistTree(
     const a = arena.allocator();
 
     var groups = OlPlaylistGroups.init(a);
-    const pending: []const onelibrary.Playlist = if (store) |st| st.playlists.items else &.{};
-    const updates: []const onelibrary.Playlist = if (store) |st| st.playlist_updates.items else &.{};
-    for ([_][]const onelibrary.Playlist{ disk, pending }, 0..) |rows, source| for (rows) |*disk_row| {
-        var row = disk_row;
-        if (source == 0) {
-            for (updates) |*update| {
-                if (update.playlist_id == row.playlist_id) row = update;
-            }
-        }
+    for (try olEffectivePlaylists(a, disk, store)) |row| {
         const gop = try groups.getOrPut(row.playlist_id_parent orelse 0);
         if (!gop.found_existing) gop.value_ptr.* = .empty;
         try gop.value_ptr.append(a, row);
-    };
+    }
     var git = groups.valueIterator();
     while (git.next()) |list|
         std.mem.sort(*const onelibrary.Playlist, list.items, {}, olSiblingBefore);
@@ -6234,6 +6341,10 @@ const OlStore = struct {
     /// [save](#rekordlib.device_export.DeviceExport.save). At most one
     /// per playlist id.
     playlist_updates: std.ArrayListUnmanaged(onelibrary.Playlist) = .empty,
+    /// Ids of `playlist` rows already on disk that the next
+    /// [save](#rekordlib.device_export.DeviceExport.save) deletes with
+    /// their `playlist_content` rows.
+    playlist_deletes: std.ArrayListUnmanaged(i64) = .empty,
     playlist_pairs: std.ArrayListUnmanaged(OlPlaylistPair) = .empty,
     histories: std.ArrayListUnmanaged(onelibrary.History) = .empty,
     history_pairs: std.ArrayListUnmanaged(OlHistoryPair) = .empty,
@@ -6352,6 +6463,7 @@ const OlStore = struct {
             store.contents.items.len > 0 or
             store.playlists.items.len > 0 or
             store.playlist_updates.items.len > 0 or
+            store.playlist_deletes.items.len > 0 or
             store.playlist_pairs.items.len > 0 or
             store.histories.items.len > 0 or
             store.history_pairs.items.len > 0 or
@@ -6408,6 +6520,48 @@ fn olDrainPlaylistPairs(w: onelibrary.Writer, list: anytype) onelibrary.SqlError
 fn olDrainTreeUpdates(comptime T: type, w: onelibrary.Writer, list: anytype) onelibrary.SqlError!void {
     try w.updateAll(T, list.items);
     list.clearRetainingCapacity();
+}
+
+/// Drains queued deletes of a tree table's rows, with their junction
+/// rows, in one batch, cleared only after commit.
+fn olDrainTreeDeletes(comptime T: type, w: onelibrary.Writer, list: anytype) onelibrary.SqlError!void {
+    try w.deleteCascadeAll(T, list.items);
+    list.clearRetainingCapacity();
+}
+
+/// Drops playlist `id` from the OL side: a pending insert never lands,
+/// a row on disk is queued for deletion with its entries, and nothing
+/// queued for it — an update, appends, a re-list — survives.
+fn dropOlPlaylist(store: *OlStore, id: i64) std.mem.Allocator.Error!void {
+    try store.playlist_deletes.ensureUnusedCapacity(store.arena.allocator(), 1);
+    var was_pending = false;
+    for (store.playlists.items, 0..) |row, i| {
+        if (row.playlist_id != id) continue;
+        _ = store.playlists.orderedRemove(i);
+        was_pending = true;
+        break;
+    }
+    for (store.playlist_updates.items, 0..) |row, i| {
+        if (row.playlist_id != id) continue;
+        _ = store.playlist_updates.swapRemove(i);
+        break;
+    }
+    if (!was_pending and store.playlist_ids.contains(id) and
+        !olIdQueued(store.playlist_deletes.items, id))
+        store.playlist_deletes.appendAssumeCapacity(id);
+
+    var kept: usize = 0;
+    for (store.playlist_pairs.items) |pair| {
+        if (pair.playlist_id == id) continue;
+        store.playlist_pairs.items[kept] = pair;
+        kept += 1;
+    }
+    store.playlist_pairs.shrinkRetainingCapacity(kept);
+    if (playlistRewriteIndex(store, id)) |i| _ = store.playlist_rewrites.swapRemove(i);
+
+    _ = store.playlist_ids.remove(id);
+    _ = store.playlist_is_folder.remove(id);
+    _ = store.playlist_child_counts.remove(id);
 }
 
 /// The store's own row of tree table `T` (a `playlist` or `myTag` row)
