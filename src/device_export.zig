@@ -855,6 +855,13 @@ pub const PlaylistError =
 /// plus the row removals.
 pub const PlaylistEditError = PlaylistError || pdb.Database.RemoveRowError;
 
+/// Error of
+/// [DeviceExport.movePlaylistNode](#rekordlib.device_export.DeviceExport.movePlaylistNode):
+/// the [PlaylistEditError](#rekordlib.device_export.PlaylistEditError)
+/// reasons, or `CyclicMove` — the destination is the node itself or
+/// lies inside it.
+pub const MovePlaylistError = PlaylistEditError || error{CyclicMove};
+
 /// The tag methods fail for the same reasons as the playlist ones.
 pub const TagError = PlaylistError;
 
@@ -4142,6 +4149,117 @@ pub const DeviceExport = struct {
         }
     }
 
+    /// Moves a playlist or folder under `new_parent` — `.root` or a
+    /// folder, which may be the parent it already has — at `position`
+    /// among that parent's other children, counted from 0; a position
+    /// past the end appends. A folder moves with everything under it.
+    /// `node` must name an existing node and `new_parent` the root or an
+    /// existing folder, else `UnknownForeignKey`; a folder cannot move
+    /// into itself or its own subtree (`CyclicMove`). The children of
+    /// both parents renumber densely. The OneLibrary side follows:
+    /// mirrored when the export carries both databases, moved outright
+    /// on an OL-only export.
+    pub fn movePlaylistNode(
+        e: *DeviceExport,
+        node: PlaylistNodeId,
+        new_parent: PlaylistNodeId,
+        position: usize,
+    ) MovePlaylistError!void {
+        const id = node.int();
+        const parent_id = new_parent.int();
+        var parents = std.AutoHashMapUnmanaged(i64, i64).empty;
+        defer parents.deinit(e.alloc);
+        var ordered = std.ArrayList(i64).empty;
+        defer ordered.deinit(e.alloc);
+        switch (try e.mutationStore()) {
+            .pdb => |db| {
+                const state = try e.writerState();
+                try e.primeOlStore();
+                if (!state.playlist_nodes.contains(id)) return error.UnknownForeignKey;
+                if (parent_id != 0 and !(state.playlist_nodes.get(parent_id) orelse false))
+                    return error.UnknownForeignKey;
+                const moved = (try findPlaylistNodeRow(db, id)) orelse return error.UnknownForeignKey;
+
+                var siblings = std.ArrayList(*pdb.PlaylistTreeNode).empty;
+                defer siblings.deinit(e.alloc);
+                var it = try db.rowsOf(pdb.PlaylistTreeNode);
+                while (try it.next()) |row| {
+                    try parents.put(e.alloc, row.id, row.parent_id);
+                    if (row.parent_id == parent_id and row.id != id)
+                        try siblings.append(e.alloc, row);
+                }
+                if (liesWithin(&parents, parent_id, id)) return error.CyclicMove;
+                std.mem.sort(*pdb.PlaylistTreeNode, siblings.items, {}, struct {
+                    fn before(_: void, a: *pdb.PlaylistTreeNode, b: *pdb.PlaylistTreeNode) bool {
+                        return a.sort_order < b.sort_order;
+                    }
+                }.before);
+                try siblings.insert(e.alloc, @min(position, siblings.items.len), moved);
+                try state.playlist_child_counts.ensureUnusedCapacity(state.arena.allocator(), 1);
+                try ordered.ensureTotalCapacity(e.alloc, siblings.items.len);
+
+                // Fixed-width fields, edited in place: nothing below
+                // can fail between the first row and the last.
+                const old_parent = moved.parent_id;
+                moved.parent_id = parent_id;
+                for (siblings.items, 0..) |row, i| {
+                    row.sort_order = @intCast(i);
+                    ordered.appendAssumeCapacity(row.id);
+                }
+                state.playlist_child_counts.getOrPutAssumeCapacity(parent_id).value_ptr.* =
+                    .{ .next = @intCast(siblings.items.len) };
+                if (old_parent != parent_id)
+                    try e.densifyPlaylistSiblingsPdb(db, state, old_parent);
+
+                if (try e.olStore()) |store|
+                    try e.placeOlPlaylists(store, parent_id, ordered.items);
+            },
+            .ol => |store| {
+                if (!store.playlist_is_folder.contains(id)) return error.UnknownForeignKey;
+                if (parent_id != 0 and !(store.playlist_is_folder.get(parent_id) orelse false))
+                    return error.UnknownForeignKey;
+                const lib = switch (try e.readStore()) {
+                    .ol => |lib| lib,
+                    .pdb => unreachable,
+                };
+                const rows = try olEffectivePlaylists(e.alloc, lib.playlists, store);
+                defer e.alloc.free(rows);
+                var siblings = std.ArrayList(*const onelibrary.Playlist).empty;
+                defer siblings.deinit(e.alloc);
+                for (rows) |row| {
+                    try parents.put(e.alloc, row.playlist_id, row.playlist_id_parent orelse 0);
+                    if ((row.playlist_id_parent orelse 0) == parent_id and row.playlist_id != id)
+                        try siblings.append(e.alloc, row);
+                }
+                if (liesWithin(&parents, parent_id, id)) return error.CyclicMove;
+                std.mem.sort(*const onelibrary.Playlist, siblings.items, {}, olSiblingBefore);
+                for (siblings.items) |row| try ordered.append(e.alloc, row.playlist_id);
+                try ordered.insert(e.alloc, @min(position, ordered.items.len), id);
+                try e.placeOlPlaylists(store, parent_id, ordered.items);
+            },
+        }
+    }
+
+    /// Places the `playlist` rows of `ordered` under `parent_id` in that
+    /// order, `sequenceNo` dense from 0. An id the OL side does not
+    /// carry is skipped.
+    fn placeOlPlaylists(
+        e: *DeviceExport,
+        store: *OlStore,
+        parent_id: i64,
+        ordered: []const i64,
+    ) OlMirrorError!void {
+        try store.playlist_child_counts.ensureUnusedCapacity(store.arena.allocator(), 1);
+        for (ordered, 0..) |id, i| {
+            const row = (try e.olPlaylistRowMut(store, id)) orelse continue;
+            row.sequenceNo = @intCast(i);
+            row.playlist_id_parent = parent_id;
+        }
+        const gop = store.playlist_child_counts.getOrPutAssumeCapacity(parent_id);
+        const next: i64 = @intCast(ordered.len);
+        gop.value_ptr.* = .{ .next = if (gop.found_existing) @max(gop.value_ptr.next, next) else next };
+    }
+
     /// [olTreeRowMut](#rekordlib.device_export.olTreeRowMut) for the
     /// `playlist` row of `id`.
     fn olPlaylistRowMut(e: *DeviceExport, store: *OlStore, id: i64) OlMirrorError!?*onelibrary.Playlist {
@@ -5230,6 +5348,19 @@ fn findPlaylistNodeRow(db: *pdb.Database, id: u32) pdb.RowIterError!?*pdb.Playli
         if (row.id == id) return row;
     }
     return null;
+}
+
+/// Whether node `start` is `ancestor` or lies under it, walking the
+/// `id -> parent id` map upward. The walk is bounded by the map's size,
+/// so a parent cycle in corrupt data ends it.
+fn liesWithin(parents: *const std.AutoHashMapUnmanaged(i64, i64), start: i64, ancestor: i64) bool {
+    var current = start;
+    var steps: usize = 0;
+    while (current != 0 and steps <= parents.count()) : (steps += 1) {
+        if (current == ancestor) return true;
+        current = parents.get(current) orelse return false;
+    }
+    return false;
 }
 
 fn siblingBefore(_: void, a: *const pdb.PlaylistTreeNode, b: *const pdb.PlaylistTreeNode) bool {

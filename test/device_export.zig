@@ -4813,6 +4813,153 @@ test "OL-only roots remove playlist nodes" {
     try testing.expectEqual(@as(usize, 2), lib.contents.len);
 }
 
+test "playlist nodes can be moved and reordered" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var folder: device_export.PlaylistNodeId = undefined;
+    var inner: device_export.PlaylistNodeId = undefined;
+    var c: device_export.PlaylistNodeId = undefined;
+    var x: device_export.PlaylistNodeId = undefined;
+    var y: device_export.PlaylistNodeId = undefined;
+    var z: device_export.PlaylistNodeId = undefined;
+    var track: device_export.TrackId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(tmp_path, io, alloc);
+        defer ex.deinit();
+        track = (try ex.addTrack(.{ .title = "t", .file_path = "/Contents/t.mp3" })).id;
+        folder = try ex.createPlaylistFolder("F", .root);
+        c = try ex.createPlaylist("C", folder);
+        inner = try ex.createPlaylistFolder("G", folder);
+        x = try ex.createPlaylist("X", .root);
+        y = try ex.createPlaylist("Y", .root);
+        z = try ex.createPlaylist("Z", .root);
+        try ex.addTrackToPlaylist(x, track);
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+
+        try ex.movePlaylistNode(z, .root, 0);
+        try ex.movePlaylistNode(x, folder, 0);
+        try ex.movePlaylistNode(y, folder, 99);
+        // Within one parent the position counts the other children.
+        try ex.movePlaylistNode(c, folder, 2);
+
+        try testing.expectError(error.CyclicMove, ex.movePlaylistNode(folder, folder, 0));
+        try testing.expectError(error.CyclicMove, ex.movePlaylistNode(folder, inner, 0));
+        try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(z, x, 0));
+        try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(z, @fromBackingInt(@intCast(999)), 0));
+        try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(@fromBackingInt(@intCast(999)), .root, 0));
+
+        var tree = try ex.getPlaylists();
+        defer tree.deinit();
+        try expectChildNames(tree.roots, &.{ "Z", "F" });
+        try expectChildNames(tree.roots[1].folder.children.items, &.{ "X", "G", "C", "Y" });
+        try ex.save();
+    }
+    {
+        var db = try parseExportPdb(alloc, io, tmp_path);
+        defer db.deinit();
+        var it = try db.rowsOf(pdb.PlaylistTreeNode);
+        while (try it.next()) |node| {
+            const name = try node.name.utf8(alloc);
+            defer alloc.free(name);
+            const want: struct { parent: u32, sort: u32 } = switch (name[0]) {
+                'Z' => .{ .parent = 0, .sort = 0 },
+                'F' => .{ .parent = 0, .sort = 1 },
+                'X' => .{ .parent = folder.int(), .sort = 0 },
+                'G' => .{ .parent = folder.int(), .sort = 1 },
+                'C' => .{ .parent = folder.int(), .sort = 2 },
+                'Y' => .{ .parent = folder.int(), .sort = 3 },
+                else => unreachable,
+            };
+            try testing.expectEqual(want.parent, node.parent_id);
+            try testing.expectEqual(want.sort, node.sort_order);
+        }
+    }
+    {
+        // A folder carries its subtree; new nodes land after the moved ones.
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+        try ex.movePlaylistNode(inner, .root, 0);
+        try ex.movePlaylistNode(folder, inner, 0);
+        _ = try ex.createPlaylist("Last", inner);
+        var tree = try ex.getPlaylists();
+        defer tree.deinit();
+        try expectChildNames(tree.roots, &.{ "G", "Z" });
+        try expectChildNames(tree.roots[0].folder.children.items, &.{ "F", "Last" });
+        try expectChildNames(tree.roots[0].folder.children.items[0].folder.children.items, &.{ "X", "C", "Y" });
+        try expectPlaylistTracks(&ex, x, &.{track});
+        try ex.save();
+    }
+
+    if (onelibrary.mode == .off) return;
+    const db_path = try tmpOlDbPath(&tmp, alloc);
+    defer alloc.free(db_path);
+    var db = try onelibrary.Db.open(io, db_path);
+    defer db.close();
+    var lib = try onelibrary.Library.load(alloc, db);
+    defer lib.deinit();
+    var tree = try device_export.getPlaylistsOl(alloc, &lib);
+    defer tree.deinit();
+    try expectChildNames(tree.roots, &.{ "G", "Z" });
+    try expectChildNames(tree.roots[0].folder.children.items, &.{ "F", "Last" });
+    try expectChildNames(tree.roots[0].folder.children.items[0].folder.children.items, &.{ "X", "C", "Y" });
+}
+
+test "OL-only roots move playlist nodes" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    const saved: device_export.PlaylistNodeId = @fromBackingInt(@intCast(1));
+    var folder: device_export.PlaylistNodeId = undefined;
+    var q: device_export.PlaylistNodeId = undefined;
+    {
+        var ex = try device_export.DeviceExport.open(root, io, alloc);
+        defer ex.deinit();
+        folder = try ex.createPlaylistFolder("F", .root);
+        _ = try ex.createPlaylist("P", .root);
+        q = try ex.createPlaylist("Q", .root);
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(root, io, alloc);
+        defer ex.deinit();
+        try ex.movePlaylistNode(saved, folder, 0);
+        try ex.movePlaylistNode(q, .root, 0);
+        const inner = try ex.createPlaylistFolder("G", folder);
+        try ex.movePlaylistNode(inner, folder, 0);
+        try testing.expectError(error.CyclicMove, ex.movePlaylistNode(folder, inner, 0));
+        try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(q, saved, 0));
+        var tree = try ex.getPlaylists();
+        defer tree.deinit();
+        try expectChildNames(tree.roots, &.{ "Q", "F", "P" });
+        try expectChildNames(tree.roots[1].folder.children.items, &.{ "G", "aaaaa" });
+        try ex.save();
+    }
+    var ex = try device_export.DeviceExport.open(root, io, alloc);
+    defer ex.deinit();
+    var tree = try ex.getPlaylists();
+    defer tree.deinit();
+    try expectChildNames(tree.roots, &.{ "Q", "F", "P" });
+    try expectChildNames(tree.roots[1].folder.children.items, &.{ "G", "aaaaa" });
+    try expectPlaylistTracks(&ex, saved, &.{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)) });
+}
+
 test "getPlaylistTrackIds returns entries in order" {
     const alloc = testing.allocator;
     const io = testing.io;
