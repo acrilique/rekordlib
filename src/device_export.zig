@@ -1619,6 +1619,12 @@ pub const DeviceExport = struct {
         return .{ .pdb = db };
     }
 
+    /// The OL store's unsaved rows, for the OL-only reads to overlay on
+    /// the disk snapshot; null when nothing mutated the store yet.
+    fn pendingOl(e: *const DeviceExport) ?*const OlStore {
+        return if (e.ol_state == .store) &e.ol_state.store else null;
+    }
+
     /// The export's playlist tree (see
     /// [getPlaylistsDb](#rekordlib.device_export.getPlaylistsDb) for the
     /// shape and ownership rules); on an OL-only export, built from the
@@ -1629,7 +1635,11 @@ pub const DeviceExport = struct {
     ) (OpenPdbError || PlaylistTreeError || OpenOLError || error{DatabaseNotFound})!PlaylistTree {
         return switch (try e.readStore()) {
             .pdb => |db| try getPlaylistsDb(e.alloc, db),
-            .ol => |lib| try getPlaylistsOl(e.alloc, lib),
+            .ol => |lib| try olPlaylistTree(
+                e.alloc,
+                lib.playlists,
+                if (e.pendingOl()) |store| store.playlists.items else &.{},
+            ),
         };
     }
 
@@ -1662,13 +1672,7 @@ pub const DeviceExport = struct {
                     .dim_arena = std.heap.ArenaAllocator.init(e.alloc),
                     .view_arena = std.heap.ArenaAllocator.init(e.alloc),
                     .dims = .{},
-                    .rows = .{ .ol = .{
-                        .lib = lib,
-                        .deletes = if (e.ol_state == .store)
-                            e.ol_state.store.content_deletes.items
-                        else
-                            &.{},
-                    } },
+                    .rows = .{ .ol = .{ .lib = lib, .store = e.pendingOl() } },
                 };
             },
         }
@@ -1716,8 +1720,8 @@ pub const DeviceExport = struct {
                     e.ol_state.store.content_deletes.items
                 else
                     &.{};
-                const indices =
-                    lib.playlist_contents_by_playlist.get(playlist_id) orelse return &.{};
+                const indices: []const u32 =
+                    lib.playlist_contents_by_playlist.get(playlist_id) orelse &.{};
                 var ids = std.ArrayList(TrackId).empty;
                 defer ids.deinit(alloc);
                 for (indices) |i| {
@@ -1728,6 +1732,10 @@ pub const DeviceExport = struct {
                     // representation in the returned vocabulary.
                     try ids.append(alloc, @fromBackingInt(@intCast(std.math.cast(u32, content_id) orelse continue)));
                 }
+                if (e.pendingOl()) |store| for (store.playlist_pairs.items) |pair| {
+                    if (pair.playlist_id != playlist_id) continue;
+                    try ids.append(alloc, @fromBackingInt(@intCast(std.math.cast(u32, pair.content_id) orelse continue)));
+                };
                 return ids.toOwnedSlice(alloc);
             },
         }
@@ -1741,7 +1749,11 @@ pub const DeviceExport = struct {
     ) (OpenPdbError || PlaylistTreeError || OpenOLError || error{DatabaseNotFound})!HistoryList {
         return switch (try e.readStore()) {
             .pdb => |db| try getHistoryPlaylistsDb(e.alloc, db),
-            .ol => |lib| try getHistoryPlaylistsOl(e.alloc, lib),
+            .ol => |lib| try olHistoryList(
+                e.alloc,
+                lib.histories,
+                if (e.pendingOl()) |store| store.histories.items else &.{},
+            ),
         };
     }
 
@@ -1784,8 +1796,8 @@ pub const DeviceExport = struct {
                     e.ol_state.store.content_deletes.items
                 else
                     &.{};
-                const indices =
-                    lib.history_contents_by_history.get(history_id) orelse return &.{};
+                const indices: []const u32 =
+                    lib.history_contents_by_history.get(history_id) orelse &.{};
                 var ids = std.ArrayList(TrackId).empty;
                 defer ids.deinit(alloc);
                 for (indices) |i| {
@@ -1796,6 +1808,10 @@ pub const DeviceExport = struct {
                     // representation in the returned vocabulary.
                     try ids.append(alloc, @fromBackingInt(@intCast(std.math.cast(u32, content_id) orelse continue)));
                 }
+                if (e.pendingOl()) |store| for (store.history_pairs.items) |pair| {
+                    if (pair.history_id != history_id) continue;
+                    try ids.append(alloc, @fromBackingInt(@intCast(std.math.cast(u32, pair.content_id) orelse continue)));
+                };
                 return ids.toOwnedSlice(alloc);
             },
         }
@@ -1827,16 +1843,13 @@ pub const DeviceExport = struct {
                 return null;
             },
             .ol => |lib| {
-                const c = lib.contentByPath(path) orelse return null;
-                // A queued cascade delete already carried the row off.
-                if (e.ol_state == .store and
-                    e.ol_state.store.contentDeleteQueued(c.content_id))
-                    return null;
+                const store = e.pendingOl();
+                const c = olContentByPath(lib, store, path) orelse return null;
                 const arena = try e.alloc.create(std.heap.ArenaAllocator);
                 errdefer e.alloc.destroy(arena);
                 arena.* = std.heap.ArenaAllocator.init(e.alloc);
                 errdefer arena.deinit();
-                return .{ .arena = arena, .view = try fillTrackViewOl(lib, arena.allocator(), c) };
+                return .{ .arena = arena, .view = try fillTrackViewOl(lib, store, arena.allocator(), c) };
             },
         }
     }
@@ -1871,18 +1884,16 @@ pub const DeviceExport = struct {
                 return null;
             },
             .ol => |lib| {
-                for (lib.contents) |*content| {
+                const store = e.pendingOl();
+                var rows = OlContentIter{ .lib = lib, .store = store };
+                while (rows.next()) |content| {
                     const row_title = content.title orelse "";
                     if (!std.mem.eql(u8, row_title, title)) continue;
-                    // A queued cascade delete already carried the row off.
-                    if (e.ol_state == .store and
-                        e.ol_state.store.contentDeleteQueued(content.content_id))
-                        continue;
                     const arena = try e.alloc.create(std.heap.ArenaAllocator);
                     errdefer e.alloc.destroy(arena);
                     arena.* = std.heap.ArenaAllocator.init(e.alloc);
                     errdefer arena.deinit();
-                    return .{ .arena = arena, .view = try fillTrackViewOl(lib, arena.allocator(), content) };
+                    return .{ .arena = arena, .view = try fillTrackViewOl(lib, store, arena.allocator(), content) };
                 }
                 return null;
             },
@@ -4681,12 +4692,21 @@ pub fn getPlaylistsDb(
 /// shape and ownership rules): the same tree over the OL `playlist`
 /// rows — `playlist_id_parent` 0 parents the top level, `attribute` 1
 /// marks a folder, and siblings order by `sequenceNo` with NULLs last.
-/// Like the OL-only track reads, the rows are the cached disk snapshot:
-/// nodes created this session appear after the
-/// [save](#rekordlib.device_export.DeviceExport.save) that lands them.
+/// Only the library's rows are read; the handle's method also sees the
+/// nodes created this session.
 pub fn getPlaylistsOl(
     alloc: std.mem.Allocator,
     lib: *const onelibrary.Library,
+) std.mem.Allocator.Error!PlaylistTree {
+    return olPlaylistTree(alloc, lib.playlists, &.{});
+}
+
+/// [getPlaylistsOl](#rekordlib.device_export.getPlaylistsOl) over the
+/// disk rows plus the store's pending ones.
+fn olPlaylistTree(
+    alloc: std.mem.Allocator,
+    disk: []const onelibrary.Playlist,
+    pending: []const onelibrary.Playlist,
 ) std.mem.Allocator.Error!PlaylistTree {
     const arena = try alloc.create(std.heap.ArenaAllocator);
     errdefer alloc.destroy(arena);
@@ -4695,11 +4715,11 @@ pub fn getPlaylistsOl(
     const a = arena.allocator();
 
     var groups = OlPlaylistGroups.init(a);
-    for (lib.playlists) |*row| {
+    for ([_][]const onelibrary.Playlist{ disk, pending }) |rows| for (rows) |*row| {
         const gop = try groups.getOrPut(row.playlist_id_parent orelse 0);
         if (!gop.found_existing) gop.value_ptr.* = .empty;
         try gop.value_ptr.append(a, row);
-    }
+    };
     var git = groups.valueIterator();
     while (git.next()) |list|
         std.mem.sort(*const onelibrary.Playlist, list.items, {}, olSiblingBefore);
@@ -4753,6 +4773,16 @@ pub fn getHistoryPlaylistsOl(
     alloc: std.mem.Allocator,
     lib: *const onelibrary.Library,
 ) std.mem.Allocator.Error!HistoryList {
+    return olHistoryList(alloc, lib.histories, &.{});
+}
+
+/// [getHistoryPlaylistsOl](#rekordlib.device_export.getHistoryPlaylistsOl)
+/// over the disk rows plus the store's pending ones.
+fn olHistoryList(
+    alloc: std.mem.Allocator,
+    disk: []const onelibrary.History,
+    pending: []const onelibrary.History,
+) std.mem.Allocator.Error!HistoryList {
     const arena = try alloc.create(std.heap.ArenaAllocator);
     errdefer alloc.destroy(arena);
     arena.* = std.heap.ArenaAllocator.init(alloc);
@@ -4761,10 +4791,10 @@ pub fn getHistoryPlaylistsOl(
 
     var rows = std.ArrayList(*const onelibrary.History).empty;
     errdefer rows.deinit(a);
-    for (lib.histories) |*row| {
+    for ([_][]const onelibrary.History{ disk, pending }) |list| for (list) |*row| {
         if (std.math.cast(u32, row.history_id) != null)
             try rows.append(a, row);
-    }
+    };
     std.mem.sort(*const onelibrary.History, rows.items, {}, historySiblingBefore);
 
     var sessions = std.ArrayList(HistorySession).empty;
@@ -4885,14 +4915,8 @@ pub const TrackIter = struct {
         /// [save](#rekordlib.device_export.DeviceExport.save) and
         /// [deinit](#rekordlib.device_export.TrackIter.deinit) drop it,
         /// and both invalidate the iterator outright (like every
-        /// mutation). `deletes` borrows the store's cascade-delete queue
-        /// the same way — rows queued there are skipped, the session's
-        /// view of a removal before its save.
-        ol: struct {
-            lib: *const onelibrary.Library,
-            deletes: []const i64 = &.{},
-            index: usize = 0,
-        },
+        /// mutation). The store's unsaved rows are borrowed the same way.
+        ol: OlContentIter,
     };
 
     pub fn deinit(it: *TrackIter) void {
@@ -4910,19 +4934,67 @@ pub const TrackIter = struct {
                 return try fillTrackView(it.e, &it.dims, it.view_arena.allocator(), track);
             },
             .ol => |*rows| {
-                const contents = rows.lib.contents;
-                while (rows.index < contents.len) : (rows.index += 1) {
-                    const c = &contents[rows.index];
-                    if (rows.deletes.len > 0 and olIdQueued(rows.deletes, c.content_id))
-                        continue;
-                    defer rows.index += 1;
-                    return try fillTrackViewOl(rows.lib, it.view_arena.allocator(), c);
-                }
-                return null;
+                const c = rows.next() orelse return null;
+                return try fillTrackViewOl(rows.lib, rows.store, it.view_arena.allocator(), c);
             },
         }
     }
 };
+
+/// An OL-only export's content rows as the session sees them: the disk
+/// snapshot in load order — minus queued deletes, a queued update
+/// standing in for the row it replaces — then the pending inserts.
+const OlContentIter = struct {
+    lib: *const onelibrary.Library,
+    store: ?*const OlStore,
+    index: usize = 0,
+
+    fn next(it: *OlContentIter) ?*const onelibrary.Content {
+        const disk = it.lib.contents;
+        const pending: []const onelibrary.Content =
+            if (it.store) |store| store.contents.items else &.{};
+        while (it.index < disk.len + pending.len) {
+            defer it.index += 1;
+            if (it.index >= disk.len) return &pending[it.index - disk.len];
+            const c = &disk[it.index];
+            const store = it.store orelse return c;
+            if (store.contentDeleteQueued(c.content_id)) continue;
+            return olQueuedUpdate(store, c.content_id) orelse c;
+        }
+        return null;
+    }
+};
+
+/// The queued whole-row update of a disk row, if any.
+fn olQueuedUpdate(store: *const OlStore, content_id: i64) ?*const onelibrary.Content {
+    return switch (store.content_ref_by_id.get(content_id) orelse return null) {
+        .queued_update => |i| &store.content_updates.items[i],
+        .pending, .disk => null,
+    };
+}
+
+/// The content row of `path` as the session sees it: a row queued this
+/// session first, then the disk snapshot — unless a queued delete
+/// removed that row or a queued update moved it off `path`.
+fn olContentByPath(
+    lib: *const onelibrary.Library,
+    store: ?*const OlStore,
+    path: []const u8,
+) ?*const onelibrary.Content {
+    const disk = lib.contentByPath(path);
+    const s = store orelse return disk;
+    if (s.content_id_by_path.get(path)) |id| {
+        if (s.content_ref_by_id.get(id)) |ref| switch (ref) {
+            .pending => |i| return &s.contents.items[i],
+            .queued_update => |i| return &s.content_updates.items[i],
+            .disk => {},
+        };
+    }
+    const c = disk orelse return null;
+    if (s.contentDeleteQueued(c.content_id)) return null;
+    const updated = olQueuedUpdate(s, c.content_id) orelse return c;
+    return if (std.mem.eql(u8, updated.path orelse "", path)) updated else null;
+}
 
 /// Whether `id` appears in a borrowed cascade-delete queue (the store's
 /// [contentDeleteQueued](#rekordlib.device_export.OlStore.contentDeleteQueued)
@@ -5128,21 +5200,22 @@ fn fillTrackView(
 /// record's), so the lifetime contract matches the pdb path's.
 fn fillTrackViewOl(
     lib: *const onelibrary.Library,
+    store: ?*const OlStore,
     a: std.mem.Allocator,
     c: *const onelibrary.Content,
 ) std.mem.Allocator.Error!TrackView {
     var v: TrackView = .{
         .id = @fromBackingInt(@intCast(olScalar(u32, c.content_id))),
         .title = try olDupeOrEmpty(a, c.title),
-        .artist = try olDimName(lib, a, onelibrary.Artist, c.artist_id_artist),
-        .album = try olDimName(lib, a, onelibrary.Album, c.album_id),
-        .genre = try olDimName(lib, a, onelibrary.Genre, c.genre_id),
-        .key = try olDimName(lib, a, onelibrary.Key, c.key_id),
-        .label = try olDimName(lib, a, onelibrary.Label, c.label_id),
-        .composer = try olDimName(lib, a, onelibrary.Artist, c.artist_id_composer),
-        .remixer = try olDimName(lib, a, onelibrary.Artist, c.artist_id_remixer),
-        .orig_artist = try olDimName(lib, a, onelibrary.Artist, c.artist_id_originalArtist),
-        .lyricist = try olDimName(lib, a, onelibrary.Artist, c.artist_id_lyricist),
+        .artist = try olDimName(lib, store, a, onelibrary.Artist, "artists", c.artist_id_artist),
+        .album = try olDimName(lib, store, a, onelibrary.Album, "albums", c.album_id),
+        .genre = try olDimName(lib, store, a, onelibrary.Genre, "genres", c.genre_id),
+        .key = try olDimName(lib, store, a, onelibrary.Key, "keys", c.key_id),
+        .label = try olDimName(lib, store, a, onelibrary.Label, "labels", c.label_id),
+        .composer = try olDimName(lib, store, a, onelibrary.Artist, "artists", c.artist_id_composer),
+        .remixer = try olDimName(lib, store, a, onelibrary.Artist, "artists", c.artist_id_remixer),
+        .orig_artist = try olDimName(lib, store, a, onelibrary.Artist, "artists", c.artist_id_originalArtist),
+        .lyricist = try olDimName(lib, store, a, onelibrary.Artist, "artists", c.artist_id_lyricist),
         .comment = try olDupeOrEmpty(a, c.djComment),
         .isrc = try olDupeOrEmpty(a, c.isrc),
         .mix_name = "",
@@ -5214,17 +5287,26 @@ fn olEnumValue(comptime E: type, default: E, v: ?i64) E {
     return @fromBackingInt(@intCast(raw));
 }
 
-/// A dimension name resolved through the library's id-keyed rows; a NULL
-/// foreign key (or one naming no row) is the empty name, and the result
-/// is owned by the view's arena.
+/// A dimension name resolved through the library's id-keyed rows, then
+/// the store's pending rows of `pending_field`; a NULL foreign key (or
+/// one naming no row) is the empty name, and the result is owned by the
+/// view's arena.
 fn olDimName(
     lib: *const onelibrary.Library,
+    store: ?*const OlStore,
     a: std.mem.Allocator,
     comptime T: type,
+    comptime pending_field: []const u8,
     id: ?i64,
 ) std.mem.Allocator.Error![]const u8 {
-    const row = (lib.byId(T, id orelse 0)) orelse return "";
-    return a.dupe(u8, row.name orelse "");
+    const key = id orelse 0;
+    if (lib.byId(T, key)) |row| return a.dupe(u8, row.name orelse "");
+    const s = store orelse return "";
+    for (@field(s, pending_field).items) |row| {
+        if (@field(row, bin.fieldsOf(T)[0].name) == key)
+            return a.dupe(u8, row.name orelse "");
+    }
+    return "";
 }
 
 /// The OL content row a view joins by `path`, when the export carries an

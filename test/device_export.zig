@@ -4453,3 +4453,96 @@ test "OL-only roots write tags through the OL db" {
         tmp.dir.access(io, "PIONEER/rekordbox/exportExt.pdb", .{}),
     );
 }
+
+test "OL-only roots read unsaved writes back" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    var ex = try device_export.DeviceExport.open(root, io, alloc);
+    defer ex.deinit();
+
+    const disk_count = (try ex.openOneLibrary()).?.contents.len;
+    const bako_path = with_anlz_tracks[0].audio_path;
+    var bako = (try ex.trackByPath(bako_path)).?;
+    const bako_id = bako.view.id;
+    bako.deinit();
+
+    const path = "/Contents/x/new.mp3";
+    const added = try ex.addTrack(.{
+        .title = "Fresh",
+        .artist = "Fresh artist",
+        .file_path = path,
+    });
+    try ex.updateTrack(bako_id, .{ .title = "Renamed", .file_path = "/Contents/x/bako.mp3" });
+    const folder = try ex.createPlaylistFolder("Fresh folder", .root);
+    const playlist = try ex.createPlaylist("Fresh list", folder);
+    try ex.addTrackToPlaylist(playlist, added.id);
+    const session = try ex.createHistoryPlaylist("HISTORY 900");
+    try ex.addTrackToHistory(session, added.id);
+
+    // Before and after the save, the reads agree.
+    for (0..2) |pass| {
+        var rec = (try ex.trackByPath(path)).?;
+        try testing.expectEqualStrings("Fresh", rec.view.title);
+        try testing.expectEqualStrings("Fresh artist", rec.view.artist);
+        rec.deinit();
+
+        var by_title = (try ex.trackByTitle("Renamed")).?;
+        try testing.expectEqual(bako_id, by_title.view.id);
+        try testing.expectEqualStrings("/Contents/x/bako.mp3", by_title.view.file_path);
+        by_title.deinit();
+        try testing.expectEqual(null, try ex.trackByPath(bako_path));
+        var moved = (try ex.trackByPath("/Contents/x/bako.mp3")).?;
+        try testing.expectEqual(bako_id, moved.view.id);
+        moved.deinit();
+
+        var seen: usize = 0;
+        var fresh: usize = 0;
+        var it = try ex.tracks();
+        defer it.deinit();
+        while (try it.next()) |view| {
+            seen += 1;
+            if (view.id == added.id) fresh += 1;
+            if (view.id == bako_id) try testing.expectEqualStrings("Renamed", view.title);
+        }
+        try testing.expectEqual(disk_count + 1, seen);
+        try testing.expectEqual(@as(usize, 1), fresh);
+
+        var tree = try ex.getPlaylists();
+        defer tree.deinit();
+        var found = false;
+        for (tree.roots) |node| switch (node) {
+            .folder => |f| if (f.id == folder) {
+                try testing.expectEqual(@as(usize, 1), f.children.items.len);
+                try testing.expectEqual(playlist, f.children.items[0].playlist.id);
+                found = true;
+            },
+            .playlist => {},
+        };
+        try testing.expect(found);
+
+        const entries = try ex.getPlaylistTrackIds(alloc, playlist);
+        defer alloc.free(entries);
+        try testing.expectEqualSlices(device_export.TrackId, &.{added.id}, entries);
+
+        var sessions = try ex.getHistoryPlaylists();
+        defer sessions.deinit();
+        var has_session = false;
+        for (sessions.sessions) |s| {
+            if (s.id == session) has_session = true;
+        }
+        try testing.expect(has_session);
+        const played = try ex.getHistoryTrackIds(alloc, session);
+        defer alloc.free(played);
+        try testing.expectEqualSlices(device_export.TrackId, &.{added.id}, played);
+
+        if (pass == 0) try ex.save();
+    }
+}
