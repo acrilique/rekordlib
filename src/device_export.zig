@@ -2932,7 +2932,7 @@ pub const DeviceExport = struct {
     }
 
     /// Removes track `id` from the export: the Track row, its playlist
-    /// entries, and its tag junctions go. The OneLibrary side follows:
+    /// and play-history entries, and its tag junctions go. The OneLibrary side follows:
     /// a pending mirror row is dropped, and a disk `content` row is
     /// cascade-deleted — with its junction rows — at the next
     /// [save](#rekordlib.device_export.DeviceExport.save). Every
@@ -2984,6 +2984,12 @@ pub const DeviceExport = struct {
             pdb.PlaylistEntry,
             TrackIdMatch{ .id = id },
             playlistEntryNamesTrack,
+        );
+        try e.removeRowsMatching(
+            db,
+            pdb.HistoryEntry,
+            TrackIdMatch{ .id = id },
+            historyEntryNamesTrack,
         );
         e.ext_dirty = true;
         try e.ensureExtLoaded();
@@ -5832,6 +5838,10 @@ fn playlistEntryNamesTrack(ctx: TrackIdMatch, entry: *const pdb.PlaylistEntry) b
     return entry.track_id == ctx.id;
 }
 
+fn historyEntryNamesTrack(ctx: TrackIdMatch, entry: *const pdb.HistoryEntry) bool {
+    return entry.track_id == ctx.id;
+}
+
 fn trackTagNamesTrack(ctx: TrackIdMatch, junction: *const pdb.TrackTag) bool {
     return junction.track_id == ctx.id;
 }
@@ -6241,6 +6251,7 @@ fn dropOlContentRef(
     _ = store.content_bridge.remove(track_id);
 
     dropJunctionsForContent(&store.playlist_pairs, content_id);
+    dropJunctionsForContent(&store.history_pairs, content_id);
     dropJunctionsForContent(&store.my_tag_pairs, content_id);
 
     switch (ref) {

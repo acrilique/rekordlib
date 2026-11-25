@@ -3528,6 +3528,56 @@ test "history operations mirror into the OL db and continue on reopen" {
     try testing.expectEqual(@as(i64, 3), lib2.history_contents[entries2[2]].sequenceNo.?);
 }
 
+test "removeTrack drops the track's history entries" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var ex = try device_export.DeviceExport.create(tmp_path, io, alloc);
+    defer ex.deinit();
+    const t1 = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
+    const t2 = (try ex.addTrack(.{ .title = "two", .file_path = "/Contents/two.mp3" })).id;
+    const t3 = (try ex.addTrack(.{ .title = "three", .file_path = "/Contents/three.mp3" })).id;
+    const session = try ex.createHistoryPlaylist("HISTORY 001");
+    try ex.addTrackToHistory(session, t1);
+    try ex.addTrackToHistory(session, t2);
+    try ex.addTrackToHistory(session, t3);
+
+    // An entry that never saved goes with its track.
+    try ex.removeTrack(t3, .{});
+    {
+        const played = try ex.getHistoryTrackIds(alloc, session);
+        defer alloc.free(played);
+        try testing.expectEqualSlices(device_export.TrackId, &.{ t1, t2 }, played);
+    }
+    try ex.save();
+
+    // So does one already on disk.
+    var ex2 = try device_export.DeviceExport.open(tmp_path, io, alloc);
+    defer ex2.deinit();
+    try ex2.removeTrack(t1, .{});
+    {
+        const played = try ex2.getHistoryTrackIds(alloc, session);
+        defer alloc.free(played);
+        try testing.expectEqualSlices(device_export.TrackId, &.{t2}, played);
+    }
+    try ex2.save();
+
+    if (onelibrary.mode == .off) return;
+    const db_path = try tmpOlDbPath(&tmp, alloc);
+    defer alloc.free(db_path);
+    var db = try onelibrary.Db.open(io, db_path);
+    defer db.close();
+    var lib = try onelibrary.Library.load(alloc, db);
+    defer lib.deinit();
+    try testing.expectEqual(@as(usize, 1), lib.history_contents.len);
+    try testing.expectEqual(@as(i64, t2.int()), lib.history_contents[0].content_id.?);
+}
+
 test "OL-only roots round-trip history" {
     if (onelibrary.mode == .off) return;
     const alloc = testing.allocator;

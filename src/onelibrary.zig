@@ -1665,7 +1665,7 @@ pub const Writer = struct {
 
     /// Removes many tracks everywhere they appear, all atomically per
     /// batch: each `content_id` loses its `content` row plus its junction
-    /// rows in `playlist_content` and `myTag_content` (the schema carries
+    /// rows in `playlist_content`, `history_content`, and `myTag_content` (the schema carries
     /// no FK, so the deletes are spelled out), and
     /// `property.numberOfContents` follows the table count. Unlike
     /// [deleteContent](#rekordlib.onelibrary.Writer.deleteContent), which mirrors rbox's
@@ -1678,6 +1678,7 @@ pub const Writer = struct {
         errdefer tx.deinit();
         const sqls = [_][:0]const u8{
             "DELETE FROM playlist_content WHERE content_id = ?1;",
+            "DELETE FROM history_content WHERE content_id = ?1;",
             "DELETE FROM myTag_content WHERE content_id = ?1;",
             "DELETE FROM content WHERE content_id = ?1;",
         };
