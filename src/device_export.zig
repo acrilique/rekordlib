@@ -4316,8 +4316,10 @@ pub const DeviceExport = struct {
     /// it is ignored like an export without one). A created export
     /// builds a fresh keyed db on its first
     /// [save](#rekordlib.device_export.DeviceExport.save) even with
-    /// nothing pending — newer exports carry one — overwriting a
-    /// leftover file. The property's `createdDate` lands empty: the
+    /// nothing pending — newer exports carry one — replacing a file
+    /// that appeared since
+    /// [create](#rekordlib.device_export.DeviceExport.create) refused a
+    /// root carrying one. The property's `createdDate` lands empty: the
     /// library reads no clock and
     /// [create](#rekordlib.device_export.DeviceExport.create) takes no
     /// date. Later saves touch the file only when rows are pending.
@@ -4341,14 +4343,18 @@ pub const DeviceExport = struct {
 
         var w: onelibrary.Writer = undefined;
         if (store.fresh) {
-            // A created export starts from an empty db even over a
-            // leftover file — the same overwrite stance as the ext pdb.
+            // `create` refused a root carrying this file, so one here
+            // appeared since: replaced, like the pdbs.
             const dir = e.dir;
             dir.deleteFile(e.io, rel) catch |err| switch (err) {
                 error.FileNotFound => {},
                 else => return err,
             };
             w = try onelibrary.Writer.create(e.io, path, .{ .created_date = "" });
+            // Cleared here, not after the drains: they commit per table,
+            // so a retry must open this db rather than replace it and
+            // lose the tables already landed.
+            store.fresh = false;
         } else {
             w = try onelibrary.Writer.open(e.io, path);
         }
@@ -4377,7 +4383,6 @@ pub const DeviceExport = struct {
         try olDrainContentDeletes(w, store);
 
         try w.close();
-        store.fresh = false;
     }
 
     /// Writes every queued ANLZ file — creating its `USBANLZ` folder —
@@ -5646,10 +5651,10 @@ const OlMyTag = struct {
 const OlStore = struct {
     arena: std.heap.ArenaAllocator,
     /// True until this handle's first
-    /// [save](#rekordlib.device_export.DeviceExport.save) lands the db:
-    /// a created export builds a fresh `exportLibrary.db` on its first
-    /// save even with nothing pending (newer exports carry one),
-    /// overwriting a leftover file — the same stance as the ext pdb. An
+    /// [save](#rekordlib.device_export.DeviceExport.save) creates the
+    /// db: a created export builds a fresh `exportLibrary.db` on its
+    /// first save even with nothing pending (newer exports carry one),
+    /// replacing a file that appeared since `create`. An
     /// opened export never sets this: it only ever appends, and only
     /// when the export already carries the db.
     fresh: bool = false,

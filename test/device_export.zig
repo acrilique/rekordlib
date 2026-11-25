@@ -1810,6 +1810,46 @@ test "writer state ignores dead-row remnants" {
     try testing.expectEqual(@as(usize, 2), ws.tracks_by_path.count());
 }
 
+test "a failed first save keeps the OL tables it landed" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+
+    var ex = try device_export.DeviceExport.create(root, io, alloc);
+    defer ex.deinit();
+    _ = try ex.addTrack(.{
+        .title = "Bako",
+        .artist = "Reboot",
+        .genre = "Tech House",
+        .file_path = "/Contents/Reboot/01. Bako.mp3",
+    });
+
+    // A duplicate key fails the genre batch, after the artist batch has
+    // committed and left the pending list.
+    const store = &ex.ol_state.store;
+    try store.genres.append(store.arena.allocator(), store.genres.items[0]);
+    try testing.expectError(error.Sqlite, ex.save());
+    try testing.expectEqual(@as(usize, 0), store.artists.items.len);
+    _ = store.genres.pop();
+    try ex.save();
+
+    const db_path = try tmpOlDbPath(&tmp, alloc);
+    defer alloc.free(db_path);
+    var db = try onelibrary.Db.open(io, db_path);
+    defer db.close();
+    var lib = try onelibrary.Library.load(alloc, db);
+    defer lib.deinit();
+    try testing.expectEqual(@as(usize, 1), lib.artists.len);
+    try testing.expectEqualStrings("Reboot", lib.artists[0].name.?);
+    try testing.expectEqual(@as(usize, 1), lib.genres.len);
+    try testing.expect(lib.contentByPath("/Contents/Reboot/01. Bako.mp3") != null);
+}
+
 test "open and create copy the root path" {
     const alloc = testing.allocator;
     const io = testing.io;
