@@ -3614,6 +3614,36 @@ test "trackByPath resolves and misses" {
     try testing.expect(missing == null);
 }
 
+test "trackById resolves and misses" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var ex = try device_export.DeviceExport.open("testdata/complete_export/with_anlz", io, alloc);
+    defer ex.deinit();
+
+    var tree = try ex.getPlaylists();
+    defer tree.deinit();
+    const ids = try ex.getPlaylistTrackIds(alloc, tree.roots[0].playlist.id);
+    defer alloc.free(ids);
+    for (ids) |id| {
+        var record = (try ex.trackById(id)).?;
+        defer record.deinit();
+        try testing.expectEqual(id, record.view.id);
+    }
+
+    var bako = (try ex.trackById(@fromBackingInt(@intCast(2)))).?;
+    defer bako.deinit();
+    try testing.expectEqualStrings("Bako (Original Mix)", bako.view.title);
+
+    // Unsaved, so the fixture on disk stays untouched.
+    const added = try ex.addTrack(.{ .title = "Fresh", .file_path = "/Contents/fresh.mp3" });
+    var fresh = (try ex.trackById(added.id)).?;
+    defer fresh.deinit();
+    try testing.expectEqualStrings("Fresh", fresh.view.title);
+
+    try testing.expect((try ex.trackById(@fromBackingInt(@intCast(999)))) == null);
+}
+
 test "trackByTitle resolves and misses" {
     const alloc = testing.allocator;
     const io = testing.io;
@@ -4008,6 +4038,7 @@ test "OL-only roots update, rename, and remove tracks" {
     // second removal both see the tombstone, not the stale disk.
     try ex2.removeTrack(@fromBackingInt(@intCast(2)), .{});
     try testing.expect((try ex2.trackByPath(new_path)) == null);
+    try testing.expect((try ex2.trackById(@fromBackingInt(@intCast(2)))) == null);
     try testing.expectError(error.UnknownTrack, ex2.removeTrack(@fromBackingInt(@intCast(2)), .{}));
     try ex2.save();
     var ex3 = try device_export.DeviceExport.open(root, io, alloc);
@@ -4572,6 +4603,12 @@ test "OL-only roots read unsaved writes back" {
         var moved = (try ex.trackByPath("/Contents/x/bako.mp3")).?;
         try testing.expectEqual(bako_id, moved.view.id);
         moved.deinit();
+        var by_id = (try ex.trackById(added.id)).?;
+        try testing.expectEqualStrings("Fresh", by_id.view.title);
+        by_id.deinit();
+        var renamed = (try ex.trackById(bako_id)).?;
+        try testing.expectEqualStrings("Renamed", renamed.view.title);
+        renamed.deinit();
 
         var seen: usize = 0;
         var fresh: usize = 0;

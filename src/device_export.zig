@@ -1864,6 +1864,41 @@ pub const DeviceExport = struct {
         }
     }
 
+    /// The track view of `id`, or null when no track carries it — the
+    /// lookup for the ids
+    /// [getPlaylistTrackIds](#rekordlib.device_export.DeviceExport.getPlaylistTrackIds)
+    /// and
+    /// [getHistoryTrackIds](#rekordlib.device_export.DeviceExport.getHistoryTrackIds)
+    /// return. Like
+    /// [trackByPath](#rekordlib.device_export.DeviceExport.trackByPath)'s,
+    /// the record owns its strings — call `deinit` when done.
+    pub fn trackById(e: *DeviceExport, id: TrackId) TrackViewError!?TrackRecord {
+        switch (try e.readStore()) {
+            .pdb => |db| {
+                var it = try db.rowsOf(pdb.Track);
+                const track = while (try it.next()) |track| {
+                    if (track.id == id.int()) break track;
+                } else return null;
+                const arena = try e.alloc.create(std.heap.ArenaAllocator);
+                errdefer e.alloc.destroy(arena);
+                arena.* = std.heap.ArenaAllocator.init(e.alloc);
+                errdefer arena.deinit();
+                const a = arena.allocator();
+                const dims = try TrackDimensions.build(e, a);
+                return .{ .arena = arena, .view = try fillTrackView(e, &dims, a, track) };
+            },
+            .ol => |lib| {
+                const store = e.pendingOl();
+                const c = olContentById(lib, store, id.int()) orelse return null;
+                const arena = try e.alloc.create(std.heap.ArenaAllocator);
+                errdefer e.alloc.destroy(arena);
+                arena.* = std.heap.ArenaAllocator.init(e.alloc);
+                errdefer arena.deinit();
+                return .{ .arena = arena, .view = try fillTrackViewOl(lib, store, arena.allocator(), c) };
+            },
+        }
+    }
+
     /// The track view of the first track titled `title` in row order —
     /// the order [tracks](#rekordlib.device_export.DeviceExport.tracks)
     /// yields — or null when none carries it. Titles are not unique
@@ -5000,6 +5035,25 @@ fn olContentByPath(
     return if (std.mem.eql(u8, updated.path orelse "", path)) updated else null;
 }
 
+/// The content row of `id` as the session sees it: a row queued this
+/// session first, then the disk snapshot unless a queued delete removed
+/// it.
+fn olContentById(
+    lib: *const onelibrary.Library,
+    store: ?*const OlStore,
+    id: i64,
+) ?*const onelibrary.Content {
+    if (store) |s| {
+        if (s.content_ref_by_id.get(id)) |ref| switch (ref) {
+            .pending => |i| return &s.contents.items[i],
+            .queued_update => |i| return &s.content_updates.items[i],
+            .disk => {},
+        };
+        if (s.contentDeleteQueued(id)) return null;
+    }
+    return lib.byId(onelibrary.Content, id);
+}
+
 /// Whether `id` appears in a borrowed cascade-delete queue (the store's
 /// [contentDeleteQueued](#rekordlib.device_export.OlStore.contentDeleteQueued)
 /// over a slice, for the read side that holds no store pointer).
@@ -5012,7 +5066,9 @@ fn olIdQueued(deletes: []const i64, id: i64) bool {
 
 /// A [TrackView](#rekordlib.device_export.TrackView) that owns its
 /// strings, from
-/// [DeviceExport.trackByPath](#rekordlib.device_export.DeviceExport.trackByPath).
+/// [DeviceExport.trackByPath](#rekordlib.device_export.DeviceExport.trackByPath),
+/// [trackByTitle](#rekordlib.device_export.DeviceExport.trackByTitle), or
+/// [trackById](#rekordlib.device_export.DeviceExport.trackById).
 /// [deinit](#rekordlib.device_export.TrackRecord.deinit) frees the
 /// view's every slice.
 pub const TrackRecord = struct {
