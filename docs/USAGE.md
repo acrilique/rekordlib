@@ -125,6 +125,20 @@ const category = try ex.createTagCategory("Mood");
 try ex.addTagsToTrack(track.id, category, &.{ "Warm-up", "Vocal" });
 ```
 
+`getTags` reads the tree back — every category with its tags, unsaved ones included — and `getTrackTagIds` lists the tags a track carries. On a reopened export, `getTags` is how you find an existing category's id: `createTagCategory` always creates a new category, even under a name already in use.
+
+```zig
+var tree = try ex.getTags();
+defer tree.deinit();
+for (tree.categories) |c| {
+    std.debug.print("{s}: {d} tags\n", .{ c.name, c.tags.len });
+}
+const tag_ids = try ex.getTrackTagIds(alloc, track.id);
+defer alloc.free(tag_ids);
+```
+
+Reading tags never makes `save` write `exportExt.pdb`.
+
 When the export carries a OneLibrary db (explained in the next section), tags that exist only in its `myTag` tree get the same recovery as tags recovered from `exportExt.pdb`. That covers an export with no `exportExt.pdb` at all, and one whose `exportExt.pdb` is missing tags the OneLibrary db already has. If a tag exists only in the `myTag` tree, its category is validated, its label is deduped, and it gets a new id minted clear of the tree (a minted id is allocated fresh, past every id the tree already uses). The next `save` also writes these tags into the tag database under their own ids, keeping both stores in the shape Rekordbox writes.
 
 ## Play history

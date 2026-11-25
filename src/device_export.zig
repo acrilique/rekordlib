@@ -1198,13 +1198,19 @@ pub const DeviceExport = struct {
     /// maps — null until the first mutating call builds it.
     writer_state: ?WriterState = null,
     /// The tag database (`exportExt.pdb`), touched only by the tag
-    /// methods and [save](#rekordlib.device_export.DeviceExport.save).
+    /// methods, [removeTrack](#rekordlib.device_export.DeviceExport.removeTrack),
+    /// and [save](#rekordlib.device_export.DeviceExport.save).
     ext_pdb_state: ExtPdbState = .unloaded,
     /// Whether `ensureExtLoaded`'s OneLibrary bridge has completed —
     /// false until the `recoverOlMyTags` fold succeeds over the current
     /// tag database, so a failed fold stays retriable while the database
     /// it half-populated stays loaded and usable.
     ext_ol_bridged: bool = false,
+    /// Whether a mutating call reached the tag database, so
+    /// [save](#rekordlib.device_export.DeviceExport.save) writes it. The
+    /// tag reads load it without setting this: reading never makes a
+    /// save write `exportExt.pdb`.
+    ext_dirty: bool = false,
     /// Serialized ANLZ images queued by
     /// [addTrack](#rekordlib.device_export.DeviceExport.addTrack),
     /// written by the next
@@ -1825,6 +1831,114 @@ pub const DeviceExport = struct {
                 return ids.toOwnedSlice(alloc);
             },
         }
+    }
+
+    /// The export's tag tree: every category with its leaf tags, both in
+    /// position order, unsaved ones included. Tags the OneLibrary db's
+    /// `myTag` tree carries count too, under their own ids (see
+    /// [addTagsToTrack](#rekordlib.device_export.DeviceExport.addTagsToTrack));
+    /// an export without tags yields an empty tree. Call `deinit` when
+    /// done.
+    pub fn getTags(e: *DeviceExport) TagReadError!TagTree {
+        try e.ensureExtLoaded();
+
+        const arena = try e.alloc.create(std.heap.ArenaAllocator);
+        errdefer e.alloc.destroy(arena);
+        arena.* = std.heap.ArenaAllocator.init(e.alloc);
+        errdefer arena.deinit();
+        const a = arena.allocator();
+
+        const Row = struct {
+            position: u32,
+            parent_id: u32,
+            id: u32,
+            name: []const u8,
+
+            fn byPosition(_: void, lhs: @This(), rhs: @This()) bool {
+                return lhs.position < rhs.position;
+            }
+        };
+        var category_rows = std.ArrayList(Row).empty;
+        var leaf_rows = std.ArrayList(Row).empty;
+        if (e.ext_pdb_state == .loaded) {
+            if (try rowsOfOrEmpty(&e.ext_pdb_state.loaded, pdb.TagOrCategory)) |rows| {
+                var it = rows;
+                while (try it.next()) |tag| {
+                    const list = if (tag.raw_is_category != 0) &category_rows else &leaf_rows;
+                    try list.append(a, .{
+                        .position = tag.position,
+                        .parent_id = tag.parent_id,
+                        .id = tag.id,
+                        .name = try decodeOrEmpty(tag.offsets.inner.name, a),
+                    });
+                }
+            }
+        }
+        // Stable, so rows sharing a position keep their row order.
+        std.sort.insertion(Row, category_rows.items, {}, Row.byPosition);
+        std.sort.insertion(Row, leaf_rows.items, {}, Row.byPosition);
+
+        const categories = try a.alloc(TagCategory, category_rows.items.len);
+        for (categories, category_rows.items) |*category, row| {
+            var tags = std.ArrayList(Tag).empty;
+            for (leaf_rows.items) |leaf| {
+                if (leaf.parent_id != row.id) continue;
+                try tags.append(a, .{ .id = @fromBackingInt(@intCast(leaf.id)), .label = leaf.name });
+            }
+            category.* = .{
+                .id = @fromBackingInt(@intCast(row.id)),
+                .name = row.name,
+                .tags = tags.items,
+            };
+        }
+        return .{ .arena = arena, .categories = categories };
+    }
+
+    /// The ids of the tags `track` carries, each once, unsaved ones
+    /// included; [getTags](#rekordlib.device_export.DeviceExport.getTags)
+    /// names them. Read from the tag database's junction rows, or on an
+    /// OL-only export from the `myTag_content` rows. A track the export
+    /// does not carry yields an empty slice; the caller owns the slice.
+    pub fn getTrackTagIds(
+        e: *DeviceExport,
+        alloc: std.mem.Allocator,
+        track: TrackId,
+    ) (TagReadError || OpenOLError)![]TagId {
+        const track_id = track.int();
+        var ids = std.ArrayList(TagId).empty;
+        defer ids.deinit(alloc);
+        switch (try e.readStore()) {
+            .pdb => {
+                try e.ensureExtLoaded();
+                if (e.ext_pdb_state != .loaded) return &.{};
+                var it = (try rowsOfOrEmpty(&e.ext_pdb_state.loaded, pdb.TrackTag)) orelse return &.{};
+                while (try it.next()) |junction| {
+                    if (junction.track_id != track_id) continue;
+                    const id: TagId = @fromBackingInt(@intCast(junction.tag_id));
+                    if (std.mem.indexOfScalar(TagId, ids.items, id) == null) try ids.append(alloc, id);
+                }
+            },
+            .ol => |lib| {
+                const store = e.pendingOl();
+                if (olContentById(lib, store, track_id) == null) return &.{};
+                const indices: []const u32 = lib.my_tag_contents_by_content.get(track_id) orelse &.{};
+                const pending: []const onelibrary.MyTagContent =
+                    if (store) |s| s.my_tag_pairs.items else &.{};
+                for (0..indices.len + pending.len) |i| {
+                    const row = if (i < indices.len)
+                        &lib.my_tag_contents[indices[i]]
+                    else
+                        &pending[i - indices.len];
+                    if ((row.content_id orelse continue) != track_id) continue;
+                    // A diverged id outside the u32 tag-id space has no
+                    // representation in the returned vocabulary.
+                    const tag_id = std.math.cast(u32, row.myTag_id orelse continue) orelse continue;
+                    const id: TagId = @fromBackingInt(@intCast(tag_id));
+                    if (std.mem.indexOfScalar(TagId, ids.items, id) == null) try ids.append(alloc, id);
+                }
+            },
+        }
+        return ids.toOwnedSlice(alloc);
     }
 
     /// The track view for `path` (device-root-absolute, e.g.
@@ -2871,6 +2985,7 @@ pub const DeviceExport = struct {
             TrackIdMatch{ .id = id },
             playlistEntryNamesTrack,
         );
+        e.ext_dirty = true;
         try e.ensureExtLoaded();
         if (e.ext_pdb_state == .loaded) {
             try e.removeRowsMatching(
@@ -4000,6 +4115,7 @@ pub const DeviceExport = struct {
     pub fn createTagCategory(e: *DeviceExport, name: []const u8) TagError!TagId {
         const state = try e.tagStateMut();
         try e.primeOlStore();
+        e.ext_dirty = true;
         const db = try e.extDb();
         const id = try state.next_tag_id.mint();
         const row_index = try state.next_tag_row_index.mint();
@@ -4034,7 +4150,9 @@ pub const DeviceExport = struct {
     /// — one returned by
     /// [createTagCategory](#rekordlib.device_export.DeviceExport.createTagCategory),
     /// or one recovered from the opened `exportExt.pdb` or the
-    /// OneLibrary db's `myTag` tree — else `UnknownForeignKey`. A
+    /// OneLibrary db's `myTag` tree, which
+    /// [getTags](#rekordlib.device_export.DeviceExport.getTags) lists —
+    /// else `UnknownForeignKey`. A
     /// failure between leaf rows leaves the earlier ones inserted:
     /// unreachable junctions are ignored by players, not recovered
     /// automatically (the same residual risk as
@@ -4060,6 +4178,7 @@ pub const DeviceExport = struct {
         // `exportExt.pdb` and OneLibrary db carry, so the tag database
         // loads — the OL tree bridging in — before either key is
         // validated.
+        e.ext_dirty = true;
         try e.ensureExtLoaded();
         const track_known = switch (try e.mutationStore()) {
             .pdb => state.track_ids.contains(track_id),
@@ -4263,7 +4382,8 @@ pub const DeviceExport = struct {
     ///    [updateTrack](#rekordlib.device_export.DeviceExport.updateTrack)'s
     ///    rename queued; their old directories are deleted only after
     ///    the new index lands.
-    /// 5. `exportExt.pdb`, when the tag methods loaded or created one.
+    /// 5. `exportExt.pdb`, when a tag write or a track removal reached
+    ///    it.
     /// 6. `exportLibrary.db`, when the OneLibrary side was created or
     ///    carries pending rows.
     /// 7. `export.pdb` — the index everything else is reached through —
@@ -4318,7 +4438,7 @@ pub const DeviceExport = struct {
         defer e.alloc.free(image);
         var ext_image: ?[]u8 = null;
         defer if (ext_image) |bytes| e.alloc.free(bytes);
-        if (e.ext_pdb_state == .loaded) {
+        if (e.ext_dirty and e.ext_pdb_state == .loaded) {
             ext_image = try e.ext_pdb_state.loaded.serialize(e.alloc);
         }
 
@@ -4615,6 +4735,47 @@ pub const HistoryList = struct {
         child.destroy(list.arena);
     }
 };
+
+/// One leaf tag of a [TagCategory](#rekordlib.device_export.TagCategory).
+pub const Tag = struct {
+    id: TagId,
+    label: []const u8,
+};
+
+/// One tag category and its leaf tags, in position order.
+pub const TagCategory = struct {
+    /// The id
+    /// [addTagsToTrack](#rekordlib.device_export.DeviceExport.addTagsToTrack)
+    /// takes.
+    id: TagId,
+    name: []const u8,
+    tags: []Tag,
+};
+
+/// The export's tag tree, owned by one arena.
+pub const TagTree = struct {
+    arena: *std.heap.ArenaAllocator,
+    /// The categories, in position order.
+    categories: []TagCategory,
+
+    pub fn deinit(tree: *TagTree) void {
+        const child = tree.arena.child_allocator;
+        tree.arena.deinit();
+        child.destroy(tree.arena);
+    }
+};
+
+/// Error of the tag reads
+/// ([DeviceExport.getTags](#rekordlib.device_export.DeviceExport.getTags),
+/// [DeviceExport.getTrackTagIds](#rekordlib.device_export.DeviceExport.getTrackTagIds)):
+/// loading the tag database — `exportExt.pdb`, the export's main
+/// database, and the OneLibrary `myTag` tree bridged into it — or
+/// walking its rows.
+pub const TagReadError =
+    WriterStateError ||
+    OlMirrorError ||
+    pdb.DatabaseModifyError ||
+    error{DatabaseNotFound};
 
 /// Error of the playlist-tree walk.
 pub const PlaylistTreeError = pdb.RowIterError || error{ InvalidEncoding, OutOfMemory };

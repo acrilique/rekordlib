@@ -2813,6 +2813,144 @@ test "add tags creates category leaves and junctions" {
     for (rows.track_tags.items) |tt| try testing.expectEqual(@as(u32, 3), tt.unknown_const);
 }
 
+test "tag reads list categories, tags, and a track's tags" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var mood: device_export.TagId = undefined;
+    var id1: device_export.TrackId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(tmp_path, io, alloc);
+        defer ex.deinit();
+        id1 = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
+        const id2 = (try ex.addTrack(.{ .title = "b", .file_path = "/Contents/b.mp3" })).id;
+
+        var empty = try ex.getTags();
+        try testing.expectEqual(@as(usize, 0), empty.categories.len);
+        empty.deinit();
+
+        const genre = try ex.createTagCategory("Genre");
+        mood = try ex.createTagCategory("Mood");
+        try ex.addTagsToTrack(id1, genre, &.{ "Techno", "Dub" });
+        try ex.addTagsToTrack(id2, genre, &.{"Dub"});
+        try ex.addTagsToTrack(id1, mood, &.{"Dark"});
+        // A repeated label stacks a junction; the read reports it once.
+        try ex.addTagsToTrack(id1, mood, &.{"Dark"});
+
+        // Before and after the save, the reads agree.
+        for (0..2) |pass| {
+            var tree = try ex.getTags();
+            defer tree.deinit();
+            try testing.expectEqual(@as(usize, 2), tree.categories.len);
+            try testing.expectEqual(genre, tree.categories[0].id);
+            try testing.expectEqualStrings("Genre", tree.categories[0].name);
+            try testing.expectEqual(@as(usize, 2), tree.categories[0].tags.len);
+            try testing.expectEqualStrings("Techno", tree.categories[0].tags[0].label);
+            try testing.expectEqualStrings("Dub", tree.categories[0].tags[1].label);
+            try testing.expectEqual(mood, tree.categories[1].id);
+            try testing.expectEqualStrings("Dark", tree.categories[1].tags[0].label);
+
+            const tags1 = try ex.getTrackTagIds(alloc, id1);
+            defer alloc.free(tags1);
+            try testing.expectEqualSlices(device_export.TagId, &.{
+                tree.categories[0].tags[0].id,
+                tree.categories[0].tags[1].id,
+                tree.categories[1].tags[0].id,
+            }, tags1);
+            const tags2 = try ex.getTrackTagIds(alloc, id2);
+            defer alloc.free(tags2);
+            try testing.expectEqualSlices(device_export.TagId, &.{tree.categories[0].tags[1].id}, tags2);
+            const none = try ex.getTrackTagIds(alloc, @fromBackingInt(@intCast(999)));
+            defer alloc.free(none);
+            try testing.expectEqual(@as(usize, 0), none.len);
+
+            if (pass == 0) try ex.save();
+        }
+    }
+
+    // A reopened export finds its categories by name and tags under them.
+    var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+    defer ex.deinit();
+    var tree = try ex.getTags();
+    defer tree.deinit();
+    try testing.expectEqualStrings("Mood", tree.categories[1].name);
+    try testing.expectEqual(mood, tree.categories[1].id);
+    try ex.addTagsToTrack(id1, tree.categories[1].id, &.{"Warm"});
+    var after = try ex.getTags();
+    defer after.deinit();
+    try testing.expectEqual(@as(usize, 2), after.categories.len);
+    try testing.expectEqualStrings("Warm", after.categories[1].tags[1].label);
+}
+
+test "tag reads leave exportExt.pdb unwritten" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+        defer alloc.free(tmp_path);
+
+        var ex = try device_export.DeviceExport.create(tmp_path, io, alloc);
+        defer ex.deinit();
+        const id = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
+        var tree = try ex.getTags();
+        tree.deinit();
+        alloc.free(try ex.getTrackTagIds(alloc, id));
+        try ex.save();
+        try testing.expectError(
+            error.FileNotFound,
+            tmp.dir.access(io, "PIONEER/rekordbox/exportExt.pdb", .{}),
+        );
+    }
+
+    if (onelibrary.mode == .off) return;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+    // The with_anlz export without its exportExt.pdb: the 28-row tag
+    // tree lives only on the OL side.
+    for ([_][]const u8{ "export.pdb", "exportLibrary.db" }) |file| {
+        const sub = try std.fmt.allocPrint(alloc, "PIONEER/rekordbox/{s}", .{file});
+        defer alloc.free(sub);
+        try copyFixtureFile(&tmp, io, alloc, "with_anlz", sub);
+    }
+    var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+    defer ex.deinit();
+
+    var tree = try ex.getTags();
+    defer tree.deinit();
+    var rows: usize = tree.categories.len;
+    var genre: ?device_export.TagCategory = null;
+    for (tree.categories) |category| {
+        rows += category.tags.len;
+        if (category.id.int() == 1) genre = category;
+    }
+    try testing.expectEqual(@as(usize, 28), rows);
+    try testing.expectEqualStrings("Genre", genre.?.name);
+    var acid_house = false;
+    for (genre.?.tags) |tag| {
+        if (std.mem.eql(u8, tag.label, "Acid House")) {
+            acid_house = true;
+            try testing.expectEqual(@as(u32, 4275955888), tag.id.int());
+        }
+    }
+    try testing.expect(acid_house);
+
+    try ex.save();
+    try testing.expectError(
+        error.FileNotFound,
+        tmp.dir.access(io, "PIONEER/rekordbox/exportExt.pdb", .{}),
+    );
+}
+
 test "add tags rejects unknown track" {
     const alloc = testing.allocator;
     const io = testing.io;
@@ -4530,7 +4668,27 @@ test "OL-only roots write tags through the OL db" {
         ex.addTagsToTrack(@fromBackingInt(@intCast(999_999)), cat, &.{"Warm"}),
     );
     try ex.addTagsToTrack(track, cat, &.{"Warm"});
-    try ex.save();
+
+    // Before and after the save, the tag reads agree.
+    for (0..2) |pass| {
+        var tree = try ex.getTags();
+        defer tree.deinit();
+        const mood = for (tree.categories) |category| {
+            if (category.id == cat) break category;
+        } else return error.TestUnexpectedResult;
+        try testing.expectEqualStrings("Mood", mood.name);
+        try testing.expectEqual(@as(usize, 1), mood.tags.len);
+        try testing.expectEqualStrings("Warm", mood.tags[0].label);
+
+        const tags = try ex.getTrackTagIds(alloc, track);
+        defer alloc.free(tags);
+        try testing.expect(std.mem.indexOfScalar(device_export.TagId, tags, mood.tags[0].id) != null);
+        const none = try ex.getTrackTagIds(alloc, @fromBackingInt(@intCast(999_999)));
+        defer alloc.free(none);
+        try testing.expectEqual(@as(usize, 0), none.len);
+
+        if (pass == 0) try ex.save();
+    }
 
     const lib = (try ex.openOneLibrary()).?;
     const ol_cat = lib.byId(onelibrary.MyTag, cat.int()).?;
