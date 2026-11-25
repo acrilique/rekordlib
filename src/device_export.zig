@@ -569,9 +569,8 @@ pub const SaveError =
     OlMirrorError ||
     error{CwdUnavailable};
 
-/// Error of
-/// [DeviceExport.writerState](#rekordlib.device_export.DeviceExport.writerState):
-/// reading or parsing `export.pdb`, or scanning it.
+/// Error of building the writer's cached scan of the export: reading
+/// or parsing `export.pdb`, or scanning it.
 pub const WriterStateError = OpenPdbError || ScanError;
 
 /// Error of
@@ -1194,9 +1193,7 @@ pub const DeviceExport = struct {
     /// drained. Plain data — nothing to free.
     pending_settings: ?Settings = null,
     /// The writer's cached scan of the export — id counters and dedup
-    /// maps — null until
-    /// [writerState](#rekordlib.device_export.DeviceExport.writerState)
-    /// builds it on first use.
+    /// maps — null until the first mutating call builds it.
     writer_state: ?WriterState = null,
     /// The tag database (`exportExt.pdb`), touched only by the tag
     /// methods and [save](#rekordlib.device_export.DeviceExport.save).
@@ -2164,22 +2161,11 @@ pub const DeviceExport = struct {
         try store.content_bridge.put(a, row.id, row.id);
     }
 
-    /// A read-only view of the writer's cached scan of the export —
-    /// id counters and dedup maps, for introspection. The view stays
-    /// valid for the handle's life; its contents move as the handle
-    /// mutates. Mutation deliberately stays with the handle: edits
-    /// through a mutable pointer would desync the counters and maps
-    /// from the database (colliding ids, broken dedup) with no check
-    /// at [save](#rekordlib.device_export.DeviceExport.save).
-    pub fn writerState(e: *DeviceExport) WriterStateError!*const WriterState {
-        return try e.writerStateMut();
-    }
-
     /// The writer's cached scan of the export, built on first use
     /// (loading the pdb first if needed). The mutating methods call
     /// this before they touch the database, so read-only sessions
     /// never pay for it.
-    fn writerStateMut(e: *DeviceExport) WriterStateError!*WriterState {
+    fn writerState(e: *DeviceExport) WriterStateError!*WriterState {
         if (e.writer_state == null) {
             const db = try e.openPdb();
             e.writer_state = try scanWriterState(e.alloc, db);
@@ -2235,7 +2221,7 @@ pub const DeviceExport = struct {
         db: *pdb.Database,
         track: TrackInput,
     ) AddTrackError!AddTrackOutcome {
-        const state = try e.writerStateMut();
+        const state = try e.writerState();
         if (track.file_path.len > 0) {
             if (state.tracks_by_path.get(track.file_path)) |id|
                 return .{ .id = @fromBackingInt(@intCast(id)), .is_new = false };
@@ -2478,7 +2464,7 @@ pub const DeviceExport = struct {
     /// The pdb-backed body of
     /// [updateTrack](#rekordlib.device_export.DeviceExport.updateTrack).
     fn updateTrackPdb(e: *DeviceExport, id: u32, patch: TrackPatch) UpdateTrackError!void {
-        const state = try e.writerStateMut();
+        const state = try e.writerState();
         try e.primeOlStore();
         const old = (try e.findTrackRow(id)) orelse return error.UnknownTrack;
         const old_path = try decodedFilePath(e, old);
@@ -2826,7 +2812,7 @@ pub const DeviceExport = struct {
         id: u32,
         options: RemoveTrackOptions,
     ) RemoveTrackError!void {
-        const state = try e.writerStateMut();
+        const state = try e.writerState();
         try e.primeOlStore();
         if (!state.track_ids.contains(id)) return error.UnknownTrack;
         const old = (try e.findTrackRow(id)) orelse return error.UnknownTrack;
@@ -3722,7 +3708,7 @@ pub const DeviceExport = struct {
         parent_id: u32,
         is_folder: bool,
     ) PlaylistError!u32 {
-        const state = try e.writerStateMut();
+        const state = try e.writerState();
         try e.primeOlStore();
         // The root (id 0) is always a valid parent; any other id must
         // name an existing folder — a playlist cannot hold children.
@@ -3784,7 +3770,7 @@ pub const DeviceExport = struct {
         playlist_id: u32,
         track_id: u32,
     ) PlaylistError!void {
-        const state = try e.writerStateMut();
+        const state = try e.writerState();
         try e.primeOlStore();
         const node_is_folder = state.playlist_nodes.get(playlist_id) orelse
             return error.UnknownForeignKey;
@@ -3860,7 +3846,7 @@ pub const DeviceExport = struct {
         db: *pdb.Database,
         name: []const u8,
     ) HistoryError!u32 {
-        const state = try e.writerStateMut();
+        const state = try e.writerState();
         try e.primeOlStore();
         const a = db.arena.allocator();
         const id = try state.next_history_id.mint();
@@ -3908,7 +3894,7 @@ pub const DeviceExport = struct {
         history_id: u32,
         track_id: u32,
     ) HistoryError!void {
-        const state = try e.writerStateMut();
+        const state = try e.writerState();
         try e.primeOlStore();
         if (!state.history_ids.contains(history_id)) return error.UnknownForeignKey;
         if (!state.track_ids.contains(track_id)) return error.UnknownForeignKey;
@@ -4129,7 +4115,7 @@ pub const DeviceExport = struct {
             .pdb => {},
             .ol => e.writer_state = .{ .arena = std.heap.ArenaAllocator.init(e.alloc) },
         };
-        return e.writerStateMut();
+        return e.writerState();
     }
 
     /// The tag database, loading it first: parsed from disk when the root

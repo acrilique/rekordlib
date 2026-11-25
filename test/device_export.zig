@@ -1734,9 +1734,10 @@ test "writer state scans each fixture" {
     for (scan_expectations) |want| {
         const path = try std.fmt.allocPrint(alloc, "testdata/complete_export/{s}", .{want.name});
         defer alloc.free(path);
-        var ex = try device_export.DeviceExport.open(path, io, alloc);
-        defer ex.deinit();
-        const ws = try ex.writerState();
+        var db = try parseExportPdb(alloc, io, path);
+        defer db.deinit();
+        var ws = try device_export.scanWriterState(alloc, &db);
+        defer ws.deinit();
 
         try testing.expectEqual(want.next_track_id, ws.next_track_id.next);
         try testing.expectEqual(want.next_artist_id, ws.next_artist_id.next);
@@ -1763,9 +1764,10 @@ test "writer state scans each fixture" {
 test "writer state pins with_anlz relationships" {
     const alloc = testing.allocator;
     const io = testing.io;
-    var ex = try device_export.DeviceExport.open("testdata/complete_export/with_anlz", io, alloc);
-    defer ex.deinit();
-    const ws = try ex.writerState();
+    var db = try parseExportPdb(alloc, io, "testdata/complete_export/with_anlz");
+    defer db.deinit();
+    var ws = try device_export.scanWriterState(alloc, &db);
+    defer ws.deinit();
 
     // Track ids resolved through their paths (row ids 2 and 1).
     try testing.expectEqual(@as(u32, 2), ws.tracks_by_path.get(
@@ -1794,9 +1796,10 @@ test "writer state pins with_anlz relationships" {
 test "writer state ignores dead-row remnants" {
     const alloc = testing.allocator;
     const io = testing.io;
-    var ex = try device_export.DeviceExport.open("testdata/complete_export/demo_tracks", io, alloc);
-    defer ex.deinit();
-    const ws = try ex.writerState();
+    var db = try parseExportPdb(alloc, io, "testdata/complete_export/demo_tracks");
+    defer db.deinit();
+    var ws = try device_export.scanWriterState(alloc, &db);
+    defer ws.deinit();
 
     // The demo_tracks page heaps carry four deleted-track paths
     // (`/Contents/UnknownArtist/UnknownAlbum/*.wav`) in dead space —
@@ -1807,16 +1810,18 @@ test "writer state ignores dead-row remnants" {
     try testing.expectEqual(@as(usize, 2), ws.tracks_by_path.count());
 }
 
-test "writer state is lazy, cached, and pre-built by create" {
+test "writer state is built by the first mutation and pre-built by create" {
     const alloc = testing.allocator;
     const io = testing.io;
 
     var ex = try device_export.DeviceExport.open("testdata/complete_export/with_anlz", io, alloc);
     defer ex.deinit();
+    var tree = try ex.getPlaylists();
+    tree.deinit();
     try testing.expect(ex.writer_state == null);
-    const ws = try ex.writerState();
-    try testing.expect(ws == try ex.writerState());
-    try testing.expect(ex.pdb_state == .loaded);
+    // Unsaved, so the fixture on disk stays untouched.
+    _ = try ex.createPlaylist("first", .root);
+    try testing.expect(ex.writer_state != null);
 
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1824,7 +1829,7 @@ test "writer state is lazy, cached, and pre-built by create" {
     defer alloc.free(tmp_path);
     var created = try device_export.DeviceExport.create(tmp_path, io, alloc);
     defer created.deinit();
-    const fresh = try created.writerState();
+    const fresh = &created.writer_state.?;
     // Fresh counters — id 0 is the null FK — and empty maps; the default
     // color/column/menu rows live in tables the writer doesn't track.
     try testing.expectEqual(@as(u32, 1), fresh.next_track_id.next);
@@ -2164,8 +2169,6 @@ test "a string that fails to encode leaves the export untouched" {
         error.TooLong,
         ex.addTrack(.{ .title = long_title, .artist = "X", .file_path = "/Contents/x.mp3" }),
     );
-    try testing.expectEqual(@as(u32, 1), (try ex.writerState()).next_track_id.next);
-
     // The export still accepts the next, valid track — with id 1 — and a
     // save then proves the failed one left no rows behind.
     const outcome = try ex.addTrack(.{ .title = "ok", .file_path = "/Contents/ok.mp3" });
