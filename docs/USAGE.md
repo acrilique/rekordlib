@@ -127,6 +127,29 @@ try ex.addTagsToTrack(track.id, category, &.{ "Warm-up", "Vocal" });
 
 When the export carries a OneLibrary db (explained in the next section), tags that exist only in its `myTag` tree get the same recovery as tags recovered from `exportExt.pdb`. That covers an export with no `exportExt.pdb` at all, and one whose `exportExt.pdb` is missing tags the OneLibrary db already has. If a tag exists only in the `myTag` tree, its category is validated, its label is deduped, and it gets a new id minted clear of the tree (a minted id is allocated fresh, past every id the tree already uses). The next `save` also writes these tags into the tag database under their own ids, keeping both stores in the shape Rekordbox writes.
 
+## Play history
+
+Players record what was played: `export.pdb` keeps one history playlist per session (a `HISTORY 001`-style row, recorded every time a player mounts the device), and newer exports keep the same sessions in the OneLibrary db's `history` tables. The history methods read and write both, like the track and playlist ones do — an export carrying both stores keeps them in step, and an OL-only export (no `export.pdb`) works through the OL db outright.
+
+```zig
+// Log a session: create it, then append tracks in play order. Entry
+// positions are assigned for you — dense from 1, continuing across
+// save and reopen.
+const session = try ex.createHistoryPlaylist("HISTORY 001");
+try ex.addTrackToHistory(session, track.id);
+
+// Read it back: the sessions, then each one's tracks in play order.
+var list = try ex.getHistoryPlaylists();
+defer list.deinit();
+for (list.sessions) |s| {
+    const played = try ex.getHistoryTrackIds(alloc, s.id);
+    defer alloc.free(played);
+    std.debug.print("{s}: {d} tracks\n", .{ s.name, played.len });
+}
+```
+
+`addTrackToHistory` validates both keys (`UnknownForeignKey` for a session or track the export does not carry) and does not deduplicate: recording the same track twice stacks two entries, like a real play log.
+
 ## OneLibrary
 
 Newer exports carry a second database next to `export.pdb` — `exportLibrary.db`, the OneLibrary store — and every `create`d export builds one. `openOneLibrary` hands it back, or null when the export carries none. OneLibrary support is only compiled in with an sqlcipher backend (`-Donelibrary=vendored-sqlcipher` or `=system-sqlcipher`; see the README).
@@ -144,7 +167,7 @@ const content = lib.contentByPath("/Contents/Some artist/01 Some track.mp3") ore
 std.debug.print("played {d} times\n", .{content.djPlayCount orelse 0});
 ```
 
-There's also a `tracks()` iterator, which already joins these content rows into its views. Whenever the path join hits, the views carry the OL-only columns too: `subtitle`, kuvo flags, and update counts. `openOneLibrary` is for what no view carries: the store's other tables (play histories, cue and hot cue bank rows) and raw columns (per-role artist ids, the stored `djPlayCount`, master fields). Dimension rows are reachable through `lib.byId(rekordlib.onelibrary.Artist, id)`.
+There's also a `tracks()` iterator, which already joins these content rows into its views. Whenever the path join hits, the views carry the OL-only columns too: `subtitle`, kuvo flags, and update counts. `openOneLibrary` is for what no view or method carries: the store's other tables (cue and hot cue bank rows) and raw columns (per-role artist ids, the stored `djPlayCount`, master fields). Play histories have their own high-level API (the previous section); the raw `history`/`history_content` rows are what it reads and writes underneath. Dimension rows are reachable through `lib.byId(rekordlib.onelibrary.Artist, id)`.
 
 You don't need to know this in order to use the library's high-level API, but the OL db consolidates some data that the pdb side splits across files. There, tags live in a separate `exportExt.pdb`, and cues only in the ANLZ files; the OL db carries both in a single file, containing the tag tree in its `myTag` table, and cues (per-track points and loops, plus hot cue banks) in its `cue` tables. For tags, the calls in the previous section already keep the `myTag` tree in step, so the raw table is all `openOneLibrary` adds. For cues, this library currently writes ANLZ only and skips the OL cue tables. Whether a real player prefers the OL cue rows over the ANLZ ones when both exist is unverified.
 

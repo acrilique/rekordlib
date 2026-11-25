@@ -607,6 +607,19 @@ const track_bitmask: u32 = 788_224;
 /// mirrors it as `analysedBits`. Copy exactly.
 const track_unknown5: u16 = 41;
 
+/// A play-history session's identity in the export: the pdb
+/// [HistoryPlaylist](#rekordlib.pdb.HistoryPlaylist) row's id, or the
+/// OneLibrary `history` row's id on an OL-only export. Rekordbox keeps
+/// the two equal where both databases exist.
+pub const HistoryId = enum(u32) {
+    _,
+
+    /// The underlying integer.
+    pub fn int(id: HistoryId) u32 {
+        return @intFromEnum(id);
+    }
+};
+
 /// A track's identity in the export. If the export carries an
 /// `export.pdb`, the id is the pdb [Track](#rekordlib.pdb.Track) row's
 /// id. If the export is OL-only (no `export.pdb`), the id is the
@@ -840,6 +853,9 @@ pub const PlaylistError =
 
 /// The tag methods fail for the same reasons as the playlist ones.
 pub const TagError = PlaylistError;
+
+/// The play-history methods fail for the same reasons as the playlist ones.
+pub const HistoryError = PlaylistError;
 
 /// Error of the unified track reads
 /// ([DeviceExport.tracks](#rekordlib.device_export.DeviceExport.tracks),
@@ -1704,6 +1720,74 @@ pub const DeviceExport = struct {
                 defer ids.deinit(alloc);
                 for (indices) |i| {
                     const row = &lib.playlist_contents[i];
+                    const content_id = row.content_id orelse continue;
+                    if (olIdQueued(deletes, content_id)) continue;
+                    // A diverged id outside the u32 track-id space has no
+                    // representation in the returned vocabulary.
+                    try ids.append(alloc, @enumFromInt(std.math.cast(u32, content_id) orelse continue));
+                }
+                return ids.toOwnedSlice(alloc);
+            },
+        }
+    }
+
+    /// The export's play-history sessions (the `HISTORY 001`-style rows a
+    /// player records per mount), in store order. The caller owns the list.
+    /// Entries come through [getHistoryTrackIds](#rekordlib.device_export.DeviceExport.getHistoryTrackIds).
+    pub fn getHistoryPlaylists(
+        e: *DeviceExport,
+    ) (OpenPdbError || PlaylistTreeError || OpenOLError || error{DatabaseNotFound})!HistoryList {
+        return switch (try e.readStore()) {
+            .pdb => |db| try getHistoryPlaylistsDb(e.alloc, db),
+            .ol => |lib| try getHistoryPlaylistsOl(e.alloc, lib),
+        };
+    }
+
+    /// The track ids of `history`'s entries, in play order. A session the
+    /// export does not carry yields an empty slice; the caller owns the
+    /// slice.
+    pub fn getHistoryTrackIds(
+        e: *DeviceExport,
+        alloc: std.mem.Allocator,
+        history: HistoryId,
+    ) (WriterStateError || OpenOLError || error{DatabaseNotFound})![]TrackId {
+        const history_id = history.int();
+        switch (try e.readStore()) {
+            .pdb => |db| {
+                const Entry = struct { index: u32, track_id: u32 };
+                var entries = std.ArrayList(Entry).empty;
+                defer entries.deinit(alloc);
+                var it = (try rowsOfOrEmpty(db, pdb.HistoryEntry)) orelse return &.{};
+                while (try it.next()) |entry| {
+                    if (entry.playlist_id == history_id)
+                        try entries.append(alloc, .{
+                            .index = entry.entry_index,
+                            .track_id = entry.track_id,
+                        });
+                }
+                std.mem.sort(Entry, entries.items, {}, struct {
+                    fn before(_: void, a: Entry, b: Entry) bool {
+                        return a.index < b.index;
+                    }
+                }.before);
+                const ids = try alloc.alloc(TrackId, entries.items.len);
+                for (entries.items, ids) |entry, *id| id.* = @enumFromInt(entry.track_id);
+                return ids;
+            },
+            .ol => |lib| {
+                // The cached disk snapshot, minus the cascade-delete
+                // tombstones (the session's view of a removal before its
+                // save).
+                const deletes: []const i64 = if (e.ol_state == .store)
+                    e.ol_state.store.content_deletes.items
+                else
+                    &.{};
+                const indices =
+                    lib.history_contents_by_history.get(history_id) orelse return &.{};
+                var ids = std.ArrayList(TrackId).empty;
+                defer ids.deinit(alloc);
+                for (indices) |i| {
+                    const row = &lib.history_contents[i];
                     const content_id = row.content_id orelse continue;
                     if (olIdQueued(deletes, content_id)) continue;
                     // A diverged id outside the u32 track-id space has no
@@ -3737,6 +3821,125 @@ pub const DeviceExport = struct {
         });
     }
 
+    /// Creates a play-history session and returns its id. The session
+    /// mirrors into the OneLibrary `history` table when the export carries
+    /// one; an OL-only export creates it there directly.
+    pub fn createHistoryPlaylist(
+        e: *DeviceExport,
+        name: []const u8,
+    ) HistoryError!HistoryId {
+        return @enumFromInt(switch (try e.mutationStore()) {
+            .pdb => |db| try e.createHistoryPlaylistPdb(db, name),
+            .ol => |store| try createHistoryPlaylistOl(store, name),
+        });
+    }
+
+    /// The pdb-backed body of [createHistoryPlaylist](#rekordlib.device_export.DeviceExport.createHistoryPlaylist).
+    /// A failed call may burn an id but leaves the export untouched.
+    fn createHistoryPlaylistPdb(
+        e: *DeviceExport,
+        db: *pdb.Database,
+        name: []const u8,
+    ) HistoryError!u32 {
+        const state = try e.writerStateMut();
+        try e.primeOlStore();
+        const a = db.arena.allocator();
+        const id = try state.next_history_id.mint();
+        const boxed = try a.create(pdb.HistoryPlaylist);
+        boxed.* = .{
+            .id = id,
+            .name = try pdb.DeviceSQLString.fromUtf8(a, name),
+        };
+        try state.history_ids.ensureUnusedCapacity(state.arena.allocator(), 1);
+        var row = pdb.Row{ .history_playlist = boxed };
+        _ = try db.addRow(&row);
+
+        state.history_ids.putAssumeCapacity(id, {});
+
+        if (try e.olStore()) |store|
+            try mirrorHistoryRow(store, name, id);
+        return id;
+    }
+
+    /// Appends a track to the end of a play-history session. Entry
+    /// positions are assigned automatically, dense from 1 and continuing
+    /// across save and reopen. `history` and `track` must both exist, else
+    /// `UnknownForeignKey`. Entries are not deduplicated: recording the
+    /// same track twice stacks two entries, like a real play log. The
+    /// entry mirrors into the OneLibrary `history_content` table when the
+    /// export carries one.
+    pub fn addTrackToHistory(
+        e: *DeviceExport,
+        history: HistoryId,
+        track: TrackId,
+    ) HistoryError!void {
+        const history_id = history.int();
+        const track_id = track.int();
+        return switch (try e.mutationStore()) {
+            .pdb => |db| try e.addTrackToHistoryPdb(db, history_id, track_id),
+            .ol => |store| try e.addTrackToHistoryOl(store, history_id, track_id),
+        };
+    }
+
+    /// The pdb-backed body of
+    /// [addTrackToHistory](#rekordlib.device_export.DeviceExport.addTrackToHistory).
+    fn addTrackToHistoryPdb(
+        e: *DeviceExport,
+        db: *pdb.Database,
+        history_id: u32,
+        track_id: u32,
+    ) HistoryError!void {
+        const state = try e.writerStateMut();
+        try e.primeOlStore();
+        if (!state.history_ids.contains(history_id)) return error.UnknownForeignKey;
+        if (!state.track_ids.contains(track_id)) return error.UnknownForeignKey;
+
+        // Real exports number history entries from 1 (see the num_rows
+        // fixture), unlike the playlist entries' 0.
+        var entry_mint: IdMint(u32) =
+            state.history_entry_counts.get(history_id) orelse .{ .next = 1 };
+        const entry_index = try entry_mint.mint();
+
+        const a = db.arena.allocator();
+        const boxed = try a.create(pdb.HistoryEntry);
+        boxed.* = .{
+            .entry_index = entry_index,
+            .track_id = track_id,
+            .playlist_id = history_id,
+        };
+        try state.history_entry_counts.ensureUnusedCapacity(state.arena.allocator(), 1);
+        var row = pdb.Row{ .history_entry = boxed };
+        _ = try db.addRow(&row);
+
+        const gop = state.history_entry_counts.getOrPutAssumeCapacity(history_id);
+        gop.value_ptr.* = entry_mint;
+
+        if (try e.olStore()) |store| {
+            try store.history_pairs.append(store.arena.allocator(), .{
+                .history_id = history_id,
+                .content_id = track_id,
+            });
+        }
+    }
+
+    /// The OL-only body of [addTrackToHistory](#rekordlib.device_export.DeviceExport.addTrackToHistory); the
+    /// keys resolve against the OL rows.
+    fn addTrackToHistoryOl(
+        e: *DeviceExport,
+        store: *OlStore,
+        history_id: u32,
+        track_id: u32,
+    ) HistoryError!void {
+        if (!store.history_ids.contains(history_id)) return error.UnknownForeignKey;
+        if ((try contentRefById(e, store, track_id)) == null)
+            return error.UnknownForeignKey;
+
+        try store.history_pairs.append(store.arena.allocator(), .{
+            .history_id = history_id,
+            .content_id = track_id,
+        });
+    }
+
     /// Creates a top-level tag category (e.g. "My Tags") in the tag
     /// database and returns its id. Leaf tags attach under a category
     /// through
@@ -4131,8 +4334,10 @@ pub const DeviceExport = struct {
         try olDrain(w, &store.keys);
         try olDrain(w, &store.images);
         try olDrain(w, &store.playlists);
+        try olDrain(w, &store.histories);
         try olDrainContents(w, store);
         try olDrainPlaylistPairs(w, &store.playlist_pairs);
+        try olDrainHistoryPairs(w, &store.history_pairs);
         try olDrain(w, &store.my_tags);
         try olDrain(w, &store.my_tag_pairs);
         // Updates and deletes name rows already on disk — ids the
@@ -4323,6 +4528,25 @@ pub const PlaylistTree = struct {
     }
 };
 
+/// One play-history session.
+pub const HistorySession = struct {
+    id: HistoryId,
+    name: []const u8,
+};
+
+/// The export's play-history sessions, owned by one arena.
+pub const HistoryList = struct {
+    arena: *std.heap.ArenaAllocator,
+    /// The sessions, in store order.
+    sessions: []HistorySession,
+
+    pub fn deinit(list: *HistoryList) void {
+        const child = list.arena.child_allocator;
+        list.arena.deinit();
+        child.destroy(list.arena);
+    }
+};
+
 /// Error of the playlist-tree walk.
 pub const PlaylistTreeError = pdb.RowIterError || error{ InvalidEncoding, OutOfMemory };
 
@@ -4470,6 +4694,73 @@ pub fn getPlaylistsOl(
 /// Whether `a` sorts before `b` in a parent's child order: `sequenceNo`
 /// ascending, NULLs last.
 fn olSiblingBefore(_: void, a: *const onelibrary.Playlist, b: *const onelibrary.Playlist) bool {
+    if (a.sequenceNo == null) return false;
+    if (b.sequenceNo == null) return true;
+    return a.sequenceNo.? < b.sequenceNo.?;
+}
+
+/// The pdb body of [getHistoryPlaylists](#rekordlib.device_export.DeviceExport.getHistoryPlaylists). A name
+/// with an invalid encoding reads as empty.
+pub fn getHistoryPlaylistsDb(
+    alloc: std.mem.Allocator,
+    db: *const pdb.Database,
+) PlaylistTreeError!HistoryList {
+    const arena = try alloc.create(std.heap.ArenaAllocator);
+    errdefer alloc.destroy(arena);
+    arena.* = std.heap.ArenaAllocator.init(alloc);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+
+    var sessions = std.ArrayList(HistorySession).empty;
+    var it = db.rowsOf(pdb.HistoryPlaylist) catch |err| switch (err) {
+        // A database without the table has no sessions.
+        error.NoTable => return .{ .arena = arena, .sessions = &.{} },
+        else => |e| return e,
+    };
+    errdefer sessions.deinit(a);
+    while (try it.next()) |row| {
+        try sessions.append(a, .{
+            .id = @enumFromInt(row.id),
+            .name = try decodeOrEmpty(row.name, a),
+        });
+    }
+    return .{ .arena = arena, .sessions = try sessions.toOwnedSlice(a) };
+}
+
+/// The OL-only body of [getHistoryPlaylists](#rekordlib.device_export.DeviceExport.getHistoryPlaylists):
+/// `history` rows in `sequenceNo` order, NULLs last. Rows whose id sits
+/// outside the u32 id space are skipped.
+pub fn getHistoryPlaylistsOl(
+    alloc: std.mem.Allocator,
+    lib: *const onelibrary.Library,
+) std.mem.Allocator.Error!HistoryList {
+    const arena = try alloc.create(std.heap.ArenaAllocator);
+    errdefer alloc.destroy(arena);
+    arena.* = std.heap.ArenaAllocator.init(alloc);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+
+    var rows = std.ArrayList(*const onelibrary.History).empty;
+    errdefer rows.deinit(a);
+    for (lib.histories) |*row| {
+        if (std.math.cast(u32, row.history_id) != null)
+            try rows.append(a, row);
+    }
+    std.mem.sort(*const onelibrary.History, rows.items, {}, historySiblingBefore);
+
+    var sessions = std.ArrayList(HistorySession).empty;
+    errdefer sessions.deinit(a);
+    for (rows.items) |row| {
+        try sessions.append(a, .{
+            .id = @enumFromInt(@as(u32, @intCast(row.history_id))),
+            .name = try a.dupe(u8, row.name orelse ""),
+        });
+    }
+    return .{ .arena = arena, .sessions = try sessions.toOwnedSlice(a) };
+}
+
+/// Orders history sessions by `sequenceNo` ascending, NULLs last.
+fn historySiblingBefore(_: void, a: *const onelibrary.History, b: *const onelibrary.History) bool {
     if (a.sequenceNo == null) return false;
     if (b.sequenceNo == null) return true;
     return a.sequenceNo.? < b.sequenceNo.?;
@@ -5222,6 +5513,13 @@ const OlPlaylistPair = struct {
     content_id: i64,
 };
 
+/// A play-history entry waiting for save. The Writer derives its
+/// `sequenceNo` at insert time.
+const OlHistoryPair = struct {
+    history_id: i64,
+    content_id: i64,
+};
+
 /// One `myTag` row as [scanOlStore](#rekordlib.device_export.scanOlStore)
 /// snapshotted it — the tag recovery's OL-side input. `id` and
 /// `parent_id` are the row's own values narrowed to the u32 tag-id
@@ -5266,6 +5564,8 @@ const OlStore = struct {
     contents: std.ArrayListUnmanaged(onelibrary.Content) = .empty,
     playlists: std.ArrayListUnmanaged(onelibrary.Playlist) = .empty,
     playlist_pairs: std.ArrayListUnmanaged(OlPlaylistPair) = .empty,
+    histories: std.ArrayListUnmanaged(onelibrary.History) = .empty,
+    history_pairs: std.ArrayListUnmanaged(OlHistoryPair) = .empty,
     my_tags: std.ArrayListUnmanaged(onelibrary.MyTag) = .empty,
     /// Pending `myTag_content` rows — the row type itself, since the
     /// junction carries nothing the insert derives.
@@ -5319,6 +5619,8 @@ const OlStore = struct {
     image_ids: std.AutoHashMapUnmanaged(i64, void) = .empty,
     /// Bridged pdb node ids whose `playlist` row exists or pends.
     playlist_ids: std.AutoHashMapUnmanaged(i64, void) = .empty,
+    /// Bridged pdb session ids whose `history` row exists or pends.
+    history_ids: std.AutoHashMapUnmanaged(i64, void) = .empty,
     /// Playlist id → is-folder (`attribute` 1), over the existing db and
     /// the pending rows — the OL-only writer's parent and membership
     /// validation, the `playlist_nodes` map's sibling.
@@ -5327,6 +5629,8 @@ const OlStore = struct {
     /// over existing rows) — the sibling ordinal, like the ext tag
     /// positions.
     playlist_child_counts: std.AutoHashMapUnmanaged(i64, IdMint(i64)) = .empty,
+    /// Next session `sequenceNo` per parent (dense from 0).
+    history_child_counts: std.AutoHashMapUnmanaged(i64, IdMint(i64)) = .empty,
     /// Bridged ext tag ids whose `myTag` row exists or pends.
     my_tag_ids: std.AutoHashMapUnmanaged(i64, void) = .empty,
     /// The OL `myTag` rows as the scan saw them —
@@ -5344,9 +5648,10 @@ const OlStore = struct {
 
     /// Id mints for the OL-only writer (an export with no `export.pdb`,
     /// where there is no pdb id to bridge a new row through): content,
-    /// playlist, and image ids stay in the pdb's u32 space — Rekordbox
-    /// keeps them in lockstep with the pdb track, node, and artwork ids,
-    /// and the ids [addTrack](#rekordlib.device_export.DeviceExport.addTrack)
+    /// playlist, history-session, and image ids stay in the pdb's u32
+    /// space — Rekordbox keeps them in lockstep with the pdb track,
+    /// node, history-playlist, and artwork ids, and the ids
+    /// [addTrack](#rekordlib.device_export.DeviceExport.addTrack)
     /// returns are u32 — so a db whose rows there exhaust that space
     /// fails the scan. The free dimension tables mint in the OL side's
     /// own i64 space, continuing past the db's own ids; artists reuse
@@ -5354,6 +5659,7 @@ const OlStore = struct {
     /// of every bridged one.
     next_content_id: IdMint(u32) = .{},
     next_playlist_id: IdMint(u32) = .{},
+    next_history_id: IdMint(u32) = .{},
     next_image_id: IdMint(u32) = .{},
     next_genre_id: IdMint(i64) = .{},
     next_label_id: IdMint(i64) = .{},
@@ -5370,6 +5676,8 @@ const OlStore = struct {
             store.contents.items.len > 0 or
             store.playlists.items.len > 0 or
             store.playlist_pairs.items.len > 0 or
+            store.histories.items.len > 0 or
+            store.history_pairs.items.len > 0 or
             store.my_tags.items.len > 0 or
             store.my_tag_pairs.items.len > 0 or
             store.content_updates.items.len > 0 or
@@ -5414,6 +5722,12 @@ fn olDrain(w: onelibrary.Writer, list: anytype) onelibrary.SqlError!void {
 /// [olDrain](#rekordlib.device_export.olDrain).
 fn olDrainPlaylistPairs(w: onelibrary.Writer, list: anytype) onelibrary.SqlError!void {
     try w.addAllToPlaylist(list.items);
+    list.clearRetainingCapacity();
+}
+
+/// Drains pending history pairs in one batch, cleared only after commit.
+fn olDrainHistoryPairs(w: onelibrary.Writer, list: anytype) onelibrary.SqlError!void {
+    try w.addAllToHistory(list.items);
     list.clearRetainingCapacity();
 }
 
@@ -5740,6 +6054,15 @@ fn scanOlStore(
         // A NULL sequenceNo occupies nothing: the high water stays at 0.
         try gop.value_ptr.raisePast(row.sequenceNo orelse -1);
     }
+    // Play-history sessions: scanned like playlists, minus the folder bit.
+    for (lib.histories) |row| {
+        try store.history_ids.put(a, row.history_id, {});
+        if (std.math.cast(u32, row.history_id)) |id|
+            try store.next_history_id.raisePast(id);
+        const gop = try store.history_child_counts.getOrPut(a, row.history_id_parent orelse 0);
+        if (!gop.found_existing) gop.value_ptr.* = .{ .next = 0 };
+        try gop.value_ptr.raisePast(row.sequenceNo orelse -1);
+    }
     for (lib.my_tags) |row| {
         try store.my_tag_ids.put(a, row.myTag_id, {});
         // The recovery snapshot: only rows the ext paradigm can
@@ -6027,6 +6350,43 @@ fn createPlaylistNodeOl(
     return id;
 }
 
+/// Mirrors a play-history session into the OL `history` table under the
+/// pdb row's id: parent 0, dense `sequenceNo` from 0, and `attribute` 0
+/// (a guess: no real export carries a history row to check it against).
+/// An id the db already carries is left alone.
+fn mirrorHistoryRow(
+    store: *OlStore,
+    name: []const u8,
+    id: u32,
+) (std.mem.Allocator.Error || error{IdSpaceExhausted})!void {
+    if (store.history_ids.contains(id)) return;
+
+    const a = store.arena.allocator();
+    var sequence_mint: IdMint(i64) =
+        store.history_child_counts.get(0) orelse .{ .next = 0 };
+    const sequence_no = try sequence_mint.mint();
+    try store.history_ids.ensureUnusedCapacity(a, 1);
+    try store.history_child_counts.ensureUnusedCapacity(a, 1);
+    try store.histories.append(a, .{
+        .history_id = id,
+        .sequenceNo = sequence_no,
+        .name = try a.dupe(u8, name),
+        .attribute = 0,
+        .history_id_parent = 0,
+    });
+    store.history_ids.putAssumeCapacity(id, {});
+    const gop = store.history_child_counts.getOrPutAssumeCapacity(0);
+    gop.value_ptr.* = sequence_mint;
+}
+
+/// The OL-only body of [createHistoryPlaylist](#rekordlib.device_export.DeviceExport.createHistoryPlaylist):
+/// mints the id in the u32 space.
+fn createHistoryPlaylistOl(store: *OlStore, name: []const u8) PlaylistError!u32 {
+    const id = try store.next_history_id.mint();
+    try mirrorHistoryRow(store, name, id);
+    return id;
+}
+
 /// Mirrors a my-tag row: the ext tag id bridges — the fixture's ext Tag
 /// ids and OL myTag ids are equal (Genre 1-4, Acid House 4275955888 on
 /// both sides) — `attribute` 1 for a category and 0 for a leaf mirrors
@@ -6239,6 +6599,7 @@ pub const WriterState = struct {
     next_label_id: IdMint(u32) = .{},
     next_artwork_id: IdMint(u32) = .{},
     next_playlist_node_id: IdMint(u32) = .{},
+    next_history_id: IdMint(u32) = .{},
     /// Shared id space for tag categories and leaf tags.
     next_tag_id: IdMint(u32) = .{},
     /// Next `position` for a top-level category (0-based, as on real
@@ -6257,6 +6618,10 @@ pub const WriterState = struct {
     /// row count, so a reopened export with sparse indices doesn't
     /// collide.
     playlist_entry_counts: std.AutoHashMapUnmanaged(u32, IdMint(u32)) = .empty,
+    /// Known play-history session ids, for entry FK checks.
+    history_ids: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    /// Next `entry_index` per history session, starting at 1.
+    history_entry_counts: std.AutoHashMapUnmanaged(u32, IdMint(u32)) = .empty,
     /// Track ids by device file path (non-empty paths only;
     /// [addTrack](#rekordlib.device_export.DeviceExport.addTrack)
     /// dedups on this key).
@@ -6579,6 +6944,36 @@ fn visitPlaylistEntry(ctx: anytype, entry: *const pdb.PlaylistEntry) ScanError!v
     try gop.value_ptr.raisePast(entry.entry_index);
 }
 
+/// Scans `history_playlists` into `history_ids` and the id counter.
+fn scanHistoryPlaylists(
+    alloc: std.mem.Allocator,
+    db: *const pdb.Database,
+    state: *WriterState,
+) ScanError!void {
+    try forEachRow(db, pdb.HistoryPlaylist, .{ .alloc = alloc, .state = state }, visitHistoryPlaylist);
+}
+
+fn visitHistoryPlaylist(ctx: anytype, playlist: *const pdb.HistoryPlaylist) ScanError!void {
+    try ctx.state.next_history_id.raisePast(playlist.id);
+    try ctx.state.history_ids.put(ctx.alloc, playlist.id, {});
+}
+
+/// Scans `history_entries` into the per-session `entry_index` high-water
+/// marks.
+fn scanHistoryEntries(
+    alloc: std.mem.Allocator,
+    db: *const pdb.Database,
+    state: *WriterState,
+) ScanError!void {
+    try forEachRow(db, pdb.HistoryEntry, .{ .alloc = alloc, .state = state }, visitHistoryEntry);
+}
+
+fn visitHistoryEntry(ctx: anytype, entry: *const pdb.HistoryEntry) ScanError!void {
+    const gop = try ctx.state.history_entry_counts.getOrPut(ctx.alloc, entry.playlist_id);
+    if (!gop.found_existing) gop.value_ptr.* = .{ .next = 1 };
+    try gop.value_ptr.raisePast(entry.entry_index);
+}
+
 /// Scans a plain database into a fresh
 /// [WriterState](#rekordlib.device_export.WriterState): one pass per
 /// table, rebuilding the id counters (max id + 1) and the dedup maps
@@ -6603,6 +6998,8 @@ pub fn scanWriterState(
     try scanStringKeyed(a, db, pdb.Artwork, &.{"path"}, &state.artwork_by_path, &state.next_artwork_id);
     try scanPlaylistTree(a, db, &state);
     try scanPlaylistEntries(a, db, &state);
+    try scanHistoryPlaylists(a, db, &state);
+    try scanHistoryEntries(a, db, &state);
 
     return state;
 }

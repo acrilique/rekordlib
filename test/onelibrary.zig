@@ -795,6 +795,60 @@ test "O3 mutate: playlist append is dense and 1-based" {
     try testing.expectEqual(@as(i64, 2), lib.playlist_contents[entries[1]].sequenceNo.?);
 }
 
+test "O3 mutate: history rows insert and append dense from 1" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const db_path = try tmpDbPath(&tmp, alloc, "onelibrary.db");
+    defer alloc.free(db_path);
+    var w = try onelibrary.Writer.create(io, db_path, .{ .plaintext = true, .created_date = "2026-08-23" });
+    defer w.db.close();
+
+    try w.insertContent(.{ .content_id = 1, .path = "/Contents/a.mp3" });
+    try w.insertContent(.{ .content_id = 2, .path = "/Contents/b.mp3" });
+
+    // sessions insert like any writable family, ids the caller's to mint
+    try w.insert(onelibrary.History{
+        .history_id = try w.nextId(onelibrary.History),
+        .sequenceNo = 0,
+        .name = "HISTORY 001",
+        .attribute = 0,
+        .history_id_parent = 0,
+    });
+    try w.insert(onelibrary.History{
+        .history_id = try w.nextId(onelibrary.History),
+        .sequenceNo = 1,
+        .name = "HISTORY 002",
+        .attribute = 0,
+        .history_id_parent = 0,
+    });
+
+    // the pdb side numbers its HistoryEntry rows from 1; the OL side's
+    // own dense 1-based sequenceNo matches
+    try testing.expectEqual(@as(i64, 1), try w.addContentToHistory(1, 1));
+    try testing.expectEqual(@as(i64, 2), try w.addContentToHistory(1, 2));
+    try testing.expectEqual(@as(i64, 1), try w.addContentToHistory(2, 1));
+    try w.addAllToHistory(&[_]struct { history_id: i64, content_id: i64 }{
+        .{ .history_id = 1, .content_id = 2 },
+    });
+
+    var lib = try onelibrary.Library.load(alloc, w.db);
+    defer lib.deinit();
+    try testing.expectEqual(@as(usize, 2), lib.histories.len);
+    try testing.expectEqualStrings("HISTORY 001", lib.byId(onelibrary.History, 1).?.name.?);
+    try testing.expectEqual(@as(usize, 4), lib.history_contents.len);
+    const entries = lib.history_contents_by_history.get(1).?;
+    try testing.expectEqual(@as(i64, 1), lib.history_contents[entries[0]].sequenceNo.?);
+    try testing.expectEqual(@as(i64, 1), lib.history_contents[entries[0]].content_id.?);
+    try testing.expectEqual(@as(i64, 2), lib.history_contents[entries[1]].sequenceNo.?);
+    try testing.expectEqual(@as(i64, 2), lib.history_contents[entries[1]].content_id.?);
+    // the batched append continued past the rows already there
+    try testing.expectEqual(@as(i64, 3), lib.history_contents[entries[2]].sequenceNo.?);
+}
+
 test "O3 mutate: insertAll batches rows atomically through one statement" {
     if (onelibrary.mode == .off) return;
     const alloc = testing.allocator;

@@ -770,8 +770,9 @@ pub const Genre = struct {
     name: ?[]const u8 = null,
 };
 
-/// A `history` row: one play-history session (parent 0 = root). Empty in
-/// fresh exports; entries live in `history_content`.
+/// A `history` row: one play-history session (parent 0 = root), sharing
+/// its id with the pdb [HistoryPlaylist](#rekordlib.pdb.HistoryPlaylist)
+/// row. Empty in fresh exports; entries live in `history_content`.
 pub const History = struct {
     history_id: i64,
     sequenceNo: ?i64 = null,
@@ -932,8 +933,8 @@ const tables = [_]Table{
     .{ .row = Content, .table = "content", .rows = "contents", .map = "content_by_id", .id = "content_id", .writable = true },
     .{ .row = Cue, .table = "cue", .rows = "cues", .map = "cue_by_id", .id = "cue_id" },
     .{ .row = Genre, .table = "genre", .rows = "genres", .map = "genre_by_id", .id = "genre_id", .writable = true },
-    .{ .row = History, .table = "history", .rows = "histories", .map = "history_by_id", .id = "history_id" },
-    .{ .row = HistoryContent, .table = "history_content", .rows = "history_contents" },
+    .{ .row = History, .table = "history", .rows = "histories", .map = "history_by_id", .id = "history_id", .writable = true },
+    .{ .row = HistoryContent, .table = "history_content", .rows = "history_contents", .writable = true },
     .{ .row = HotCueBankList, .table = "hotCueBankList", .rows = "hot_cue_bank_lists", .map = "hot_cue_bank_list_by_id", .id = "hotCueBankList_id" },
     .{ .row = HotCueBankListCue, .table = "hotCueBankList_cue", .rows = "hot_cue_bank_cues" },
     .{ .row = Image, .table = "image", .rows = "images", .map = "image_by_id", .id = "image_id", .writable = true },
@@ -1016,8 +1017,9 @@ pub const Library = struct {
     /// Keyed access built by [Library.load](#rekordlib.onelibrary.Library.load): one id → row-index
     /// map per primary-key table ([byId](#rekordlib.onelibrary.Library.byId)), the pdb-side join
     /// by `content.path` ([contentByPath](#rekordlib.onelibrary.Library.contentByPath)), and the
-    /// junction groupings mirroring the schema's own four indexes — the
-    /// only indexes real files carry.
+    /// junction groupings — the schema's own four indexes (the only ones
+    /// real files carry) plus `history_content` grouped by session, the
+    /// join the device reader's play-history reads go through.
     album_by_id: std.AutoHashMapUnmanaged(i64, u32) = .empty,
     artist_by_id: std.AutoHashMapUnmanaged(i64, u32) = .empty,
     category_by_id: std.AutoHashMapUnmanaged(i64, u32) = .empty,
@@ -1039,6 +1041,7 @@ pub const Library = struct {
     /// like NULL foreign keys).
     content_by_path: std.StringHashMapUnmanaged(u32) = .empty,
     playlist_contents_by_playlist: std.AutoHashMapUnmanaged(i64, []u32) = .empty,
+    history_contents_by_history: std.AutoHashMapUnmanaged(i64, []u32) = .empty,
     my_tag_contents_by_my_tag: std.AutoHashMapUnmanaged(i64, []u32) = .empty,
     my_tag_contents_by_content: std.AutoHashMapUnmanaged(i64, []u32) = .empty,
     hot_cue_bank_cues_by_list: std.AutoHashMapUnmanaged(i64, []u32) = .empty,
@@ -1151,6 +1154,8 @@ fn loadInto(a: std.mem.Allocator, db: Db, lib: *Library) LoadError!void {
 
     lib.playlist_contents_by_playlist =
         try groupRows(a, lib.playlist_contents, "playlist_id", "sequenceNo");
+    lib.history_contents_by_history =
+        try groupRows(a, lib.history_contents, "history_id", "sequenceNo");
     lib.my_tag_contents_by_my_tag =
         try groupRows(a, lib.my_tag_contents, "myTag_id", null);
     lib.my_tag_contents_by_content =
@@ -1461,10 +1466,10 @@ const Tx = struct {
 
 /// The `writable` subset of [tables](#rekordlib.onelibrary.tables): the entity families the
 /// device writer ([DeviceExport](#rekordlib.device_export.DeviceExport)) mirrors (dimensions, content
-/// through [Writer.insertContent](#rekordlib.onelibrary.Writer.insertContent), playlists, my-tags). Cue,
-/// history, and hot-cue-bank authoring is absent on purpose — fresh
-/// exports carry no rows there and rbox offers no inserts for them
-/// either.
+/// through [Writer.insertContent](#rekordlib.onelibrary.Writer.insertContent), playlists,
+/// play-history sessions, my-tags). Cue and hot-cue-bank authoring is
+/// absent on purpose — fresh exports carry no rows there and rbox offers
+/// no inserts for them either.
 const write_tables = filterTables(struct {
     fn isWritable(t: Table) bool {
         return t.writable;
@@ -1702,10 +1707,9 @@ pub const Writer = struct {
         return self.db.scalarInt("SELECT numberOfContents FROM property LIMIT 1;");
     }
 
-    /// The append [addContentToPlaylist](#rekordlib.onelibrary.Writer.addContentToPlaylist) and
-    /// [addAllToPlaylist](#rekordlib.onelibrary.Writer.addAllToPlaylist) share.
-    const playlist_append_sql = "INSERT INTO playlist_content (playlist_id, content_id, sequenceNo) VALUES (?1, ?2, " ++
-        "(SELECT COALESCE(MAX(sequenceNo), 0) + 1 FROM playlist_content WHERE playlist_id = ?1))";
+    /// The append statements behind the playlist and history junction methods.
+    const playlist_append_sql = junctionAppendSql("playlist_content", "playlist_id");
+    const history_append_sql = junctionAppendSql("history_content", "history_id");
 
     /// Appends a track to a playlist, assigning the next dense 1-based
     /// `sequenceNo` under that playlist (real exports number entries from
@@ -1740,12 +1744,52 @@ pub const Writer = struct {
         }
         try tx.commit();
     }
+
+    /// Appends a track to a play-history session, assigning and returning
+    /// the next dense 1-based `sequenceNo`. One atomic INSERT.
+    pub fn addContentToHistory(self: Writer, history_id: i64, content_id: i64) SqlError!i64 {
+        var stmt = try self.db.prepare(history_append_sql ++ " RETURNING sequenceNo;");
+        defer stmt.finalize();
+        try stmt.bindInt(1, history_id);
+        try stmt.bindInt(2, content_id);
+        if ((try stmt.step()) != .row) return error.Sqlite;
+        const sequence_no = stmt.readInt(0);
+        if ((try stmt.step()) != .done) return error.Sqlite;
+        return sequence_no;
+    }
+
+    /// The batch shape of [addContentToHistory](#rekordlib.onelibrary.Writer.addContentToHistory);
+    /// `pairs` is a slice or array of structs with `history_id` and
+    /// `content_id` fields. Any failure rolls the whole batch back.
+    pub fn addAllToHistory(self: Writer, pairs: anytype) SqlError!void {
+        if (pairs.len == 0) return;
+        var tx = try Tx.begin(self.db);
+        errdefer tx.deinit();
+        var stmt = try self.db.prepare(history_append_sql ++ ";");
+        defer stmt.finalize();
+        for (pairs) |pair| {
+            try stmt.bindInt(1, pair.history_id);
+            try stmt.bindInt(2, pair.content_id);
+            if ((try stmt.step()) != .done) return error.Sqlite;
+            try stmt.resetAndClear();
+        }
+        try tx.commit();
+    }
 };
 
 /// Count-derived `numberOfContents` maintenance, inside the caller's
 /// transaction.
 fn maintainNumberOfContents(db: Db) SqlError!void {
     try db.exec("UPDATE property SET numberOfContents = (SELECT COUNT(*) FROM content);");
+}
+
+/// A junction append whose `sequenceNo` derives inside the statement
+/// (`max + 1` under the key, 1-based), so it continues past rows on disk.
+fn junctionAppendSql(comptime table: []const u8, comptime key: []const u8) [:0]const u8 {
+    comptime return "INSERT INTO " ++ table ++ " (" ++ key ++
+        ", content_id, sequenceNo) VALUES (?1, ?2, " ++
+        "(SELECT COALESCE(MAX(sequenceNo), 0) + 1 FROM " ++ table ++
+        " WHERE " ++ key ++ " = ?1))";
 }
 
 /// The SQL table behind a writable row type.

@@ -3128,6 +3128,182 @@ test "playlist operations mirror into the OL db" {
     try testing.expectEqual(@as(i64, 2), lib.playlist_contents[entries[1]].sequenceNo.?);
 }
 
+test "history operations mirror into the OL db and continue on reopen" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var ex = try device_export.DeviceExport.create(tmp_path, io, alloc);
+    defer ex.deinit();
+    const t1 = (try ex.addTrack(.{
+        .title = "one",
+        .file_path = "/Contents/one.mp3",
+    })).id;
+    const t2 = (try ex.addTrack(.{
+        .title = "two",
+        .file_path = "/Contents/two.mp3",
+    })).id;
+    const session = try ex.createHistoryPlaylist("HISTORY 001");
+    try ex.addTrackToHistory(session, t1);
+    try ex.addTrackToHistory(session, t2);
+    // unknown keys are rejected, and nothing burned an id on the rejections
+    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(@enumFromInt(999), t1));
+    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(session, @enumFromInt(999)));
+    try ex.save();
+
+    // The OL mirror: one session row bridged from the pdb id, attribute
+    // 0, parent 0, dense-from-0 sequenceNo; entries with the OL side's
+    // own dense 1-based sequenceNo and bridged content ids.
+    const db_path = try tmpOlDbPath(&tmp, alloc);
+    defer alloc.free(db_path);
+    var db = try onelibrary.Db.open(io, db_path);
+    defer db.close();
+    var lib = try onelibrary.Library.load(alloc, db);
+    defer lib.deinit();
+    try testing.expectEqual(@as(usize, 1), lib.histories.len);
+    const ol_session = lib.byId(onelibrary.History, session.int()).?;
+    try testing.expectEqualStrings("HISTORY 001", ol_session.name.?);
+    try testing.expectEqual(@as(i64, 0), ol_session.attribute.?);
+    try testing.expectEqual(@as(i64, 0), ol_session.history_id_parent.?);
+    try testing.expectEqual(@as(i64, 0), ol_session.sequenceNo.?);
+    try testing.expectEqual(@as(usize, 2), lib.history_contents.len);
+    const entries = lib.history_contents_by_history.get(session.int()).?;
+    try testing.expectEqual(@as(i64, t1.int()), lib.history_contents[entries[0]].content_id.?);
+    try testing.expectEqual(@as(i64, 1), lib.history_contents[entries[0]].sequenceNo.?);
+    try testing.expectEqual(@as(i64, t2.int()), lib.history_contents[entries[1]].content_id.?);
+    try testing.expectEqual(@as(i64, 2), lib.history_contents[entries[1]].sequenceNo.?);
+
+    // Reopen: the session and its entries read back through the pdb,
+    // and a further append continues past the landed indices.
+    var ex2 = try device_export.DeviceExport.open(tmp_path, io, alloc);
+    defer ex2.deinit();
+    {
+        var list = try ex2.getHistoryPlaylists();
+        defer list.deinit();
+        try testing.expectEqual(@as(usize, 1), list.sessions.len);
+        try testing.expectEqual(session, list.sessions[0].id);
+        try testing.expectEqualStrings("HISTORY 001", list.sessions[0].name);
+    }
+    const played = try ex2.getHistoryTrackIds(alloc, session);
+    defer alloc.free(played);
+    try testing.expectEqualSlices(device_export.TrackId, &.{ t1, t2 }, played);
+    const none = try ex2.getHistoryTrackIds(alloc, @enumFromInt(999));
+    defer alloc.free(none);
+    try testing.expectEqual(@as(usize, 0), none.len);
+
+    const t3 = (try ex2.addTrack(.{
+        .title = "three",
+        .file_path = "/Contents/three.mp3",
+    })).id;
+    try ex2.addTrackToHistory(session, t3);
+    try ex2.save();
+
+    var ex3 = try device_export.DeviceExport.open(tmp_path, io, alloc);
+    defer ex3.deinit();
+    const played2 = try ex3.getHistoryTrackIds(alloc, session);
+    defer alloc.free(played2);
+    try testing.expectEqualSlices(device_export.TrackId, &.{ t1, t2, t3 }, played2);
+
+    // The OL side continued too: entry 3 landed dense past the disk rows.
+    var db2 = try onelibrary.Db.open(io, db_path);
+    defer db2.close();
+    var lib2 = try onelibrary.Library.load(alloc, db2);
+    defer lib2.deinit();
+    const entries2 = lib2.history_contents_by_history.get(session.int()).?;
+    try testing.expectEqual(@as(usize, 3), entries2.len);
+    try testing.expectEqual(@as(i64, t3.int()), lib2.history_contents[entries2[2]].content_id.?);
+    try testing.expectEqual(@as(i64, 3), lib2.history_contents[entries2[2]].sequenceNo.?);
+}
+
+test "OL-only roots round-trip history" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    var ex = try device_export.DeviceExport.open(root, io, alloc);
+    defer ex.deinit();
+
+    // The fixture db carries no history rows: the reads start empty and
+    // the first session id mints at 1.
+    {
+        var list = try ex.getHistoryPlaylists();
+        defer list.deinit();
+        try testing.expectEqual(@as(usize, 0), list.sessions.len);
+    }
+    // Keys validate against the OL rows: a session that does not exist,
+    // a track that does not either.
+    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(@enumFromInt(1), @enumFromInt(1)));
+    const session = try ex.createHistoryPlaylist("HISTORY 001");
+    try testing.expectEqual(@as(device_export.HistoryId, @enumFromInt(1)), session);
+    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(session, @enumFromInt(999)));
+
+    try ex.addTrackToHistory(session, @enumFromInt(1));
+    try ex.addTrackToHistory(session, @enumFromInt(2));
+    try ex.save();
+
+    var ex2 = try device_export.DeviceExport.open(root, io, alloc);
+    defer ex2.deinit();
+    {
+        var list = try ex2.getHistoryPlaylists();
+        defer list.deinit();
+        try testing.expectEqual(@as(usize, 1), list.sessions.len);
+        try testing.expectEqual(session, list.sessions[0].id);
+        try testing.expectEqualStrings("HISTORY 001", list.sessions[0].name);
+    }
+    const played = try ex2.getHistoryTrackIds(alloc, session);
+    defer alloc.free(played);
+    try testing.expectEqualSlices(device_export.TrackId, &.{ @enumFromInt(1), @enumFromInt(2) }, played);
+
+    // A further session appends past the first, numbered by the OL
+    // side's sibling ordinal.
+    const second = try ex2.createHistoryPlaylist("HISTORY 002");
+    try testing.expectEqual(@as(device_export.HistoryId, @enumFromInt(2)), second);
+    try ex2.addTrackToHistory(second, @enumFromInt(2));
+    try ex2.save();
+
+    var ex3 = try device_export.DeviceExport.open(root, io, alloc);
+    defer ex3.deinit();
+    {
+        var list = try ex3.getHistoryPlaylists();
+        defer list.deinit();
+        try testing.expectEqual(@as(usize, 2), list.sessions.len);
+        try testing.expectEqualStrings("HISTORY 002", list.sessions[1].name);
+    }
+    const played2 = try ex3.getHistoryTrackIds(alloc, second);
+    defer alloc.free(played2);
+    try testing.expectEqualSlices(device_export.TrackId, &.{@enumFromInt(2)}, played2);
+}
+
+test "writer state scans history playlists and entries" {
+    const alloc = testing.allocator;
+
+    // The num_rows fixture's real export: one session (id 1, "HISTORY
+    // 001") whose 73 entries run entry_index 1..73 — the dense 1-based
+    // numbering the scan's high water must continue.
+    const input = try testutil.readFixture(alloc, "pdb/num_rows/export.pdb", .limited(1 << 22));
+    defer alloc.free(input);
+    var db = try pdb.Database.parse(alloc, input, .plain);
+    defer db.deinit();
+
+    var state = try device_export.scanWriterState(alloc, &db);
+    defer state.deinit();
+    try testing.expect(state.history_ids.contains(1));
+    try testing.expectEqual(@as(u32, 2), state.next_history_id.next);
+    const counts = state.history_entry_counts.get(1).?;
+    try testing.expectEqual(@as(u32, 74), counts.next);
+}
+
 test "tag operations mirror into the OL db" {
     if (onelibrary.mode == .off) return;
     const alloc = testing.allocator;
