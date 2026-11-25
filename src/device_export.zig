@@ -1155,6 +1155,8 @@ fn captureCwd(alloc: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
 /// Methods work on either shape, failing with `DatabaseNotFound` only
 /// when the root carries neither database.
 pub const DeviceExport = struct {
+    /// Its `root` is the handle's own copy, freed by
+    /// [deinit](#rekordlib.device_export.DeviceExport.deinit).
     layout: Layout,
     io: std.Io,
     alloc: std.mem.Allocator,
@@ -1303,10 +1305,10 @@ pub const DeviceExport = struct {
     /// and
     /// [openOneLibrary](#rekordlib.device_export.DeviceExport.openOneLibrary)
     /// stay quiet on exports lacking their files. The root path is
-    /// borrowed; keep it alive until
-    /// [deinit](#rekordlib.device_export.DeviceExport.deinit).
+    /// copied.
     pub fn open(root_path: []const u8, io: std.Io, alloc: std.mem.Allocator) OpenError!DeviceExport {
-        const layout = Layout{ .root = root_path };
+        const layout = Layout{ .root = try alloc.dupe(u8, root_path) };
+        errdefer alloc.free(layout.root);
         // Pin the working directory now, like `create`: open is the
         // handle's first I/O.
         const dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
@@ -1344,12 +1346,14 @@ pub const DeviceExport = struct {
     /// [writeSettings](#rekordlib.device_export.DeviceExport.writeSettings)
     /// patch did not name, and
     /// [save](#rekordlib.device_export.DeviceExport.save) did not land.
+    /// The root path is copied.
     pub fn create(
         root_path: []const u8,
         io: std.Io,
         alloc: std.mem.Allocator,
     ) CreateError!DeviceExport {
-        const layout = Layout{ .root = root_path };
+        const layout = Layout{ .root = try alloc.dupe(u8, root_path) };
+        errdefer alloc.free(layout.root);
         // Pin the working directory now, like `open`.
         const dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
         errdefer dir.close(io);
@@ -1434,9 +1438,12 @@ pub const DeviceExport = struct {
         for (e.pending_dir_deletes.items) |dir| e.alloc.free(dir);
         e.pending_dir_deletes.deinit(e.alloc);
         if (e.dir_path) |path| e.alloc.free(path);
+        e.alloc.free(e.layout.root);
         e.dir.close(e.io);
     }
 
+    /// The export's root path, valid until
+    /// [deinit](#rekordlib.device_export.DeviceExport.deinit).
     pub fn root(e: *const DeviceExport) []const u8 {
         return e.layout.root;
     }

@@ -1810,6 +1810,31 @@ test "writer state ignores dead-row remnants" {
     try testing.expectEqual(@as(usize, 2), ws.tracks_by_path.count());
 }
 
+test "open and create copy the root path" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    const fixture = "testdata/complete_export/with_anlz";
+    var path_buf: [fixture.len]u8 = fixture.*;
+    var ex = try device_export.DeviceExport.open(&path_buf, io, alloc);
+    defer ex.deinit();
+    @memset(&path_buf, 'x');
+    try testing.expectEqualStrings(fixture, ex.root());
+    var tree = try ex.getPlaylists();
+    tree.deinit();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    var created = blk: {
+        defer alloc.free(tmp_path);
+        break :blk try device_export.DeviceExport.create(tmp_path, io, alloc);
+    };
+    defer created.deinit();
+    try created.save();
+    try tmp.dir.access(io, "PIONEER/rekordbox/export.pdb", .{});
+}
+
 test "writer state is built by the first mutation and pre-built by create" {
     const alloc = testing.allocator;
     const io = testing.io;
