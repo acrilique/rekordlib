@@ -870,6 +870,13 @@ pub const TagError = PlaylistError;
 /// removals.
 pub const TagEditError = TagError || pdb.Database.RemoveRowError;
 
+/// Error of
+/// [DeviceExport.renameTag](#rekordlib.device_export.DeviceExport.renameTag):
+/// the [TagEditError](#rekordlib.device_export.TagEditError) reasons, or
+/// `DuplicateName` — another tag of the same category already carries
+/// the name.
+pub const RenameTagError = TagEditError || error{DuplicateName};
+
 /// The play-history methods fail for the same reasons as the playlist ones.
 pub const HistoryError = PlaylistError;
 
@@ -4717,6 +4724,76 @@ pub const DeviceExport = struct {
         });
     }
 
+    /// Renames a tag or a tag category; its id, position and the tracks
+    /// carrying it stay. `tag` must name an existing tag or category,
+    /// else `UnknownForeignKey`. A tag cannot take a name another tag of
+    /// its category already carries (`DuplicateName`); categories are
+    /// not checked against each other, as
+    /// [createTagCategory](#rekordlib.device_export.DeviceExport.createTagCategory)
+    /// does not either. The OneLibrary `myTag` row follows.
+    pub fn renameTag(e: *DeviceExport, tag: TagId, name: []const u8) RenameTagError!void {
+        const id = tag.int();
+        const state = try e.tagStateMut();
+        try e.primeOlStore();
+        try e.ensureExtLoaded();
+        if (e.ext_pdb_state != .loaded) return error.UnknownForeignKey;
+        const db = &e.ext_pdb_state.loaded;
+        const old = (try findTagRow(db, id)) orelse return error.UnknownForeignKey;
+        const is_leaf = old.raw_is_category == 0;
+
+        const sa = state.arena.allocator();
+        var owned_label: []const u8 = &.{};
+        if (is_leaf) {
+            if (state.tags_by_key.get(.{ .category_id = old.parent_id, .label = name })) |other| {
+                if (other == id) return;
+                return error.DuplicateName;
+            }
+            owned_label = try sa.dupe(u8, name);
+            try state.tags_by_key.ensureUnusedCapacity(sa, 1);
+        }
+        const old_label = try decodeOrSkip(old.offsets.inner.name, e.alloc);
+        defer if (old_label) |label| e.alloc.free(label);
+
+        const a = db.arena.allocator();
+        const boxed = try a.create(pdb.TagOrCategory);
+        boxed.* = old.*;
+        // Fresh offsets: the ones read from disk place the old name.
+        boxed.offsets = .{ .inner = .{
+            .name = try pdb.DeviceSQLString.fromUtf8(a, name),
+            .unknown = old.offsets.inner.unknown,
+        } };
+        e.ext_dirty = true;
+        // Add before remove: a failure past the add cannot lose the tag.
+        var row = pdb.Row{ .tag = boxed };
+        _ = try db.addRow(&row);
+        try db.removeRow(pdb.rowPageType(pdb.TagOrCategory), @ptrCast(old));
+
+        if (is_leaf) {
+            if (old_label) |label| {
+                const old_key = TagKey{ .category_id = old.parent_id, .label = label };
+                if (state.tags_by_key.get(old_key)) |mapped| {
+                    if (mapped == id) _ = state.tags_by_key.remove(old_key);
+                }
+            }
+            state.tags_by_key.putAssumeCapacity(
+                .{ .category_id = old.parent_id, .label = owned_label },
+                id,
+            );
+        }
+
+        if (try e.olStore()) |store| {
+            if (try e.olMyTagRowMut(store, id)) |ol_row|
+                ol_row.name = try store.arena.allocator().dupe(u8, name);
+        }
+    }
+
+    /// [olTreeRowMut](#rekordlib.device_export.olTreeRowMut) for the
+    /// `myTag` row of `id`.
+    fn olMyTagRowMut(e: *DeviceExport, store: *OlStore, id: i64) OlMirrorError!?*onelibrary.MyTag {
+        const lib = if (onelibrary.mode == .off) null else try e.openOneLibrary();
+        return olTreeRowMut(onelibrary.MyTag, store, lib, &store.my_tags, &store.my_tag_updates, id);
+    }
+
     /// Drops one track-to-tag junction from the OL side: pending rows
     /// never land, and rows the db carries are queued for deletion.
     fn dropOlMyTagPair(
@@ -5057,6 +5134,7 @@ pub const DeviceExport = struct {
         try olDrainTreeDeletes(onelibrary.Playlist, w, &store.playlist_deletes);
         try olDrainHistoryPairs(w, &store.history_pairs);
         try olDrain(w, &store.my_tags);
+        try olDrainTreeUpdates(onelibrary.MyTag, w, &store.my_tag_updates);
         try olDrainMyTagPairDeletes(w, store);
         try olDrain(w, &store.my_tag_pairs);
         // Updates and deletes name rows already on disk — ids the
@@ -5441,6 +5519,17 @@ fn liesWithin(parents: *const std.AutoHashMapUnmanaged(i64, i64), start: i64, an
         current = parents.get(current) orelse return false;
     }
     return false;
+}
+
+/// The tag-database row of tag or category `id`: its boxed payload, the
+/// identity [pdb.Database.removeRow](#rekordlib.pdb.Database.removeRow)
+/// wants.
+fn findTagRow(db: *pdb.Database, id: u32) ScanError!?*pdb.TagOrCategory {
+    var it = (try rowsOfOrEmpty(db, pdb.TagOrCategory)) orelse return null;
+    while (try it.next()) |row| {
+        if (row.id == id) return row;
+    }
+    return null;
 }
 
 fn siblingBefore(_: void, a: *const pdb.PlaylistTreeNode, b: *const pdb.PlaylistTreeNode) bool {
@@ -6565,6 +6654,9 @@ const OlStore = struct {
     /// `playlist_pairs`: its appends extend the re-list instead.
     playlist_rewrites: std.ArrayListUnmanaged(OlPlaylistRewrite) = .empty,
     my_tags: std.ArrayListUnmanaged(onelibrary.MyTag) = .empty,
+    /// Complete replacement rows for `myTag` rows already on disk — a
+    /// rename. At most one per tag id.
+    my_tag_updates: std.ArrayListUnmanaged(onelibrary.MyTag) = .empty,
     /// Pending `myTag_content` rows — the row type itself, since the
     /// junction carries nothing the insert derives.
     my_tag_pairs: std.ArrayListUnmanaged(onelibrary.MyTagContent) = .empty,
@@ -6685,6 +6777,7 @@ const OlStore = struct {
             store.history_pairs.items.len > 0 or
             store.playlist_rewrites.items.len > 0 or
             store.my_tags.items.len > 0 or
+            store.my_tag_updates.items.len > 0 or
             store.my_tag_pairs.items.len > 0 or
             store.my_tag_pair_deletes.items.len > 0 or
             store.content_updates.items.len > 0 or

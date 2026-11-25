@@ -3180,6 +3180,139 @@ test "OL-only roots take tags off a track" {
     try testing.expectEqual(@as(usize, 1), (try ex.openOneLibrary()).?.my_tag_contents.len);
 }
 
+fn expectTagLabels(
+    ex: *device_export.DeviceExport,
+    category: device_export.TagId,
+    want_name: []const u8,
+    want: []const []const u8,
+) !void {
+    var tree = try ex.getTags();
+    defer tree.deinit();
+    for (tree.categories) |c| {
+        if (c.id != category) continue;
+        try testing.expectEqualStrings(want_name, c.name);
+        try testing.expectEqual(want.len, c.tags.len);
+        for (want, c.tags) |label, tag| try testing.expectEqualStrings(label, tag.label);
+        return;
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "tags and categories can be renamed" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var track: device_export.TrackId = undefined;
+    var category: device_export.TagId = undefined;
+    var warm: device_export.TagId = undefined;
+    var dark: device_export.TagId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(tmp_path, io, alloc);
+        defer ex.deinit();
+        track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
+        category = try ex.createTagCategory("Mood");
+        try ex.addTagsToTrack(track, category, &.{ "Warm", "Dark" });
+        warm = try tagIdByLabel(&ex, "Warm");
+        dark = try tagIdByLabel(&ex, "Dark");
+
+        // Rows that never saved rename and read back at once.
+        try ex.renameTag(warm, "Hot");
+        try ex.renameTag(category, "Feel");
+        try expectTagLabels(&ex, category, "Feel", &.{ "Hot", "Dark" });
+        try testing.expectError(error.DuplicateName, ex.renameTag(dark, "Hot"));
+        try ex.renameTag(warm, "Hot");
+        try testing.expectError(error.UnknownForeignKey, ex.renameTag(@fromBackingInt(@intCast(999)), "x"));
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+        try expectTagLabels(&ex, category, "Feel", &.{ "Hot", "Dark" });
+        try expectTrackTags(&ex, track, &.{ warm, dark });
+
+        // Rows read from disk, the new name longer than the old.
+        try ex.renameTag(warm, "Hotter than before");
+        try ex.renameTag(category, "A longer category name");
+        try testing.expectError(error.DuplicateName, ex.renameTag(dark, "Hotter than before"));
+        // The new name dedups; the old one is free again.
+        try ex.addTagsToTrack(track, category, &.{ "Hotter than before", "Hot" });
+        try expectTagLabels(&ex, category, "A longer category name", &.{ "Hotter than before", "Dark", "Hot" });
+        try ex.save();
+    }
+    var hot: device_export.TagId = undefined;
+    {
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+        try expectTagLabels(&ex, category, "A longer category name", &.{ "Hotter than before", "Dark", "Hot" });
+        try testing.expectEqual(warm, try tagIdByLabel(&ex, "Hotter than before"));
+        hot = try tagIdByLabel(&ex, "Hot");
+        try expectTrackTags(&ex, track, &.{ warm, dark, hot });
+    }
+
+    if (onelibrary.mode == .off) return;
+    const db_path = try tmpOlDbPath(&tmp, alloc);
+    defer alloc.free(db_path);
+    var db = try onelibrary.Db.open(io, db_path);
+    defer db.close();
+    var lib = try onelibrary.Library.load(alloc, db);
+    defer lib.deinit();
+    try testing.expectEqual(@as(usize, 4), lib.my_tags.len);
+    try testing.expectEqualStrings("A longer category name", lib.byId(onelibrary.MyTag, category.int()).?.name.?);
+    try testing.expectEqualStrings("Hotter than before", lib.byId(onelibrary.MyTag, warm.int()).?.name.?);
+    try testing.expectEqualStrings("Dark", lib.byId(onelibrary.MyTag, dark.int()).?.name.?);
+    try testing.expectEqualStrings("Hot", lib.byId(onelibrary.MyTag, hot.int()).?.name.?);
+    try testing.expectEqual(@as(i64, category.int()), lib.byId(onelibrary.MyTag, warm.int()).?.myTag_id_parent.?);
+}
+
+test "OL-only roots rename tags" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    // The fixture's own tree: category 1 "Genre" holds "Techno" and "Trap".
+    const genre: device_export.TagId = @fromBackingInt(@intCast(1));
+    var techno: device_export.TagId = undefined;
+    var fresh: device_export.TagId = undefined;
+    {
+        var ex = try device_export.DeviceExport.open(root, io, alloc);
+        defer ex.deinit();
+        techno = try tagIdByLabel(&ex, "Techno");
+        const trap = try tagIdByLabel(&ex, "Trap");
+        try ex.renameTag(techno, "Tekno");
+        try ex.renameTag(genre, "Style");
+        try testing.expectError(error.DuplicateName, ex.renameTag(trap, "Tekno"));
+
+        try ex.addTagsToTrack(@fromBackingInt(@intCast(1)), genre, &.{"Gabber"});
+        fresh = try tagIdByLabel(&ex, "Gabber");
+        try ex.renameTag(fresh, "Hardcore");
+        try testing.expectEqual(techno, try tagIdByLabel(&ex, "Tekno"));
+        try testing.expectEqual(fresh, try tagIdByLabel(&ex, "Hardcore"));
+        try ex.save();
+    }
+    var ex = try device_export.DeviceExport.open(root, io, alloc);
+    defer ex.deinit();
+    try testing.expectEqual(techno, try tagIdByLabel(&ex, "Tekno"));
+    try testing.expectEqual(fresh, try tagIdByLabel(&ex, "Hardcore"));
+    try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "Techno"));
+    const lib = (try ex.openOneLibrary()).?;
+    try testing.expectEqualStrings("Style", lib.byId(onelibrary.MyTag, 1).?.name.?);
+    try testing.expectEqualStrings("Tekno", lib.byId(onelibrary.MyTag, techno.int()).?.name.?);
+    try testing.expectEqualStrings("Hardcore", lib.byId(onelibrary.MyTag, fresh.int()).?.name.?);
+    try testing.expectEqual(@as(usize, 29), lib.my_tags.len);
+    try expectTrackTags(&ex, @fromBackingInt(@intCast(1)), &.{fresh});
+}
+
 test "add tags rejects unknown track" {
     const alloc = testing.allocator;
     const io = testing.io;
