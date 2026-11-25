@@ -3953,7 +3953,7 @@ pub const DeviceExport = struct {
     /// export carries a OneLibrary db the category mirrors into its
     /// `myTag` tree under the same id.
     pub fn createTagCategory(e: *DeviceExport, name: []const u8) TagError!TagId {
-        const state = try e.writerStateMut();
+        const state = try e.tagStateMut();
         try e.primeOlStore();
         const db = try e.extDb();
         const id = try state.next_tag_id.mint();
@@ -4009,14 +4009,18 @@ pub const DeviceExport = struct {
     ) TagError!void {
         const track_id = track.int();
         const category_id = category.int();
-        const state = try e.writerStateMut();
+        const state = try e.tagStateMut();
         try e.primeOlStore();
         // The category check needs the tag state an opened export's
         // `exportExt.pdb` and OneLibrary db carry, so the tag database
         // loads — the OL tree bridging in — before either key is
         // validated.
         try e.ensureExtLoaded();
-        if (!state.track_ids.contains(track_id)) return error.UnknownForeignKey;
+        const track_known = switch (try e.mutationStore()) {
+            .pdb => state.track_ids.contains(track_id),
+            .ol => |store| (try e.contentRefById(store, track_id)) != null,
+        };
+        if (!track_known) return error.UnknownForeignKey;
         if (!state.tag_categories.contains(category_id)) return error.UnknownForeignKey;
 
         // Order-preserving dedup: `seen` answers membership, `kept`
@@ -4098,6 +4102,19 @@ pub const DeviceExport = struct {
         return id;
     }
 
+    /// The writer state the tag methods run on. An OL-only export has no
+    /// pdb to scan, so its state starts empty and the `myTag` tree folds
+    /// into it; its tag database stays in memory, never written.
+    fn tagStateMut(
+        e: *DeviceExport,
+    ) (WriterStateError || OlMirrorError || error{DatabaseNotFound})!*WriterState {
+        if (e.writer_state == null) switch (try e.mutationStore()) {
+            .pdb => {},
+            .ol => e.writer_state = .{ .arena = std.heap.ArenaAllocator.init(e.alloc) },
+        };
+        return e.writerStateMut();
+    }
+
     /// The tag database, loading it first: parsed from disk when the root
     /// carries an `exportExt.pdb` (prior tags preserved through the
     /// [scanExtTags](#rekordlib.device_export.scanExtTags) recovery, the
@@ -4136,7 +4153,7 @@ pub const DeviceExport = struct {
     /// over what already landed).
     fn ensureExtLoaded(
         e: *DeviceExport,
-    ) (WriterStateError || OlMirrorError || pdb.DatabaseModifyError)!void {
+    ) (WriterStateError || OlMirrorError || pdb.DatabaseModifyError || error{DatabaseNotFound})!void {
         if (e.ext_pdb_state == .unloaded) {
             const path = try e.layout.exportExtPdb(e.alloc);
             defer e.alloc.free(path);
@@ -4149,7 +4166,7 @@ pub const DeviceExport = struct {
                 defer e.alloc.free(buf);
                 var db = try pdb.Database.parse(e.alloc, buf, .ext);
                 errdefer db.deinit();
-                const state = try e.writerStateMut();
+                const state = try e.tagStateMut();
                 try scanExtTags(state.arena.allocator(), &db, state);
                 e.ext_pdb_state = .{ .loaded = db };
             } else {
@@ -4174,7 +4191,7 @@ pub const DeviceExport = struct {
                     .ext,
                     &pdb.ext_table_page_types,
                 ) };
-            try recoverOlMyTags(try e.writerStateMut(), store, &e.ext_pdb_state.loaded);
+            try recoverOlMyTags(try e.tagStateMut(), store, &e.ext_pdb_state.loaded);
         }
         e.ext_ol_bridged = true;
     }

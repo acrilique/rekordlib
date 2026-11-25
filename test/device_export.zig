@@ -4405,3 +4405,51 @@ test "removeTrack cascades across both databases and deletes analysis on request
         try testing.expectEqual(@as(usize, 0), junctions);
     }
 }
+
+test "OL-only roots write tags through the OL db" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    var ex = try device_export.DeviceExport.open(root, io, alloc);
+    defer ex.deinit();
+
+    const track_id = (try ex.openOneLibrary()).?.contents[0].content_id;
+    const track: device_export.TrackId = @fromBackingInt(@intCast(track_id));
+
+    const cat = try ex.createTagCategory("Mood");
+    try testing.expectError(
+        error.UnknownForeignKey,
+        ex.addTagsToTrack(@fromBackingInt(@intCast(999_999)), cat, &.{"Warm"}),
+    );
+    try ex.addTagsToTrack(track, cat, &.{"Warm"});
+    try ex.save();
+
+    const lib = (try ex.openOneLibrary()).?;
+    const ol_cat = lib.byId(onelibrary.MyTag, cat.int()).?;
+    try testing.expectEqualStrings("Mood", ol_cat.name.?);
+    try testing.expectEqual(@as(i64, 1), ol_cat.attribute.?);
+
+    var leaf_id: ?i64 = null;
+    for (lib.my_tags) |tag| {
+        if (tag.myTag_id_parent == cat.int() and std.mem.eql(u8, tag.name.?, "Warm"))
+            leaf_id = tag.myTag_id;
+    }
+    var joined = false;
+    for (lib.my_tag_contents) |pair| {
+        if (pair.myTag_id == leaf_id.? and pair.content_id == track_id) joined = true;
+    }
+    try testing.expect(joined);
+
+    // An OL-only export never gains a tag pdb.
+    try testing.expectError(
+        error.FileNotFound,
+        tmp.dir.access(io, "PIONEER/rekordbox/exportExt.pdb", .{}),
+    );
+}
