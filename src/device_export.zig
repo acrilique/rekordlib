@@ -3877,18 +3877,24 @@ pub const DeviceExport = struct {
         const a = db.arena.allocator();
         const name_str = try pdb.DeviceSQLString.fromUtf8(a, name);
         const id = try state.next_playlist_node_id.mint();
+        var sort_mint: IdMint(u32) =
+            state.playlist_child_counts.get(parent_id) orelse .{ .next = 0 };
+        const sort_order = try sort_mint.mint();
         const boxed = try a.create(pdb.PlaylistTreeNode);
         boxed.* = .{
             .parent_id = parent_id,
+            .sort_order = sort_order,
             .id = id,
             .node_is_folder = if (is_folder) 1 else 0,
             .name = name_str,
         };
         try state.playlist_nodes.ensureUnusedCapacity(state.arena.allocator(), 1);
+        try state.playlist_child_counts.ensureUnusedCapacity(state.arena.allocator(), 1);
         var row = pdb.Row{ .playlist_tree_node = boxed };
         _ = try db.addRow(&row);
 
         state.playlist_nodes.putAssumeCapacity(id, is_folder);
+        state.playlist_child_counts.getOrPutAssumeCapacity(parent_id).value_ptr.* = sort_mint;
 
         if (try e.olStore()) |store|
             try mirrorPlaylistRow(store, name, parent_id, id, is_folder);
@@ -4689,7 +4695,7 @@ pub const Playlist = struct {
 pub const PlaylistFolder = struct {
     id: PlaylistNodeId,
     name: []u8,
-    /// Child nodes, in row order.
+    /// Child nodes, in display order.
     children: std.ArrayList(PlaylistNode),
 };
 
@@ -4707,7 +4713,7 @@ pub const PlaylistNode = union(enum) {
 /// frees the entire tree — of any nesting depth — without walking it.
 pub const PlaylistTree = struct {
     arena: *std.heap.ArenaAllocator,
-    /// The top-level nodes, in row order.
+    /// The top-level nodes, in display order.
     roots: []PlaylistNode,
 
     pub fn deinit(tree: *PlaylistTree) void {
@@ -4846,8 +4852,9 @@ fn buildTree(
 }
 
 /// Builds the playlist tree from a database's playlist-tree rows: nodes
-/// parented to 0 form the top level, folders expand into their children,
-/// and names are decoded to UTF-8. Nodes unreachable from the root
+/// parented to 0 form the top level, folders expand into their children
+/// — siblings ordered by `sort_order`, the order the player shows them
+/// in — and names are decoded to UTF-8. Nodes unreachable from the root
 /// (parented to a missing id) do not appear; a folder id is expanded at
 /// most once, so parent-id cycles in corrupt data cannot double-include
 /// a subtree. The build is iterative and the whole tree lives in one
@@ -4879,11 +4886,19 @@ pub fn getPlaylistsDb(
         if (!gop.found_existing) gop.value_ptr.* = .empty;
         try gop.value_ptr.append(a, node);
     }
+    // Stable, so siblings sharing a `sort_order` keep their row order.
+    var git = groups.valueIterator();
+    while (git.next()) |list|
+        std.mem.sort(*const pdb.PlaylistTreeNode, list.items, {}, siblingBefore);
 
     var visited = std.AutoHashMap(u32, void).init(a);
     var roots = try buildTree(a, &groups, &visited);
 
     return .{ .arena = arena, .roots = try roots.toOwnedSlice(a) };
+}
+
+fn siblingBefore(_: void, a: *const pdb.PlaylistTreeNode, b: *const pdb.PlaylistTreeNode) bool {
+    return a.sort_order < b.sort_order;
 }
 
 /// The OL-only [getPlaylists](#rekordlib.device_export.DeviceExport.getPlaylists)
@@ -6936,6 +6951,9 @@ pub const WriterState = struct {
     /// `id -> is_folder`. Root (id 0) is implicit — always a valid
     /// parent, always a folder.
     playlist_nodes: std.AutoHashMapUnmanaged(u32, bool) = .empty,
+    /// Next `sort_order` per parent node: the sibling ordinal, dense
+    /// from 0 on real exports, `max(sort_order) + 1` here.
+    playlist_child_counts: std.AutoHashMapUnmanaged(u32, IdMint(u32)) = .empty,
     /// Next `entry_index` per playlist: `max(entry_index) + 1`, not the
     /// row count, so a reopened export with sparse indices doesn't
     /// collide.
@@ -7235,8 +7253,9 @@ fn visitKey(ctx: anytype, key: *const pdb.Key) ScanError!void {
     }
 }
 
-/// Scans `playlist_tree`: `id -> is_folder` into `playlist_nodes` and
-/// the id counter past the highest node id.
+/// Scans `playlist_tree`: `id -> is_folder` into `playlist_nodes`, the
+/// id counter past the highest node id, and the per-parent `sort_order`
+/// high-water marks into `playlist_child_counts`.
 fn scanPlaylistTree(
     alloc: std.mem.Allocator,
     db: *const pdb.Database,
@@ -7248,6 +7267,9 @@ fn scanPlaylistTree(
 fn visitPlaylistTreeNode(ctx: anytype, node: *const pdb.PlaylistTreeNode) ScanError!void {
     try ctx.state.next_playlist_node_id.raisePast(node.id);
     try ctx.state.playlist_nodes.put(ctx.alloc, node.id, node.isFolder());
+    const gop = try ctx.state.playlist_child_counts.getOrPut(ctx.alloc, node.parent_id);
+    if (!gop.found_existing) gop.value_ptr.* = .{ .next = 0 };
+    try gop.value_ptr.raisePast(node.sort_order);
 }
 
 /// Scans `playlist_entries`: per-playlist `entry_index` high-water

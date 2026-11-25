@@ -1190,6 +1190,90 @@ test "playlist tree nests folders in row order" {
     try testing.expectEqualStrings("Leaf A", folder.children.items[1].playlist.name);
 }
 
+fn findFolder(nodes: []const device_export.PlaylistNode, id: u32) ?device_export.PlaylistFolder {
+    for (nodes) |node| switch (node) {
+        .folder => |folder| {
+            if (folder.id.int() == id) return folder;
+            if (findFolder(folder.children.items, id)) |found| return found;
+        },
+        .playlist => {},
+    };
+    return null;
+}
+
+test "playlist tree orders siblings by sort_order" {
+    const alloc = testing.allocator;
+
+    const input = try testutil.readFixture(alloc, "pdb/num_rows/export.pdb", .limited(1 << 26));
+    defer alloc.free(input);
+    var db = try pdb.Database.parse(alloc, input, .plain);
+    defer db.deinit();
+
+    var playlists = try device_export.getPlaylistsDb(alloc, &db);
+    defer playlists.deinit();
+
+    // Folder 5's rows sit in the table out of display order.
+    const folder = findFolder(playlists.roots, 5).?;
+    const want = [_][]const u8{
+        "1 - ambient 1",
+        "2 - START BEATs 1",
+        "3- 1st hour 1",
+        "3 - deep electro",
+        "3,1 - 2nd hour 1",
+        "4 Electro/acid 1",
+        "5 - beatdown 1",
+        "6 - BEATIN  1 -",
+        "7 - Techno ",
+    };
+    try testing.expectEqual(want.len, folder.children.items.len);
+    for (want, folder.children.items) |name, child|
+        try testing.expectEqualStrings(name, child.playlist.name);
+}
+
+test "created playlist nodes number their siblings densely" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var folder: device_export.PlaylistNodeId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(tmp_path, io, alloc);
+        defer ex.deinit();
+        folder = try ex.createPlaylistFolder("F", .root);
+        _ = try ex.createPlaylist("A", folder);
+        _ = try ex.createPlaylist("B", folder);
+        _ = try ex.createPlaylist("Top", .root);
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+        _ = try ex.createPlaylist("C", folder);
+        try ex.save();
+    }
+
+    var db = try parseExportPdb(alloc, io, tmp_path);
+    defer db.deinit();
+    var seen: usize = 0;
+    var it = try db.rowsOf(pdb.PlaylistTreeNode);
+    while (try it.next()) |node| : (seen += 1) {
+        const name = try node.name.utf8(alloc);
+        defer alloc.free(name);
+        const want: u32 = switch (name[0]) {
+            'F', 'A' => 0,
+            'B', 'T' => 1,
+            'C' => 2,
+            else => unreachable,
+        };
+        try testing.expectEqual(want, node.sort_order);
+    }
+    try testing.expectEqual(@as(usize, 5), seen);
+}
+
 test "playlist tree cuts parent-id cycles" {
     const alloc = testing.allocator;
 
