@@ -1447,12 +1447,18 @@ pub const DeviceExport = struct {
     /// Loads the four `*SETTING.DAT` files in
     /// [dat_files](#rekordlib.device_export.dat_files) order. A missing
     /// or invalid file leaves its field null; a file that cannot be
-    /// examined is an error.
+    /// examined is an error. A payload queued for the next
+    /// [save](#rekordlib.device_export.DeviceExport.save) stands in for
+    /// its file.
     pub fn loadSettings(e: *DeviceExport) LoadSettingsError!Settings {
         const dir = e.dir;
         var settings = Settings{};
         inline for (dat_files) |dat| {
-            const payload = try loadSettingFile(
+            const queued = if (e.pending_settings) |pending|
+                @field(pending, @tagName(dat.kind))
+            else
+                null;
+            const payload = queued orelse try loadSettingFile(
                 SettingPayload(dat.kind),
                 e.io,
                 dir,

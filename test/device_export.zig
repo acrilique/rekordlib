@@ -413,6 +413,8 @@ test "writeSettings patches fields without resetting the file" {
     var ex = try device_export.DeviceExport.open(root, io, alloc);
     defer ex.deinit();
     try ex.writeSettings(.{ .my_setting = .{ .quantize = .off } });
+    // The queued patch reads back before it lands.
+    try testing.expect((try ex.loadSettings()).my_setting.?.quantize == .off);
     try ex.save();
 
     var reopened = try device_export.DeviceExport.open(root, io, alloc);
