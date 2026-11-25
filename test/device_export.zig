@@ -3313,6 +3313,152 @@ test "OL-only roots rename tags" {
     try expectTrackTags(&ex, @fromBackingInt(@intCast(1)), &.{fresh});
 }
 
+test "tags and categories can be removed" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var t1: device_export.TrackId = undefined;
+    var t2: device_export.TrackId = undefined;
+    var mood: device_export.TagId = undefined;
+    var energy: device_export.TagId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(tmp_path, io, alloc);
+        defer ex.deinit();
+        t1 = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
+        t2 = (try ex.addTrack(.{ .title = "two", .file_path = "/Contents/two.mp3" })).id;
+        mood = try ex.createTagCategory("Mood");
+        energy = try ex.createTagCategory("Energy");
+        try ex.addTagsToTrack(t1, mood, &.{ "Warm", "Dark" });
+        try ex.addTagsToTrack(t2, mood, &.{"Warm"});
+        try ex.addTagsToTrack(t1, energy, &.{ "High", "Low" });
+        try ex.save();
+    }
+    var warm_again: device_export.TagId = undefined;
+    var dark: device_export.TagId = undefined;
+    {
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+        const warm = try tagIdByLabel(&ex, "Warm");
+        dark = try tagIdByLabel(&ex, "Dark");
+        const high = try tagIdByLabel(&ex, "High");
+        const low = try tagIdByLabel(&ex, "Low");
+
+        // A tag leaves every track that carried it.
+        try ex.removeTag(warm);
+        try expectTagLabels(&ex, mood, "Mood", &.{"Dark"});
+        try expectTrackTags(&ex, t1, &.{ dark, high, low });
+        try expectTrackTags(&ex, t2, &.{});
+        try testing.expectError(error.UnknownForeignKey, ex.removeTag(warm));
+        try testing.expectError(error.UnknownForeignKey, ex.renameTag(warm, "x"));
+
+        // Its label is free again, under a new id.
+        try ex.addTagsToTrack(t2, mood, &.{"Warm"});
+        warm_again = try tagIdByLabel(&ex, "Warm");
+        try testing.expect(warm_again != warm);
+
+        // A category takes its tags along.
+        try ex.removeTag(energy);
+        try expectTrackTags(&ex, t1, &.{dark});
+        try testing.expectError(error.UnknownForeignKey, ex.addTagsToTrack(t1, energy, &.{"High"}));
+        try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "High"));
+
+        // So does one that never saved.
+        const unsaved = try ex.createTagCategory("Unsaved");
+        try ex.addTagsToTrack(t1, unsaved, &.{"Gone"});
+        try ex.removeTag(unsaved);
+        try expectTrackTags(&ex, t1, &.{dark});
+        try ex.save();
+    }
+    {
+        // Nothing comes back on reopen.
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+        var tree = try ex.getTags();
+        defer tree.deinit();
+        try testing.expectEqual(@as(usize, 1), tree.categories.len);
+        try expectTagLabels(&ex, mood, "Mood", &.{ "Dark", "Warm" });
+        try expectTrackTags(&ex, t1, &.{dark});
+        try expectTrackTags(&ex, t2, &.{warm_again});
+    }
+    {
+        var ext = try openSavedExtDb(&tmp, io, alloc);
+        defer ext.deinit();
+        var rows = try collectExtRows(alloc, &ext);
+        defer rows.deinit(alloc);
+        try testing.expectEqual(@as(usize, 3), rows.tags.items.len);
+        try testing.expectEqual(@as(usize, 2), rows.track_tags.items.len);
+    }
+
+    if (onelibrary.mode == .off) return;
+    const db_path = try tmpOlDbPath(&tmp, alloc);
+    defer alloc.free(db_path);
+    var db = try onelibrary.Db.open(io, db_path);
+    defer db.close();
+    var lib = try onelibrary.Library.load(alloc, db);
+    defer lib.deinit();
+    try testing.expectEqual(@as(usize, 3), lib.my_tags.len);
+    try testing.expectEqual(@as(usize, 2), lib.my_tag_contents.len);
+    try testing.expect(lib.byId(onelibrary.MyTag, energy.int()) == null);
+}
+
+test "OL-only roots remove tags" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    // The fixture's own tree: 4 categories and 24 tags, 8 of them under
+    // category 2 "Components".
+    const track: device_export.TrackId = @fromBackingInt(@intCast(1));
+    const genre: device_export.TagId = @fromBackingInt(@intCast(1));
+    const components: device_export.TagId = @fromBackingInt(@intCast(2));
+    var trap: device_export.TagId = undefined;
+    {
+        var ex = try device_export.DeviceExport.open(root, io, alloc);
+        defer ex.deinit();
+        trap = try tagIdByLabel(&ex, "Trap");
+        try ex.addTagsToTrack(track, genre, &.{ "Techno", "Trap" });
+        try ex.addTagsToTrack(track, components, &.{"Piano"});
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(root, io, alloc);
+        defer ex.deinit();
+        const techno = try tagIdByLabel(&ex, "Techno");
+        try ex.removeTag(techno);
+        try ex.removeTag(components);
+        try expectTrackTags(&ex, track, &.{trap});
+        try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "Piano"));
+        try testing.expectError(error.UnknownForeignKey, ex.removeTag(components));
+
+        try ex.addTagsToTrack(track, genre, &.{"Gabber"});
+        try ex.removeTag(try tagIdByLabel(&ex, "Gabber"));
+        try expectTrackTags(&ex, track, &.{trap});
+        try ex.save();
+    }
+    var ex = try device_export.DeviceExport.open(root, io, alloc);
+    defer ex.deinit();
+    try expectTrackTags(&ex, track, &.{trap});
+    try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "Techno"));
+    try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "Piano"));
+    var tree = try ex.getTags();
+    defer tree.deinit();
+    try testing.expectEqual(@as(usize, 3), tree.categories.len);
+    const lib = (try ex.openOneLibrary()).?;
+    try testing.expectEqual(@as(usize, 18), lib.my_tags.len);
+    try testing.expectEqual(@as(usize, 1), lib.my_tag_contents.len);
+}
+
 test "add tags rejects unknown track" {
     const alloc = testing.allocator;
     const io = testing.io;

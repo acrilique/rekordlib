@@ -1970,10 +1970,12 @@ pub const DeviceExport = struct {
                     else
                         &pending[i - indices.len];
                     if ((row.content_id orelse continue) != track_id) continue;
-                    // A junction on disk the session already removed.
+                    // A junction on disk the session already removed,
+                    // alone or with its tag.
                     if (i < indices.len) {
                         if (store) |s| {
                             if (myTagPairQueued(s.my_tag_pair_deletes.items, row.*)) continue;
+                            if (olIdQueued(s.my_tag_deletes.items, row.myTag_id orelse continue)) continue;
                         }
                     }
                     // A diverged id outside the u32 tag-id space has no
@@ -4787,6 +4789,83 @@ pub const DeviceExport = struct {
         }
     }
 
+    /// Removes a tag, taking it off every track that carries it, or a
+    /// tag category with all of its tags. `tag` must name an existing
+    /// tag or category, else `UnknownForeignKey`. The ids are not reused
+    /// within the session, and the tags left keep their positions. The
+    /// OneLibrary `myTag` rows and their junctions follow.
+    pub fn removeTag(e: *DeviceExport, tag: TagId) TagEditError!void {
+        const id = tag.int();
+        const state = try e.tagStateMut();
+        try e.primeOlStore();
+        try e.ensureExtLoaded();
+        if (e.ext_pdb_state != .loaded) return error.UnknownForeignKey;
+        const db = &e.ext_pdb_state.loaded;
+        const target = (try findTagRow(db, id)) orelse return error.UnknownForeignKey;
+        const is_category = target.raw_is_category != 0;
+
+        var doomed = std.AutoArrayHashMapUnmanaged(i64, void).empty;
+        defer doomed.deinit(e.alloc);
+        var tag_rows = std.ArrayList(*pdb.TagOrCategory).empty;
+        defer tag_rows.deinit(e.alloc);
+        var junctions = std.ArrayList(*const anyopaque).empty;
+        defer junctions.deinit(e.alloc);
+        {
+            var it = try db.rowsOf(pdb.TagOrCategory);
+            while (try it.next()) |row| {
+                const under = is_category and row.raw_is_category == 0 and row.parent_id == id;
+                if (row.id != id and !under) continue;
+                try tag_rows.append(e.alloc, row);
+                try doomed.put(e.alloc, row.id, {});
+            }
+        }
+        if (try rowsOfOrEmpty(db, pdb.TrackTag)) |rows| {
+            var it = rows;
+            while (try it.next()) |junction| {
+                if (doomed.contains(junction.tag_id)) try junctions.append(e.alloc, junction);
+            }
+        }
+        // Tags of the category that live only in the OL tree go too.
+        const store = try e.olStore();
+        if (store) |st| {
+            if (is_category) {
+                for (st.my_tags.items) |row| {
+                    if (row.myTag_id_parent == @as(?i64, id)) try doomed.put(e.alloc, row.myTag_id, {});
+                }
+                if (onelibrary.mode != .off) {
+                    if (try e.openOneLibrary()) |lib| for (lib.my_tags) |row| {
+                        if (row.myTag_id_parent == @as(?i64, id)) try doomed.put(e.alloc, row.myTag_id, {});
+                    };
+                }
+            }
+        }
+
+        e.ext_dirty = true;
+        // Junctions before tags: a failure partway leaves a tag on fewer
+        // tracks, never junctions naming no tag.
+        for (junctions.items) |payload|
+            try db.removeRow(pdb.rowPageType(pdb.TrackTag), payload);
+        for (tag_rows.items) |row| {
+            try db.removeRow(pdb.rowPageType(pdb.TagOrCategory), @ptrCast(row));
+            _ = state.tag_ids.remove(row.id);
+            if (row.raw_is_category != 0) {
+                _ = state.tag_categories.remove(row.id);
+                _ = state.tag_leaf_counts.remove(row.id);
+                continue;
+            }
+            const label = (try decodeOrSkip(row.offsets.inner.name, e.alloc)) orelse continue;
+            defer e.alloc.free(label);
+            const key = TagKey{ .category_id = row.parent_id, .label = label };
+            if (state.tags_by_key.get(key)) |mapped| {
+                if (mapped == row.id) _ = state.tags_by_key.remove(key);
+            }
+        }
+
+        if (store) |st| {
+            for (doomed.keys()) |gone| try dropOlMyTag(st, gone);
+        }
+    }
+
     /// [olTreeRowMut](#rekordlib.device_export.olTreeRowMut) for the
     /// `myTag` row of `id`.
     fn olMyTagRowMut(e: *DeviceExport, store: *OlStore, id: i64) OlMirrorError!?*onelibrary.MyTag {
@@ -5137,6 +5216,7 @@ pub const DeviceExport = struct {
         try olDrainTreeUpdates(onelibrary.MyTag, w, &store.my_tag_updates);
         try olDrainMyTagPairDeletes(w, store);
         try olDrain(w, &store.my_tag_pairs);
+        try olDrainTreeDeletes(onelibrary.MyTag, w, &store.my_tag_deletes);
         // Updates and deletes name rows already on disk — ids the
         // monotonic counters never re-emit — so their order against the
         // inserts cannot collide. The content drains also carry the
@@ -6657,6 +6737,10 @@ const OlStore = struct {
     /// Complete replacement rows for `myTag` rows already on disk — a
     /// rename. At most one per tag id.
     my_tag_updates: std.ArrayListUnmanaged(onelibrary.MyTag) = .empty,
+    /// Ids of `myTag` rows already on disk that the next
+    /// [save](#rekordlib.device_export.DeviceExport.save) deletes with
+    /// their `myTag_content` rows.
+    my_tag_deletes: std.ArrayListUnmanaged(i64) = .empty,
     /// Pending `myTag_content` rows — the row type itself, since the
     /// junction carries nothing the insert derives.
     my_tag_pairs: std.ArrayListUnmanaged(onelibrary.MyTagContent) = .empty,
@@ -6778,6 +6862,7 @@ const OlStore = struct {
             store.playlist_rewrites.items.len > 0 or
             store.my_tags.items.len > 0 or
             store.my_tag_updates.items.len > 0 or
+            store.my_tag_deletes.items.len > 0 or
             store.my_tag_pairs.items.len > 0 or
             store.my_tag_pair_deletes.items.len > 0 or
             store.content_updates.items.len > 0 or
@@ -6872,6 +6957,47 @@ fn dropOlPlaylist(store: *OlStore, id: i64) std.mem.Allocator.Error!void {
     _ = store.playlist_ids.remove(id);
     _ = store.playlist_is_folder.remove(id);
     _ = store.playlist_child_counts.remove(id);
+}
+
+/// Drops my-tag `id` from the OL side: a pending insert never lands, a
+/// row on disk is queued for deletion with its junctions, and nothing
+/// queued for it survives — nor its snapshot entry, which a retried
+/// bridge would bring back.
+fn dropOlMyTag(store: *OlStore, id: i64) std.mem.Allocator.Error!void {
+    try store.my_tag_deletes.ensureUnusedCapacity(store.arena.allocator(), 1);
+    var was_pending = false;
+    for (store.my_tags.items, 0..) |row, i| {
+        if (row.myTag_id != id) continue;
+        _ = store.my_tags.orderedRemove(i);
+        was_pending = true;
+        break;
+    }
+    for (store.my_tag_updates.items, 0..) |row, i| {
+        if (row.myTag_id != id) continue;
+        _ = store.my_tag_updates.swapRemove(i);
+        break;
+    }
+    if (!was_pending and store.my_tag_ids.contains(id) and
+        !olIdQueued(store.my_tag_deletes.items, id))
+        store.my_tag_deletes.appendAssumeCapacity(id);
+
+    inline for (.{ &store.my_tag_pairs, &store.my_tag_pair_deletes }) |list| {
+        var kept: usize = 0;
+        for (list.items) |pair| {
+            if (pair.myTag_id == @as(?i64, id)) continue;
+            list.items[kept] = pair;
+            kept += 1;
+        }
+        list.shrinkRetainingCapacity(kept);
+    }
+    var kept: usize = 0;
+    for (store.my_tag_snapshot.items) |snap| {
+        if (snap.id == id) continue;
+        store.my_tag_snapshot.items[kept] = snap;
+        kept += 1;
+    }
+    store.my_tag_snapshot.shrinkRetainingCapacity(kept);
+    _ = store.my_tag_ids.remove(id);
 }
 
 /// The store's own row of tree table `T` (a `playlist` or `myTag` row)
