@@ -2720,7 +2720,7 @@ test "add track to playlist auto-indexes" {
     try ex.save();
 
     // After a save/open the entry counter is rebuilt from the rows, so
-    // one more append lands at index 3.
+    // one more append lands at index 4; real exports number entries from 1.
     var reopened = try device_export.DeviceExport.open(tmp_path, io, alloc);
     defer reopened.deinit();
     const t3 = (try reopened.addTrack(.{
@@ -2742,7 +2742,7 @@ test "add track to playlist auto-indexes" {
     }
     try testing.expectEqual(@as(usize, 4), count);
     std.mem.sort(u32, &indices, {}, std.sort.asc(u32));
-    try testing.expectEqualSlices(u32, &.{ 0, 1, 2, 3 }, &indices);
+    try testing.expectEqualSlices(u32, &.{ 1, 2, 3, 4 }, &indices);
 }
 
 /// Reads and parses the `exportExt.pdb` a save wrote under `tmp`.

@@ -3902,7 +3902,7 @@ pub const DeviceExport = struct {
     }
 
     /// Appends a track to the end of a playlist; the entry position is
-    /// assigned automatically, dense from 0 and continuing across save
+    /// assigned automatically, dense from 1 and continuing across save
     /// and reopen. `playlist` must name an existing *playlist* (a
     /// folder id is rejected — tracks go into playlists only) and
     /// `track` an existing track, else `UnknownForeignKey`. When the
@@ -3941,7 +3941,7 @@ pub const DeviceExport = struct {
         if (!state.track_ids.contains(track_id)) return error.UnknownForeignKey;
 
         var entry_mint: IdMint(u32) =
-            state.playlist_entry_counts.get(playlist_id) orelse .{ .next = 0 };
+            state.playlist_entry_counts.get(playlist_id) orelse .{};
         const entry_index = try entry_mint.mint();
 
         const a = db.arena.allocator();
@@ -4062,10 +4062,8 @@ pub const DeviceExport = struct {
         if (!state.history_ids.contains(history_id)) return error.UnknownForeignKey;
         if (!state.track_ids.contains(track_id)) return error.UnknownForeignKey;
 
-        // Real exports number history entries from 1 (see the num_rows
-        // fixture), unlike the playlist entries' 0.
         var entry_mint: IdMint(u32) =
-            state.history_entry_counts.get(history_id) orelse .{ .next = 1 };
+            state.history_entry_counts.get(history_id) orelse .{};
         const entry_index = try entry_mint.mint();
 
         const a = db.arena.allocator();
@@ -7284,7 +7282,7 @@ fn scanPlaylistEntries(
 
 fn visitPlaylistEntry(ctx: anytype, entry: *const pdb.PlaylistEntry) ScanError!void {
     const gop = try ctx.state.playlist_entry_counts.getOrPut(ctx.alloc, entry.playlist_id);
-    if (!gop.found_existing) gop.value_ptr.* = .{ .next = 0 };
+    if (!gop.found_existing) gop.value_ptr.* = .{};
     try gop.value_ptr.raisePast(entry.entry_index);
 }
 
@@ -7314,7 +7312,7 @@ fn scanHistoryEntries(
 
 fn visitHistoryEntry(ctx: anytype, entry: *const pdb.HistoryEntry) ScanError!void {
     const gop = try ctx.state.history_entry_counts.getOrPut(ctx.alloc, entry.playlist_id);
-    if (!gop.found_existing) gop.value_ptr.* = .{ .next = 1 };
+    if (!gop.found_existing) gop.value_ptr.* = .{};
     try gop.value_ptr.raisePast(entry.entry_index);
 }
 
