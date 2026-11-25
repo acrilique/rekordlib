@@ -1672,7 +1672,7 @@ pub const DeviceExport = struct {
     }
 
     /// The export's playlist tree (see
-    /// [getPlaylistsDb](#rekordlib.device_export.getPlaylistsDb) for the
+    /// `getPlaylistsDb` for the
     /// shape and ownership rules); on an OL-only export, built from the
     /// OL `playlist` rows (see
     /// [DeviceExport](#rekordlib.device_export.DeviceExport)).
@@ -2399,7 +2399,7 @@ pub const DeviceExport = struct {
     ///
     /// Idempotent on a non-empty `file_path`: if a track with that path
     /// was already added — this session, or read back by the
-    /// [scanWriterState](#rekordlib.device_export.scanWriterState) scan
+    /// `scanWriterState` scan
     /// of an opened export — the existing id is returned and nothing is
     /// inserted. [AddTrackOutcome](#rekordlib.device_export.AddTrackOutcome).is_new
     /// tells the cases apart. An OL-only export adds through the OL db
@@ -2995,7 +2995,7 @@ pub const DeviceExport = struct {
     /// [save](#rekordlib.device_export.DeviceExport.save). Every
     /// reference goes with the cascade, so the id is free again after a
     /// reopen (the writer's
-    /// [scanWriterState](#rekordlib.device_export.scanWriterState) scan
+    /// `scanWriterState` scan
     /// is max-based, like the format's own writers); within the session
     /// the counters stay past it. With `delete_analysis_files`, the
     /// analysis directory goes too at the next save — unless another
@@ -3836,7 +3836,7 @@ pub const DeviceExport = struct {
     }
 
     /// Resolves `name` — folded through
-    /// [canonicalKeyName](#rekordlib.device_export.canonicalKeyName) —
+    /// `canonicalKeyName` —
     /// to a [Key](#rekordlib.pdb.Key) row, inserting one when no
     /// canonical spelling matches. Empty names resolve to the null id 0.
     fn getOrCreateKey(state: *WriterState, db: *pdb.Database, name: []const u8) AddTrackError!u32 {
@@ -5017,7 +5017,7 @@ pub const DeviceExport = struct {
 
     /// The tag database, loading it first: parsed from disk when the root
     /// carries an `exportExt.pdb` (prior tags preserved through the
-    /// [scanExtTags](#rekordlib.device_export.scanExtTags) recovery, the
+    /// `scanExtTags` recovery, the
     /// OL tree bridged over whatever it lacks by
     /// [recoverOlMyTags](#rekordlib.device_export.recoverOlMyTags)),
     /// else built fresh in memory — pre-populated from the OL tree when
@@ -5604,7 +5604,7 @@ fn buildTree(
 ///     const device = @import("rekordlib").device;
 ///     var tree = try export.getPlaylistsDb(alloc, &db);
 ///     defer tree.deinit();
-pub fn getPlaylistsDb(
+fn getPlaylistsDb(
     alloc: std.mem.Allocator,
     db: *const pdb.Database,
 ) PlaylistTreeError!PlaylistTree {
@@ -5674,13 +5674,13 @@ fn siblingBefore(_: void, a: *const pdb.PlaylistTreeNode, b: *const pdb.Playlist
 
 /// The OL-only [getPlaylists](#rekordlib.device_export.DeviceExport.getPlaylists)
 /// body (see
-/// [getPlaylistsDb](#rekordlib.device_export.getPlaylistsDb) for the
+/// `getPlaylistsDb` for the
 /// shape and ownership rules): the same tree over the OL `playlist`
 /// rows — `playlist_id_parent` 0 parents the top level, `attribute` 1
 /// marks a folder, and siblings order by `sequenceNo` with NULLs last.
 /// Only the library's rows are read; the handle's method also sees the
 /// nodes created this session.
-pub fn getPlaylistsOl(
+fn getPlaylistsOl(
     alloc: std.mem.Allocator,
     lib: *const onelibrary.Library,
 ) std.mem.Allocator.Error!PlaylistTree {
@@ -5714,7 +5714,7 @@ fn olEffectivePlaylists(
     return rows.toOwnedSlice(alloc);
 }
 
-/// [getPlaylistsOl](#rekordlib.device_export.getPlaylistsOl) over
+/// `getPlaylistsOl` over
 /// [olEffectivePlaylists](#rekordlib.device_export.olEffectivePlaylists).
 fn olPlaylistTree(
     alloc: std.mem.Allocator,
@@ -5753,7 +5753,7 @@ fn olSiblingBefore(_: void, a: *const onelibrary.Playlist, b: *const onelibrary.
 
 /// The pdb body of [getHistoryPlaylists](#rekordlib.device_export.DeviceExport.getHistoryPlaylists). A name
 /// with an invalid encoding reads as empty.
-pub fn getHistoryPlaylistsDb(
+fn getHistoryPlaylistsDb(
     alloc: std.mem.Allocator,
     db: *const pdb.Database,
 ) PlaylistTreeError!HistoryList {
@@ -5782,14 +5782,14 @@ pub fn getHistoryPlaylistsDb(
 /// The OL-only body of [getHistoryPlaylists](#rekordlib.device_export.DeviceExport.getHistoryPlaylists):
 /// `history` rows in `sequenceNo` order, NULLs last. Rows whose id sits
 /// outside the u32 id space are skipped.
-pub fn getHistoryPlaylistsOl(
+fn getHistoryPlaylistsOl(
     alloc: std.mem.Allocator,
     lib: *const onelibrary.Library,
 ) std.mem.Allocator.Error!HistoryList {
     return olHistoryList(alloc, lib.histories, null);
 }
 
-/// [getHistoryPlaylistsOl](#rekordlib.device_export.getHistoryPlaylistsOl)
+/// `getHistoryPlaylistsOl`
 /// over the disk rows — minus the ones the store queued for deletion —
 /// plus the store's pending ones.
 fn olHistoryList(
@@ -7377,9 +7377,9 @@ fn dupeContent(a: std.mem.Allocator, src: *const onelibrary.Content) std.mem.All
 }
 
 /// The dedup key of a mirrored album, like
-/// [AlbumKey](#rekordlib.device_export.AlbumKey) but over the OL id
+/// `AlbumKey` but over the OL id
 /// space.
-pub const OlAlbumKey = struct {
+const OlAlbumKey = struct {
     artist_id: i64,
     name: []const u8,
 };
@@ -7398,7 +7398,7 @@ const OlAlbumKeyContext = struct {
 };
 
 /// Mirrored albums keyed by `(owning OL artist, name)`.
-pub const OlAlbumsByArtistAndName = std.HashMapUnmanaged(
+const OlAlbumsByArtistAndName = std.HashMapUnmanaged(
     OlAlbumKey,
     i64,
     OlAlbumKeyContext,
@@ -7410,7 +7410,7 @@ pub const OlAlbumsByArtistAndName = std.HashMapUnmanaged(
 /// written in lockstep resolves to the bridged pdb id) and never
 /// duplicate a row the db already carries. A NULL album artist keys as 0,
 /// the pdb-side null convention. An id that exhausts its space fails the
-/// scan (see [IdMint](#rekordlib.device_export.IdMint)).
+/// scan (see `IdMint`).
 fn scanOlStore(
     lib: *const onelibrary.Library,
     store: *OlStore,
@@ -7596,7 +7596,7 @@ fn olLyricistId(
 }
 
 /// Resolves `name` — folded through
-/// [canonicalKeyName](#rekordlib.device_export.canonicalKeyName) — to
+/// `canonicalKeyName` — to
 /// a mirrored `key` row; the stored spelling is the canonical one,
 /// exactly like the pdb Key row this mirrors.
 fn olKeyId(
@@ -7835,7 +7835,7 @@ fn mirrorMyTagRow(
 
 // --- writer state ---------------------------------------------------------------
 
-/// Fold tokens for [canonicalKeyName](#rekordlib.device_export.canonicalKeyName),
+/// Fold tokens for `canonicalKeyName`,
 /// longest first so `major` folds as one token instead of matching
 /// `maj` and leaking the rest.
 const key_name_folds = [_]struct { token: []const u8, emit: []const u8 }{
@@ -7854,7 +7854,7 @@ const key_name_folds = [_]struct { token: []const u8, emit: []const u8 }{
 /// String-equality only: enharmonic equivalents (`B♭m` ≠ `A#m`), Camelot,
 /// and Open Key notation are not resolved — different pitch spellings
 /// still create distinct rows.
-pub fn canonicalKeyName(alloc: std.mem.Allocator, name: []const u8) std.mem.Allocator.Error![]u8 {
+fn canonicalKeyName(alloc: std.mem.Allocator, name: []const u8) std.mem.Allocator.Error![]u8 {
     const trimmed = std.mem.trim(u8, name, &std.ascii.whitespace);
     var out = std.ArrayList(u8).empty;
     errdefer out.deinit(alloc);
@@ -7900,12 +7900,12 @@ pub fn canonicalKeyName(alloc: std.mem.Allocator, name: []const u8) std.mem.Allo
 }
 
 /// Dedup key of an Album row: albums are per-artist.
-pub const AlbumKey = struct {
+const AlbumKey = struct {
     artist_id: u32,
     name: []const u8,
 };
 
-/// Content hash over [AlbumKey](#rekordlib.device_export.AlbumKey) —
+/// Content hash over `AlbumKey` —
 /// never the slice pointer.
 const AlbumKeyContext = struct {
     pub fn hash(_: AlbumKeyContext, key: AlbumKey) u64 {
@@ -7921,7 +7921,7 @@ const AlbumKeyContext = struct {
 };
 
 /// Albums keyed by `(owning artist, name)`.
-pub const AlbumsByArtistAndName = std.HashMapUnmanaged(
+const AlbumsByArtistAndName = std.HashMapUnmanaged(
     AlbumKey,
     u32,
     AlbumKeyContext,
@@ -7929,7 +7929,7 @@ pub const AlbumsByArtistAndName = std.HashMapUnmanaged(
 );
 
 /// Dedup key of a leaf tag: the category it lives under plus its label.
-pub const TagKey = struct {
+const TagKey = struct {
     category_id: u32,
     label: []const u8,
 };
@@ -7948,7 +7948,7 @@ const TagKeyContext = struct {
 };
 
 /// Leaf tags keyed by `(category, label)`.
-pub const TagsByKey = std.HashMapUnmanaged(
+const TagsByKey = std.HashMapUnmanaged(
     TagKey,
     u32,
     TagKeyContext,
@@ -7962,7 +7962,7 @@ pub const TagsByKey = std.HashMapUnmanaged(
 /// failing the call when the space runs out instead of wrapping into
 /// duplicate or null ids. `maxInt` is the never-minted boundary, so a
 /// minted id can never equal one a scan would reject.
-pub fn IdMint(comptime Int: type) type {
+fn IdMint(comptime Int: type) type {
     return struct {
         /// The next id to mint; every id below it is taken. Ids mint
         /// from 1 (id 0 is the null foreign key) unless the counter
@@ -7991,20 +7991,20 @@ pub fn IdMint(comptime Int: type) type {
 }
 
 /// The writer's cached view of an export: one
-/// [IdMint](#rekordlib.device_export.IdMint) counter per table it
+/// `IdMint` counter per table it
 /// appends to, plus the dedup maps that let later inserts reuse an
 /// existing row instead of duplicating it. Everything the state
 /// allocates — map entries and string keys alike — comes from its
 /// arena and is reclaimed whole by
-/// [deinit](#rekordlib.device_export.WriterState.deinit); a key that
+/// `deinit`; a key that
 /// duplicates an existing one simply stays in the arena until then.
 /// Rebuilt from a plain database by
-/// [scanWriterState](#rekordlib.device_export.scanWriterState) and
+/// `scanWriterState` and
 /// extended over an ext database's tag rows by
-/// [scanExtTags](#rekordlib.device_export.scanExtTags) and the
+/// `scanExtTags` and the
 /// OneLibrary myTag tree by
 /// [recoverOlMyTags](#rekordlib.device_export.recoverOlMyTags).
-pub const WriterState = struct {
+const WriterState = struct {
     arena: std.heap.ArenaAllocator,
     /// Next free id per table. Id 0 is the null foreign key, so the
     /// counters start at 1 and a scan leaves each one past the highest
@@ -8051,7 +8051,7 @@ pub const WriterState = struct {
     albums_by_artist_and_name: AlbumsByArtistAndName = .empty,
     genres_by_name: std.StringHashMapUnmanaged(u32) = .empty,
     /// Key names indexed under their canonical form
-    /// ([canonicalKeyName](#rekordlib.device_export.canonicalKeyName))
+    /// (`canonicalKeyName`)
     /// so later lookups collide across spellings.
     keys_by_canonical: std.StringHashMapUnmanaged(u32) = .empty,
     labels_by_name: std.StringHashMapUnmanaged(u32) = .empty,
@@ -8078,7 +8078,7 @@ pub const WriterState = struct {
 /// Error of the writer-state scans: walking a table's page chain hit
 /// structural corruption (a missing, raw, mis-typed, or looping page),
 /// an allocation failed, or a row carried an id that exhausts its space
-/// (see [IdMint](#rekordlib.device_export.IdMint)). A table the
+/// (see `IdMint`). A table the
 /// database doesn't carry is not an error —
 /// [rowsOfOrEmpty](#rekordlib.device_export.rowsOfOrEmpty) resolves
 /// tables up front and scans them as empty; `NoTable` is only in the
@@ -8315,7 +8315,7 @@ fn visitAlbum(ctx: anytype, album: *const pdb.Album) ScanError!void {
 }
 
 /// Scans `keys`: names folded through
-/// [canonicalKeyName](#rekordlib.device_export.canonicalKeyName) into
+/// `canonicalKeyName` into
 /// `keys_by_canonical`, so later lookups collide across spellings, and
 /// the id counter past the highest key id.
 fn scanKeys(
@@ -8400,13 +8400,13 @@ fn visitHistoryEntry(ctx: anytype, entry: *const pdb.HistoryEntry) ScanError!voi
 }
 
 /// Scans a plain database into a fresh
-/// [WriterState](#rekordlib.device_export.WriterState): one pass per
+/// `WriterState`: one pass per
 /// table, rebuilding the id counters (max id + 1) and the dedup maps
 /// the writer consults before inserting. First row wins on duplicate
 /// map keys, except `playlist_nodes`, where the last row wins. Rows are
 /// walked through the page chain, so deleted-row remnants in page heaps
 /// are invisible, exactly as to readers.
-pub fn scanWriterState(
+fn scanWriterState(
     alloc: std.mem.Allocator,
     db: *const pdb.Database,
 ) ScanError!WriterState {
@@ -8429,7 +8429,7 @@ pub fn scanWriterState(
     return state;
 }
 
-/// Extends a [WriterState](#rekordlib.device_export.WriterState) with
+/// Extends a `WriterState` with
 /// the tag state recovered from an ext database, so later tag calls
 /// append instead of colliding or truncating: counters past every Tag
 /// row's id and `index_shift`, the category set, and the leaf dedup
@@ -8437,7 +8437,7 @@ pub fn scanWriterState(
 /// their ids reference tag rows already counted here — so they are not
 /// scanned. On error the state keeps whatever was merged so far;
 /// callers treat a failed scan as fatal for the session.
-pub fn scanExtTags(
+fn scanExtTags(
     alloc: std.mem.Allocator,
     ext_db: *const pdb.Database,
     state: *WriterState,
@@ -8469,7 +8469,7 @@ fn visitTag(ctx: anytype, tag: *const pdb.TagOrCategory) ScanError!void {
 
 /// Bridges the OneLibrary `myTag` tree into the tag writer state and
 /// the ext database — the recovery
-/// [scanExtTags](#rekordlib.device_export.scanExtTags) cannot do when
+/// `scanExtTags` cannot do when
 /// the export's tags live only in the newer store (no `exportExt.pdb`,
 /// or one the OL side has moved past): every OL row whose id the ext
 /// database does not carry is materialized as an ext Tag row under its
@@ -8557,4 +8557,645 @@ fn recoverOlMyTags(
             gop.value_ptr.* = leaf_mint;
         }
     }
+}
+
+const testing = std.testing;
+
+fn readTestFixture(alloc: std.mem.Allocator, sub_path: []const u8, limit: std.Io.Limit) ![]u8 {
+    const io = testing.io;
+    var dir = try std.Io.Dir.cwd().openDir(io, "testdata", .{});
+    defer dir.close(io);
+    return dir.readFileAlloc(io, sub_path, alloc, limit);
+}
+
+test "playlist tree nests folders in row order" {
+    const alloc = testing.allocator;
+
+    const input = try readTestFixture(
+        alloc,
+        "complete_export/with_anlz/PIONEER/rekordbox/export.pdb",
+        .limited(1 << 22),
+    );
+    defer alloc.free(input);
+    var db = try pdb.Database.parse(alloc, input, .plain);
+    defer db.deinit();
+
+    // The fixture has no folders, so grow a tree through the modification
+    // layer: one folder under the root, two leaves under it — appended in
+    // an order that is not id order, pinning row order.
+    const a = db.arena.allocator();
+    const nodes = [_]pdb.PlaylistTreeNode{
+        .{ .id = 100, .node_is_folder = 1, .name = try pdb.DeviceSQLString.fromUtf8(a, "Folder") },
+        .{ .id = 101, .parent_id = 100, .name = try pdb.DeviceSQLString.fromUtf8(a, "Leaf B") },
+        .{ .id = 102, .parent_id = 100, .name = try pdb.DeviceSQLString.fromUtf8(a, "Leaf A") },
+    };
+    for (nodes) |node| {
+        const boxed = try a.create(pdb.PlaylistTreeNode);
+        boxed.* = node;
+        var row = pdb.Row{ .playlist_tree_node = boxed };
+        _ = try db.addRow(&row);
+    }
+
+    var playlists = try getPlaylistsDb(alloc, &db);
+    defer playlists.deinit();
+
+    try testing.expectEqual(@as(usize, 2), playlists.roots.len);
+    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(1))), playlists.roots[0].playlist.id);
+    try testing.expectEqualStrings("aaaaa", playlists.roots[0].playlist.name);
+    const folder = playlists.roots[1].folder;
+    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(100))), folder.id);
+    try testing.expectEqualStrings("Folder", folder.name);
+    try testing.expectEqual(@as(usize, 2), folder.children.items.len);
+    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(101))), folder.children.items[0].playlist.id);
+    try testing.expectEqualStrings("Leaf B", folder.children.items[0].playlist.name);
+    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(102))), folder.children.items[1].playlist.id);
+    try testing.expectEqualStrings("Leaf A", folder.children.items[1].playlist.name);
+}
+
+fn findFolder(nodes: []const PlaylistNode, id: u32) ?PlaylistFolder {
+    for (nodes) |node| switch (node) {
+        .folder => |folder| {
+            if (folder.id.int() == id) return folder;
+            if (findFolder(folder.children.items, id)) |found| return found;
+        },
+        .playlist => {},
+    };
+    return null;
+}
+
+test "playlist tree orders siblings by sort_order" {
+    const alloc = testing.allocator;
+
+    const input = try readTestFixture(alloc, "pdb/num_rows/export.pdb", .limited(1 << 26));
+    defer alloc.free(input);
+    var db = try pdb.Database.parse(alloc, input, .plain);
+    defer db.deinit();
+
+    var playlists = try getPlaylistsDb(alloc, &db);
+    defer playlists.deinit();
+
+    // Folder 5's rows sit in the table out of display order.
+    const folder = findFolder(playlists.roots, 5).?;
+    const want = [_][]const u8{
+        "1 - ambient 1",
+        "2 - START BEATs 1",
+        "3- 1st hour 1",
+        "3 - deep electro",
+        "3,1 - 2nd hour 1",
+        "4 Electro/acid 1",
+        "5 - beatdown 1",
+        "6 - BEATIN  1 -",
+        "7 - Techno ",
+    };
+    try testing.expectEqual(want.len, folder.children.items.len);
+    for (want, folder.children.items) |name, child|
+        try testing.expectEqualStrings(name, child.playlist.name);
+}
+
+test "playlist tree cuts parent-id cycles" {
+    const alloc = testing.allocator;
+
+    const input = try readTestFixture(
+        alloc,
+        "complete_export/with_anlz/PIONEER/rekordbox/export.pdb",
+        .limited(1 << 22),
+    );
+    defer alloc.free(input);
+    var db = try pdb.Database.parse(alloc, input, .plain);
+    defer db.deinit();
+
+    // The two cycle shapes reachable from the root: a folder carrying the
+    // root's own id 0 parented to 0, and a duplicated folder id parented to
+    // itself. Before the visited guard, both recursed until the stack
+    // overflowed.
+    const a = db.arena.allocator();
+    const nodes = [_]pdb.PlaylistTreeNode{
+        .{ .id = 0, .parent_id = 0, .node_is_folder = 1, .name = try pdb.DeviceSQLString.fromUtf8(a, "Root cycle") },
+        .{ .id = 5, .parent_id = 0, .node_is_folder = 1, .name = try pdb.DeviceSQLString.fromUtf8(a, "Outer") },
+        .{ .id = 5, .parent_id = 5, .node_is_folder = 1, .name = try pdb.DeviceSQLString.fromUtf8(a, "Inner") },
+    };
+    for (nodes) |node| {
+        const boxed = try a.create(pdb.PlaylistTreeNode);
+        boxed.* = node;
+        var row = pdb.Row{ .playlist_tree_node = boxed };
+        _ = try db.addRow(&row);
+    }
+
+    var playlists = try getPlaylistsDb(alloc, &db);
+    defer playlists.deinit();
+
+    // The top level holds the real playlist and the id-0 folder; the
+    // duplicated id 5 is expanded once (inside the id-0 folder) and skipped
+    // at the top level.
+    try testing.expectEqual(@as(usize, 2), playlists.roots.len);
+    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(1))), playlists.roots[0].playlist.id);
+    const root_cycle = playlists.roots[1].folder;
+    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(0))), root_cycle.id);
+    try testing.expectEqual(@as(usize, 2), root_cycle.children.items.len);
+    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(1))), root_cycle.children.items[0].playlist.id);
+    const inner = root_cycle.children.items[1].folder;
+    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(5))), inner.id);
+    try testing.expectEqual(@as(usize, 0), inner.children.items.len);
+}
+
+test "playlist tree handles nesting far beyond any call stack" {
+    const alloc = testing.allocator;
+    var db = try pdb.Database.create(alloc, .plain, &pdb.standard_table_page_types);
+    defer db.deinit();
+    const a = db.arena.allocator();
+
+    // The crash shape of the recursive walk: distinct folder ids parented
+    // linearly, so the cycle guard never fires and only the depth grows.
+    const depth = 100_000;
+    var i: u32 = 0;
+    while (i < depth) : (i += 1) {
+        const node = try a.create(pdb.PlaylistTreeNode);
+        node.* = .{
+            .parent_id = i, // node i+1 parented to node i
+            .id = i + 1,
+            .node_is_folder = 1,
+            .name = try pdb.DeviceSQLString.fromUtf8(a, "F"),
+        };
+        var row = pdb.Row{ .playlist_tree_node = node };
+        _ = try db.addRow(&row);
+    }
+
+    var tree = try getPlaylistsDb(alloc, &db);
+    defer tree.deinit();
+
+    // One root nesting `depth` deep; verify by walking iteratively, the
+    // way any consumer of an unbounded tree must.
+    try testing.expectEqual(@as(usize, 1), tree.roots.len);
+    var nodes: std.ArrayList(*const PlaylistNode) = .empty;
+    defer nodes.deinit(alloc);
+    var depths: std.ArrayList(usize) = .empty;
+    defer depths.deinit(alloc);
+    try nodes.append(alloc, &tree.roots[0]);
+    try depths.append(alloc, 1);
+    var max_depth: usize = 0;
+    var folder_count: usize = 0;
+    while (nodes.pop()) |node| {
+        const d = depths.pop().?;
+        max_depth = @max(max_depth, d);
+        switch (node.*) {
+            .folder => |folder| {
+                folder_count += 1;
+                for (folder.children.items) |*child| {
+                    try nodes.append(alloc, child);
+                    try depths.append(alloc, d + 1);
+                }
+            },
+            .playlist => {},
+        }
+    }
+    try testing.expectEqual(depth, max_depth);
+    try testing.expectEqual(depth, folder_count);
+}
+
+/// Parses `root`'s `export.pdb` off disk — the manual path's read half,
+/// verifying the landed bytes rather than any in-handle state.
+fn parseExportPdb(alloc: std.mem.Allocator, io: std.Io, root_path: []const u8) !pdb.Database {
+    const layout = Layout{ .root = root_path };
+    const path = try layout.exportPdb(alloc);
+    defer alloc.free(path);
+    const dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
+    defer dir.close(io);
+    const image = try dir.readFileAlloc(io, path, alloc, .limited(1 << 26));
+    defer alloc.free(image);
+    return pdb.Database.parse(alloc, image, .plain);
+}
+
+/// Asserts `canonicalKeyName(in) == want`, freeing the owned result.
+fn expectCanonical(in: []const u8, want: []const u8) !void {
+    const alloc = testing.allocator;
+    const got = try canonicalKeyName(alloc, in);
+    defer alloc.free(got);
+    try testing.expectEqualStrings(want, got);
+}
+
+test "canonical key name folds major forms" {
+    try expectCanonical("C Major", "Cmaj");
+    try expectCanonical("Cmaj", "Cmaj");
+    try expectCanonical("C MAJOR", "Cmaj");
+    try expectCanonical("Cmajor", "Cmaj");
+    // The note letter's case is preserved as given.
+    try expectCanonical("c MAJOR", "cmaj");
+}
+
+test "canonical key name folds minor forms" {
+    try expectCanonical("A Minor", "Amin");
+    try expectCanonical("Amin", "Amin");
+    try expectCanonical("A MINOR", "Amin");
+    // Bare 'm' suffix is minor.
+    try expectCanonical("Am", "Amin");
+}
+
+test "canonical key name folds accidentals" {
+    // Unicode ♭/♯ and the words flat/sharp all collapse to ascii.
+    try expectCanonical("B\u{266d}m", "Bbmin");
+    try expectCanonical("B flat minor", "Bbmin");
+    try expectCanonical("F\u{266f}m", "F#min");
+    try expectCanonical("F sharp Minor", "F#min");
+}
+
+test "canonical key name dedups equivalent spellings" {
+    // The whole point: these must all collide so they share one pdb Key row.
+    try expectCanonical("D Major", "Dmaj");
+    try expectCanonical("", "");
+}
+
+/// Hand-checked writer-state expectations for the complete exports,
+/// probed from the fixtures once (2026-08-23): counters are max id + 1
+/// per table, map keys exactly as the rows carry them.
+const scan_expectations = [_]struct {
+    name: []const u8,
+    next_track_id: u32 = 1,
+    next_artist_id: u32 = 1,
+    next_album_id: u32 = 1,
+    next_genre_id: u32 = 1,
+    next_key_id: u32 = 1,
+    next_label_id: u32 = 1,
+    next_artwork_id: u32 = 1,
+    next_playlist_node_id: u32 = 1,
+    track_ids: usize = 0,
+    tracks_by_path: []const []const u8 = &.{},
+    artists: []const NameId = &.{},
+    genres: []const NameId = &.{},
+    keys_canonical: []const NameId = &.{},
+    labels: []const NameId = &.{},
+    artwork: []const NameId = &.{},
+    playlists: usize = 0,
+}{
+    .{
+        .name = "with_anlz",
+        .next_track_id = 3,
+        .next_artist_id = 2,
+        .next_album_id = 2,
+        .next_genre_id = 3,
+        .next_label_id = 2,
+        .next_artwork_id = 3,
+        .next_playlist_node_id = 2,
+        .track_ids = 2,
+        .tracks_by_path = &.{
+            "/Contents/Reboot/www.electronicfresh.com/01. Reboot - Bako (Original Mix).mp3",
+            "/Contents/Reboot/www.electronicfresh.com/03. Reboot - Assign The Source (Remaster).mp3",
+        },
+        .artists = &.{.{ .name = "Reboot", .id = 1 }},
+        .genres = &.{ .{ .name = "Minimal / Deep Tech", .id = 1 }, .{ .name = "Tech House", .id = 2 } },
+        .labels = &.{.{ .name = "Cecille", .id = 1 }},
+        .artwork = &.{
+            .{ .name = "/PIONEER/Artwork/00001/a1.jpg", .id = 1 },
+            .{ .name = "/PIONEER/Artwork/00001/a2.jpg", .id = 2 },
+        },
+        .playlists = 1,
+    },
+    .{
+        .name = "demo_tracks",
+        .next_track_id = 3,
+        .next_artist_id = 2,
+        .next_key_id = 6,
+        .next_label_id = 2,
+        .track_ids = 2,
+        .tracks_by_path = &.{
+            "/Contents/Loopmasters/UnknownAlbum/Demo Track 1.mp3",
+            "/Contents/Loopmasters/UnknownAlbum/Demo Track 2.mp3",
+        },
+        .artists = &.{.{ .name = "Loopmasters", .id = 1 }},
+        .keys_canonical = &.{
+            .{ .name = "Dmin", .id = 1 },
+            .{ .name = "Amin", .id = 2 },
+            .{ .name = "E", .id = 3 },
+            .{ .name = "D", .id = 4 },
+            .{ .name = "Fmin", .id = 5 },
+        },
+        .labels = &.{.{ .name = "Loopmasters", .id = 1 }},
+    },
+    .{ .name = "empty" },
+};
+
+/// One expected `(name, id)` entry of a string-keyed dedup map.
+const NameId = struct {
+    name: []const u8,
+    id: u32,
+};
+
+/// Asserts `entries` is exactly the map's contents.
+fn expectStringMapEntries(
+    map: *const std.StringHashMapUnmanaged(u32),
+    entries: []const NameId,
+) !void {
+    try testing.expectEqual(entries.len, map.count());
+    for (entries) |entry| {
+        try testing.expectEqual(entry.id, map.get(entry.name) orelse {
+            std.debug.print("missing key: {s}\n", .{entry.name});
+            return error.TestUnexpectedResult;
+        });
+    }
+}
+
+test "writer state scans each fixture" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+    for (scan_expectations) |want| {
+        const path = try std.fmt.allocPrint(alloc, "testdata/complete_export/{s}", .{want.name});
+        defer alloc.free(path);
+        var db = try parseExportPdb(alloc, io, path);
+        defer db.deinit();
+        var ws = try scanWriterState(alloc, &db);
+        defer ws.deinit();
+
+        try testing.expectEqual(want.next_track_id, ws.next_track_id.next);
+        try testing.expectEqual(want.next_artist_id, ws.next_artist_id.next);
+        try testing.expectEqual(want.next_album_id, ws.next_album_id.next);
+        try testing.expectEqual(want.next_genre_id, ws.next_genre_id.next);
+        try testing.expectEqual(want.next_key_id, ws.next_key_id.next);
+        try testing.expectEqual(want.next_label_id, ws.next_label_id.next);
+        try testing.expectEqual(want.next_artwork_id, ws.next_artwork_id.next);
+        try testing.expectEqual(want.next_playlist_node_id, ws.next_playlist_node_id.next);
+
+        try testing.expectEqual(want.track_ids, ws.track_ids.count());
+        try testing.expectEqual(want.tracks_by_path.len, ws.tracks_by_path.count());
+        for (want.tracks_by_path) |p| try testing.expect(ws.tracks_by_path.contains(p));
+        try expectStringMapEntries(&ws.artists_by_name, want.artists);
+        try expectStringMapEntries(&ws.genres_by_name, want.genres);
+        try expectStringMapEntries(&ws.keys_by_canonical, want.keys_canonical);
+        try expectStringMapEntries(&ws.labels_by_name, want.labels);
+        try expectStringMapEntries(&ws.artwork_by_path, want.artwork);
+        try testing.expectEqual(want.playlists, ws.playlist_nodes.count());
+        try testing.expectEqual(want.playlists, ws.playlist_entry_counts.count());
+    }
+}
+
+test "writer state pins with_anlz relationships" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var db = try parseExportPdb(alloc, io, "testdata/complete_export/with_anlz");
+    defer db.deinit();
+    var ws = try scanWriterState(alloc, &db);
+    defer ws.deinit();
+
+    // Track ids resolved through their paths (row ids 2 and 1).
+    try testing.expectEqual(@as(u32, 2), ws.tracks_by_path.get(
+        "/Contents/Reboot/www.electronicfresh.com/01. Reboot - Bako (Original Mix).mp3",
+    ).?);
+    try testing.expectEqual(@as(u32, 1), ws.tracks_by_path.get(
+        "/Contents/Reboot/www.electronicfresh.com/03. Reboot - Assign The Source (Remaster).mp3",
+    ).?);
+
+    // The album row carries artist_id 0 (the null FK) even though artist
+    // 1 exists — and its name genuinely starts with a space in the
+    // fixture (short-ASCII body " www.electronicfresh.com", 24 bytes):
+    // keyed exactly as the row says.
+    try testing.expectEqual(@as(u32, 1), ws.albums_by_artist_and_name.get(.{
+        .artist_id = 0,
+        .name = " www.electronicfresh.com",
+    }).?);
+    try testing.expectEqual(@as(u32, 1), ws.albums_by_artist_and_name.count());
+
+    // One top-level leaf playlist holding entries up to index 2
+    // (max entry_index + 1 = 3, not the row count).
+    try testing.expectEqual(false, ws.playlist_nodes.get(1).?);
+    try testing.expectEqual(@as(u32, 3), ws.playlist_entry_counts.get(1).?.next);
+}
+
+test "writer state ignores dead-row remnants" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var db = try parseExportPdb(alloc, io, "testdata/complete_export/demo_tracks");
+    defer db.deinit();
+    var ws = try scanWriterState(alloc, &db);
+    defer ws.deinit();
+
+    // The demo_tracks page heaps carry four deleted-track paths
+    // (`/Contents/UnknownArtist/UnknownAlbum/*.wav`) in dead space —
+    // the scan walks present rows only, so they must not resolve.
+    try testing.expect(ws.tracks_by_path.get(
+        "/Contents/UnknownArtist/UnknownAlbum/NOISE.wav",
+    ) == null);
+    try testing.expectEqual(@as(usize, 2), ws.tracks_by_path.count());
+}
+
+test "writer state scans num_rows at scale" {
+    const alloc = testing.allocator;
+    const input = try readTestFixture(alloc, "pdb/num_rows/export.pdb", .limited(1 << 22));
+    defer alloc.free(input);
+    var db = try pdb.Database.parse(alloc, input, .plain);
+    defer db.deinit();
+
+    var state = try scanWriterState(alloc, &db);
+    defer state.deinit();
+
+    try testing.expectEqual(@as(usize, 3886), state.track_ids.count());
+    try testing.expect(state.next_track_id.next > 3886);
+}
+
+test "IdMint rejects an exhausted id space" {
+    var m = IdMint(u32){ .next = 5 };
+    try testing.expectEqual(@as(u32, 5), try m.mint());
+    try testing.expectEqual(@as(u32, 6), try m.mint());
+
+    // The boundary id is never minted...
+    m = .{ .next = std.math.maxInt(u32) };
+    try testing.expectError(error.IdSpaceExhausted, m.mint());
+    // ...nor accepted from an untrusted database.
+    try testing.expectError(error.IdSpaceExhausted, m.raisePast(std.math.maxInt(u32)));
+    // One below it leaves the space exhausted without overflowing.
+    m = .{ .next = 0 };
+    try m.raisePast(std.math.maxInt(u32) - 1);
+    try testing.expectEqual(@as(u32, std.math.maxInt(u32)), m.next);
+    try testing.expectError(error.IdSpaceExhausted, m.mint());
+}
+
+test "writer state scan rejects a max track id" {
+    const alloc = testing.allocator;
+    var db = try pdb.Database.create(alloc, .plain, &pdb.standard_table_page_types);
+    defer db.deinit();
+    try pdb.insertDefaultColors(&db);
+    try pdb.insertDefaultColumns(&db);
+    try pdb.insertDefaultMenus(&db);
+    const a = db.arena.allocator();
+    const track = try a.create(pdb.Track);
+    track.* = .{
+        .id = std.math.maxInt(u32),
+        .offsets = .{ .inner = .{
+            .file_path = try pdb.DeviceSQLString.fromUtf8(a, "/x.mp3"),
+        } },
+    };
+    try pdb.padTrackCommentToMinimum(track, a);
+    var row = pdb.Row{ .track = track };
+    _ = try db.addRow(&row);
+
+    // Saturation would leave the counter at maxInt and collide every
+    // later mint with the hostile row (or panic on the bump).
+    try testing.expectError(
+        error.IdSpaceExhausted,
+        scanWriterState(alloc, &db),
+    );
+}
+
+test "writer state scan rejects a max playlist entry index" {
+    const alloc = testing.allocator;
+    var db = try pdb.Database.create(alloc, .plain, &pdb.standard_table_page_types);
+    defer db.deinit();
+    const a = db.arena.allocator();
+    const entry = try a.create(pdb.PlaylistEntry);
+    entry.* = .{
+        .entry_index = std.math.maxInt(u32),
+        .track_id = 1,
+        .playlist_id = 1,
+    };
+    var row = pdb.Row{ .playlist_entry = entry };
+    _ = try db.addRow(&row);
+
+    try testing.expectError(
+        error.IdSpaceExhausted,
+        scanWriterState(alloc, &db),
+    );
+}
+
+/// Builds a boxed TagOrCategory row on `a`, for the ext-scan tests.
+fn testTagRow(
+    a: std.mem.Allocator,
+    parent_id: u32,
+    position: u32,
+    id: u32,
+    is_category: bool,
+    row_index: u32,
+    name: []const u8,
+) !pdb.Row {
+    const tag = try a.create(pdb.TagOrCategory);
+    tag.* = .{
+        .parent_id = parent_id,
+        .position = position,
+        .id = id,
+        .raw_is_category = if (is_category) 1 << 24 else 0,
+        .index_shift = @intCast(row_index * 0x20),
+        .offsets = .{ .inner = .{ .name = try pdb.DeviceSQLString.fromUtf8(a, name) } },
+    };
+    return pdb.Row{ .tag = tag };
+}
+
+test "ext tag scan recovers a built ext database" {
+    const alloc = testing.allocator;
+    var db = try pdb.Database.create(alloc, .ext, &[_]pdb.PageType{
+        @fromBackingInt(@intCast(@backingInt(pdb.ExtPageType.tag))),
+        @fromBackingInt(@intCast(@backingInt(pdb.ExtPageType.track_tag))),
+    });
+    defer db.deinit();
+
+    const a = db.arena.allocator();
+    var category = try testTagRow(a, 0, 0, 7, true, 0, "My Tags");
+    _ = try db.addRow(&category);
+    var techno = try testTagRow(a, 7, 0, 9, false, 1, "Techno");
+    _ = try db.addRow(&techno);
+    var dub = try testTagRow(a, 7, 1, 12, false, 2, "Dub");
+    _ = try db.addRow(&dub);
+    // A duplicate label under the same category: the scan keeps the
+    // first row's id (rekordcrate's `or_insert`).
+    var techno_dup = try testTagRow(a, 7, 2, 20, false, 3, "Techno");
+    _ = try db.addRow(&techno_dup);
+
+    var state = WriterState{ .arena = std.heap.ArenaAllocator.init(alloc) };
+    defer state.deinit();
+    try scanExtTags(state.arena.allocator(), &db, &state);
+
+    try testing.expectEqual(@as(u32, 21), state.next_tag_id.next);
+    try testing.expectEqual(@as(u32, 4), state.next_tag_row_index.next);
+    try testing.expect(state.tag_categories.contains(7));
+    try testing.expectEqual(@as(u32, 1), state.next_category_position.next);
+    try testing.expectEqual(@as(u32, 2), state.tags_by_key.count());
+    try testing.expectEqual(@as(u32, 9), state.tags_by_key.get(.{
+        .category_id = 7,
+        .label = "Techno",
+    }).?);
+    try testing.expectEqual(@as(u32, 12), state.tags_by_key.get(.{
+        .category_id = 7,
+        .label = "Dub",
+    }).?);
+    try testing.expectEqual(@as(u32, 3), state.tag_leaf_counts.get(7).?.next);
+}
+
+test "ext tag scan rejects a max tag id" {
+    const alloc = testing.allocator;
+    var db = try pdb.Database.create(alloc, .ext, &[_]pdb.PageType{
+        @fromBackingInt(@intCast(@backingInt(pdb.ExtPageType.tag))),
+        @fromBackingInt(@intCast(@backingInt(pdb.ExtPageType.track_tag))),
+    });
+    defer db.deinit();
+    const a = db.arena.allocator();
+    var hostile = try testTagRow(a, 0, 0, std.math.maxInt(u32), true, 0, "X");
+    _ = try db.addRow(&hostile);
+
+    var state = WriterState{ .arena = std.heap.ArenaAllocator.init(alloc) };
+    defer state.deinit();
+    try testing.expectError(
+        error.IdSpaceExhausted,
+        scanExtTags(state.arena.allocator(), &db, &state),
+    );
+}
+
+test "ext tag scan recovers the with_anlz fixture" {
+    const alloc = testing.allocator;
+    const input = try readTestFixture(
+        alloc,
+        "complete_export/with_anlz/PIONEER/rekordbox/exportExt.pdb",
+        .limited(1 << 20),
+    );
+    defer alloc.free(input);
+    var db = try pdb.Database.parse(alloc, input, .ext);
+    defer db.deinit();
+
+    var state = WriterState{ .arena = std.heap.ArenaAllocator.init(alloc) };
+    defer state.deinit();
+    try scanExtTags(state.arena.allocator(), &db, &state);
+
+    // Hand-checked against the fixture (2026-08-23): 4 categories —
+    // Genre, Components, Situation, Untitled Column (ids 1-4, positions
+    // 0-3) — holding 7/8/8/1 leaves; 28 Tag rows stepping index_shift by
+    // 0x20; leaf ids are random-looking u32s (the max is Acid House's
+    // 4275955888), mirroring the OL db's 28 myTag rows.
+    try testing.expectEqual(@as(u32, 4275955889), state.next_tag_id.next);
+    try testing.expectEqual(@as(u32, 28), state.next_tag_row_index.next);
+    try testing.expectEqual(@as(u32, 4), state.next_category_position.next);
+    try testing.expectEqual(@as(usize, 4), state.tag_categories.count());
+    try testing.expectEqual(@as(usize, 28), state.tag_ids.count());
+    for ([_]u32{ 1, 2, 3, 4 }) |id| try testing.expect(state.tag_categories.contains(id));
+    try testing.expectEqual(@as(u32, 4275955888), state.tags_by_key.get(.{
+        .category_id = 1,
+        .label = "Acid House",
+    }).?);
+    try testing.expectEqual(@as(u32, 3139558292), state.tags_by_key.get(.{
+        .category_id = 1,
+        .label = "Techno",
+    }).?);
+    try testing.expectEqual(@as(u32, 3662875339), state.tags_by_key.get(.{
+        .category_id = 4,
+        .label = "My Comment",
+    }).?);
+    try testing.expectEqual(@as(usize, 24), state.tags_by_key.count());
+    try testing.expectEqual(@as(u32, 7), state.tag_leaf_counts.get(1).?.next);
+    try testing.expectEqual(@as(u32, 8), state.tag_leaf_counts.get(2).?.next);
+    try testing.expectEqual(@as(u32, 8), state.tag_leaf_counts.get(3).?.next);
+    try testing.expectEqual(@as(u32, 1), state.tag_leaf_counts.get(4).?.next);
+}
+
+// --- writer: add_track ------------------------------------------------------------
+
+test "writer state scans history playlists and entries" {
+    const alloc = testing.allocator;
+
+    // The num_rows fixture's real export: one session (id 1, "HISTORY
+    // 001") whose 73 entries run entry_index 1..73 — the dense 1-based
+    // numbering the scan's high water must continue.
+    const input = try readTestFixture(alloc, "pdb/num_rows/export.pdb", .limited(1 << 22));
+    defer alloc.free(input);
+    var db = try pdb.Database.parse(alloc, input, .plain);
+    defer db.deinit();
+
+    var state = try scanWriterState(alloc, &db);
+    defer state.deinit();
+    try testing.expect(state.history_ids.contains(1));
+    try testing.expectEqual(@as(u32, 2), state.next_history_id.next);
+    const counts = state.history_entry_counts.get(1).?;
+    try testing.expectEqual(@as(u32, 74), counts.next);
 }

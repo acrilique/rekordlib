@@ -85,6 +85,12 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_tests.step);
 
+    // Tests of private declarations live next to them in `src/`.
+    const src_tests = b.addTest(.{
+        .root_module = rekordlib,
+    });
+    test_step.dependOn(&b.addRunArtifact(src_tests).step);
+
     // Symbol-prefix verification for the vendored amalgamation: every defined
     // global in the compiled object must be rl_-prefixed, so the vendored
     // SQLCipher cannot collide with a consumer-embedded one. Runs

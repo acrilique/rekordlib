@@ -23,3 +23,10 @@ pub const xor = @import("xor.zig");
 // Root-level re-exports for convenience
 pub const DeviceExport = device_export.DeviceExport;
 pub const Anlz = anlz.Anlz;
+
+test {
+    _ = anlz;
+    _ = device_export;
+    // The vendored SQLCipher links against the provider hook it exports.
+    _ = onelibrary;
+}
