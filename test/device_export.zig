@@ -5607,6 +5607,71 @@ test "updateTrack patches both databases and preserves untouched fields" {
     }
 }
 
+test "updateTrack grows and shrinks a string on a row read from disk" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    const titles = [_][]const u8{
+        // Longer than the title on disk, then shorter, then one that
+        // leaves ASCII and so changes the string's encoding.
+        "Bako (Original Mix) [the long way round, remastered]",
+        "B",
+        "Bako (Versió llarga, remasteritzada)",
+    };
+    for (titles) |title| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmpExportPath(&tmp, alloc);
+        defer alloc.free(root);
+        try copyWithAnlzFixture(&tmp, io, alloc);
+
+        var before_db = try parseExportPdb(alloc, io, root);
+        defer before_db.deinit();
+        var before: ?*const pdb.Track = null;
+        var before_it = try before_db.rowsOf(pdb.Track);
+        while (try before_it.next()) |track| {
+            if (track.id == 2) before = track;
+        }
+
+        {
+            var ex = try device_export.DeviceExport.open(root, io, alloc);
+            defer ex.deinit();
+            try ex.updateTrack(@fromBackingInt(@intCast(2)), .{ .title = title });
+            try ex.save();
+        }
+
+        var after_db = try parseExportPdb(alloc, io, root);
+        defer after_db.deinit();
+        var after: ?*const pdb.Track = null;
+        var after_it = try after_db.rowsOf(pdb.Track);
+        while (try after_it.next()) |track| {
+            if (track.id == 2) after = track;
+        }
+
+        // The title landed whole, and no neighbour was written over.
+        const was = before.?.offsets.inner;
+        const now = after.?.offsets.inner;
+        inline for (@typeInfo(pdb.TrackStrings).@"struct".field_names) |field_name| {
+            const got = try @field(now, field_name).utf8(alloc);
+            defer alloc.free(got);
+            if (comptime std.mem.eql(u8, field_name, "title")) {
+                try testing.expectEqualStrings(title, got);
+            } else {
+                const want = try @field(was, field_name).utf8(alloc);
+                defer alloc.free(want);
+                // The comment may gain the row-minimum padding.
+                if (comptime std.mem.eql(u8, field_name, "comment"))
+                    try testing.expectEqualStrings(
+                        std.mem.trimEnd(u8, want, " "),
+                        std.mem.trimEnd(u8, got, " "),
+                    )
+                else
+                    try testing.expectEqualStrings(want, got);
+            }
+        }
+    }
+}
+
 test "updateTrack rejects an unknown track and a bad string" {
     const alloc = testing.allocator;
     const io = testing.io;

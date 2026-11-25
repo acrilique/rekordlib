@@ -2764,6 +2764,7 @@ pub const DeviceExport = struct {
 
         const boxed = try a.create(pdb.Track);
         boxed.* = old.*;
+        boxed.offsets.offsets = .calculated;
         if (ps.title) |s| boxed.offsets.inner.title = s;
         if (ps.comment) |s| boxed.offsets.inner.comment = s;
         if (ps.isrc) |s| boxed.offsets.inner.isrc = s;
