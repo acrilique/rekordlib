@@ -29,7 +29,7 @@ pub fn build(b: *std.Build) void {
     // The library is one module: every file reaches the others by relative
     // import (see `src/root.zig`); only the translated C API and the build
     // options enter as module imports.
-    const rekordlib = b.createModule(.{
+    const rekordlib = b.addModule("rekordlib", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
@@ -68,7 +68,7 @@ pub fn build(b: *std.Build) void {
     const docs_step = b.step("docs", "Generate API documentation");
     docs_step.dependOn(&install_docs.step);
 
-    const test_mod = b.addModule("test", .{
+    const test_mod = b.createModule(.{
         .root_source_file = b.path("test/root.zig"),
         .target = target,
         .optimize = optimize,
@@ -111,7 +111,7 @@ pub fn build(b: *std.Build) void {
         onelibrary_symbols_step.dependOn(&verify.step);
     }
 
-    const bench_mod = b.addModule("bench", .{
+    const bench_mod = b.createModule(.{
         .root_source_file = b.path("bench/pdb_bench.zig"),
         .target = target,
         .optimize = optimize,

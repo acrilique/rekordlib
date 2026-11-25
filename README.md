@@ -43,7 +43,7 @@ zig fetch --save=rekordlib <url-or-path-to-this-repo>
 
 ```zig
 const rekordlib = b.dependency("rekordlib", .{});
-exe.linkLibrary(rekordlib.artifact("rekordlib"));
+exe.root_module.addImport("rekordlib", rekordlib.module("rekordlib"));
 ```
 
 The `-Donelibrary` values pass through as dependency options, e.g. `b.dependency("rekordlib", .{ .onelibrary = "vendored-sqlcipher" })`.
