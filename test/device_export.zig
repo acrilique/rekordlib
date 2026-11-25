@@ -4002,6 +4002,144 @@ test "removeTrack drops the track's history entries" {
     try testing.expectEqual(@as(i64, t2.int()), lib.history_contents[0].content_id.?);
 }
 
+fn expectHistoryNames(ex: *device_export.DeviceExport, want: []const []const u8) !void {
+    var list = try ex.getHistoryPlaylists();
+    defer list.deinit();
+    try testing.expectEqual(want.len, list.sessions.len);
+    for (want, list.sessions) |name, session| try testing.expectEqualStrings(name, session.name);
+}
+
+fn expectHistoryTracks(
+    ex: *device_export.DeviceExport,
+    session: device_export.HistoryId,
+    want: []const device_export.TrackId,
+) !void {
+    const got = try ex.getHistoryTrackIds(testing.allocator, session);
+    defer testing.allocator.free(got);
+    try testing.expectEqualSlices(device_export.TrackId, want, got);
+}
+
+test "history sessions can be removed" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var track: device_export.TrackId = undefined;
+    var first: device_export.HistoryId = undefined;
+    var second: device_export.HistoryId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(tmp_path, io, alloc);
+        defer ex.deinit();
+        track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
+        first = try ex.createHistoryPlaylist("HISTORY 001");
+        second = try ex.createHistoryPlaylist("HISTORY 002");
+        try ex.addTrackToHistory(first, track);
+        try ex.addTrackToHistory(second, track);
+        try ex.save();
+    }
+    var third: device_export.HistoryId = undefined;
+    {
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+        try ex.removeHistoryPlaylist(first);
+        try expectHistoryNames(&ex, &.{"HISTORY 002"});
+        try expectHistoryTracks(&ex, first, &.{});
+        try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(first, track));
+        try testing.expectError(error.UnknownForeignKey, ex.removeHistoryPlaylist(first));
+
+        // The id is not reused, and a session that never saved goes too.
+        third = try ex.createHistoryPlaylist("HISTORY 003");
+        try testing.expect(third.int() > second.int());
+        const unsaved = try ex.createHistoryPlaylist("HISTORY 004");
+        try ex.addTrackToHistory(unsaved, track);
+        try ex.removeHistoryPlaylist(unsaved);
+        try expectHistoryNames(&ex, &.{ "HISTORY 002", "HISTORY 003" });
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(tmp_path, io, alloc);
+        defer ex.deinit();
+        try expectHistoryNames(&ex, &.{ "HISTORY 002", "HISTORY 003" });
+        try expectHistoryTracks(&ex, second, &.{track});
+        try expectHistoryTracks(&ex, first, &.{});
+        var record = (try ex.trackById(track)).?;
+        record.deinit();
+    }
+    {
+        var db = try parseExportPdb(alloc, io, tmp_path);
+        defer db.deinit();
+        var entries: usize = 0;
+        var it = try db.rowsOf(pdb.HistoryEntry);
+        while (try it.next()) |entry| : (entries += 1)
+            try testing.expectEqual(second.int(), entry.playlist_id);
+        try testing.expectEqual(@as(usize, 1), entries);
+    }
+
+    if (onelibrary.mode == .off) return;
+    const db_path = try tmpOlDbPath(&tmp, alloc);
+    defer alloc.free(db_path);
+    var db = try onelibrary.Db.open(io, db_path);
+    defer db.close();
+    var lib = try onelibrary.Library.load(alloc, db);
+    defer lib.deinit();
+    try testing.expectEqual(@as(usize, 2), lib.histories.len);
+    try testing.expect(lib.byId(onelibrary.History, first.int()) == null);
+    try testing.expectEqual(@as(usize, 1), lib.history_contents.len);
+    try testing.expectEqual(@as(i64, second.int()), lib.history_contents[0].history_id.?);
+}
+
+test "OL-only roots remove history sessions" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    const track: device_export.TrackId = @fromBackingInt(@intCast(1));
+    var first: device_export.HistoryId = undefined;
+    var second: device_export.HistoryId = undefined;
+    {
+        var ex = try device_export.DeviceExport.open(root, io, alloc);
+        defer ex.deinit();
+        first = try ex.createHistoryPlaylist("HISTORY 001");
+        second = try ex.createHistoryPlaylist("HISTORY 002");
+        try ex.addTrackToHistory(first, track);
+        try ex.addTrackToHistory(second, track);
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(root, io, alloc);
+        defer ex.deinit();
+        try ex.removeHistoryPlaylist(first);
+        try expectHistoryNames(&ex, &.{"HISTORY 002"});
+        try expectHistoryTracks(&ex, first, &.{});
+        try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(first, track));
+        try testing.expectError(error.UnknownForeignKey, ex.removeHistoryPlaylist(first));
+
+        const unsaved = try ex.createHistoryPlaylist("HISTORY 003");
+        try ex.addTrackToHistory(unsaved, track);
+        try ex.removeHistoryPlaylist(unsaved);
+        try expectHistoryNames(&ex, &.{"HISTORY 002"});
+        try expectHistoryTracks(&ex, unsaved, &.{});
+        try ex.save();
+    }
+    var ex = try device_export.DeviceExport.open(root, io, alloc);
+    defer ex.deinit();
+    try expectHistoryNames(&ex, &.{"HISTORY 002"});
+    try expectHistoryTracks(&ex, second, &.{track});
+    const lib = (try ex.openOneLibrary()).?;
+    try testing.expectEqual(@as(usize, 1), lib.histories.len);
+    try testing.expectEqual(@as(usize, 1), lib.history_contents.len);
+}
+
 test "OL-only roots round-trip history" {
     if (onelibrary.mode == .off) return;
     const alloc = testing.allocator;

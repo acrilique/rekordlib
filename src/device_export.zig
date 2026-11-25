@@ -880,6 +880,12 @@ pub const RenameTagError = TagEditError || error{DuplicateName};
 /// The play-history methods fail for the same reasons as the playlist ones.
 pub const HistoryError = PlaylistError;
 
+/// Error of
+/// [DeviceExport.removeHistoryPlaylist](#rekordlib.device_export.DeviceExport.removeHistoryPlaylist):
+/// the [HistoryError](#rekordlib.device_export.HistoryError) reasons,
+/// plus the row removals.
+pub const HistoryEditError = HistoryError || pdb.Database.RemoveRowError;
+
 /// Error of the unified track reads
 /// ([DeviceExport.tracks](#rekordlib.device_export.DeviceExport.tracks),
 /// [DeviceExport.trackByPath](#rekordlib.device_export.DeviceExport.trackByPath)):
@@ -1805,11 +1811,7 @@ pub const DeviceExport = struct {
     ) (OpenPdbError || PlaylistTreeError || OpenOLError || error{DatabaseNotFound})!HistoryList {
         return switch (try e.readStore()) {
             .pdb => |db| try getHistoryPlaylistsDb(e.alloc, db),
-            .ol => |lib| try olHistoryList(
-                e.alloc,
-                lib.histories,
-                if (e.pendingOl()) |store| store.histories.items else &.{},
-            ),
+            .ol => |lib| try olHistoryList(e.alloc, lib.histories, e.pendingOl()),
         };
     }
 
@@ -1852,7 +1854,13 @@ pub const DeviceExport = struct {
                     e.ol_state.store.content_deletes.items
                 else
                     &.{};
-                const indices: []const u32 =
+                const removed = if (e.pendingOl()) |store|
+                    olIdQueued(store.history_deletes.items, history_id)
+                else
+                    false;
+                const indices: []const u32 = if (removed)
+                    &.{}
+                else
                     lib.history_contents_by_history.get(history_id) orelse &.{};
                 var ids = std.ArrayList(TrackId).empty;
                 defer ids.deinit(alloc);
@@ -4568,6 +4576,52 @@ pub const DeviceExport = struct {
         });
     }
 
+    /// Removes a play-history session with its entries; the tracks
+    /// themselves stay. `history` must name an existing session, else
+    /// `UnknownForeignKey`. The id is not reused within the session.
+    /// The OneLibrary `history` rows follow: mirrored when the export
+    /// carries both databases, removed outright on an OL-only export.
+    pub fn removeHistoryPlaylist(e: *DeviceExport, history: HistoryId) HistoryEditError!void {
+        const id = history.int();
+        switch (try e.mutationStore()) {
+            .pdb => |db| {
+                const state = try e.writerState();
+                try e.primeOlStore();
+                if (!state.history_ids.contains(id)) return error.UnknownForeignKey;
+
+                var payloads = std.ArrayList(*const anyopaque).empty;
+                defer payloads.deinit(e.alloc);
+                if (try rowsOfOrEmpty(db, pdb.HistoryEntry)) |rows| {
+                    var it = rows;
+                    while (try it.next()) |entry| {
+                        if (entry.playlist_id == id) try payloads.append(e.alloc, entry);
+                    }
+                }
+                const entry_rows = payloads.items.len;
+                if (try rowsOfOrEmpty(db, pdb.HistoryPlaylist)) |rows| {
+                    var it = rows;
+                    while (try it.next()) |row| {
+                        if (row.id == id) try payloads.append(e.alloc, row);
+                    }
+                }
+                // Entries before the session: a failure partway leaves a
+                // session short of entries, never entries naming none.
+                for (payloads.items[0..entry_rows]) |payload|
+                    try db.removeRow(.history_entries, payload);
+                for (payloads.items[entry_rows..]) |payload|
+                    try db.removeRow(.history_playlists, payload);
+                _ = state.history_ids.remove(id);
+                _ = state.history_entry_counts.remove(id);
+
+                if (try e.olStore()) |store| try dropOlHistory(store, id);
+            },
+            .ol => |store| {
+                if (!store.history_ids.contains(id)) return error.UnknownForeignKey;
+                try dropOlHistory(store, id);
+            },
+        }
+    }
+
     /// Creates a top-level tag category (e.g. "My Tags") in the tag
     /// database and returns its id. Leaf tags attach under a category
     /// through
@@ -5212,6 +5266,7 @@ pub const DeviceExport = struct {
         try olDrainPlaylistRewrites(e.alloc, w, store);
         try olDrainTreeDeletes(onelibrary.Playlist, w, &store.playlist_deletes);
         try olDrainHistoryPairs(w, &store.history_pairs);
+        try olDrainTreeDeletes(onelibrary.History, w, &store.history_deletes);
         try olDrain(w, &store.my_tags);
         try olDrainTreeUpdates(onelibrary.MyTag, w, &store.my_tag_updates);
         try olDrainMyTagPairDeletes(w, store);
@@ -5730,15 +5785,16 @@ pub fn getHistoryPlaylistsOl(
     alloc: std.mem.Allocator,
     lib: *const onelibrary.Library,
 ) std.mem.Allocator.Error!HistoryList {
-    return olHistoryList(alloc, lib.histories, &.{});
+    return olHistoryList(alloc, lib.histories, null);
 }
 
 /// [getHistoryPlaylistsOl](#rekordlib.device_export.getHistoryPlaylistsOl)
-/// over the disk rows plus the store's pending ones.
+/// over the disk rows — minus the ones the store queued for deletion —
+/// plus the store's pending ones.
 fn olHistoryList(
     alloc: std.mem.Allocator,
     disk: []const onelibrary.History,
-    pending: []const onelibrary.History,
+    store: ?*const OlStore,
 ) std.mem.Allocator.Error!HistoryList {
     const arena = try alloc.create(std.heap.ArenaAllocator);
     errdefer alloc.destroy(arena);
@@ -5748,7 +5804,10 @@ fn olHistoryList(
 
     var rows = std.ArrayList(*const onelibrary.History).empty;
     errdefer rows.deinit(a);
-    for ([_][]const onelibrary.History{ disk, pending }) |list| for (list) |*row| {
+    const pending: []const onelibrary.History = if (store) |st| st.histories.items else &.{};
+    const deletes: []const i64 = if (store) |st| st.history_deletes.items else &.{};
+    for ([_][]const onelibrary.History{ disk, pending }, 0..) |list, source| for (list) |*row| {
+        if (source == 0 and olIdQueued(deletes, row.history_id)) continue;
         if (std.math.cast(u32, row.history_id) != null)
             try rows.append(a, row);
     };
@@ -6728,6 +6787,10 @@ const OlStore = struct {
     playlist_pairs: std.ArrayListUnmanaged(OlPlaylistPair) = .empty,
     histories: std.ArrayListUnmanaged(onelibrary.History) = .empty,
     history_pairs: std.ArrayListUnmanaged(OlHistoryPair) = .empty,
+    /// Ids of `history` rows already on disk that the next
+    /// [save](#rekordlib.device_export.DeviceExport.save) deletes with
+    /// their `history_content` rows.
+    history_deletes: std.ArrayListUnmanaged(i64) = .empty,
     /// Playlists whose whole membership the next
     /// [save](#rekordlib.device_export.DeviceExport.save) replaces, at
     /// most one per playlist. A playlist listed here has no rows in
@@ -6859,6 +6922,7 @@ const OlStore = struct {
             store.playlist_pairs.items.len > 0 or
             store.histories.items.len > 0 or
             store.history_pairs.items.len > 0 or
+            store.history_deletes.items.len > 0 or
             store.playlist_rewrites.items.len > 0 or
             store.my_tags.items.len > 0 or
             store.my_tag_updates.items.len > 0 or
@@ -6957,6 +7021,32 @@ fn dropOlPlaylist(store: *OlStore, id: i64) std.mem.Allocator.Error!void {
     _ = store.playlist_ids.remove(id);
     _ = store.playlist_is_folder.remove(id);
     _ = store.playlist_child_counts.remove(id);
+}
+
+/// Drops history session `id` from the OL side: a pending insert never
+/// lands, a row on disk is queued for deletion with its entries, and
+/// its pending entries go.
+fn dropOlHistory(store: *OlStore, id: i64) std.mem.Allocator.Error!void {
+    try store.history_deletes.ensureUnusedCapacity(store.arena.allocator(), 1);
+    var was_pending = false;
+    for (store.histories.items, 0..) |row, i| {
+        if (row.history_id != id) continue;
+        _ = store.histories.orderedRemove(i);
+        was_pending = true;
+        break;
+    }
+    if (!was_pending and store.history_ids.contains(id) and
+        !olIdQueued(store.history_deletes.items, id))
+        store.history_deletes.appendAssumeCapacity(id);
+
+    var kept: usize = 0;
+    for (store.history_pairs.items) |pair| {
+        if (pair.history_id == id) continue;
+        store.history_pairs.items[kept] = pair;
+        kept += 1;
+    }
+    store.history_pairs.shrinkRetainingCapacity(kept);
+    _ = store.history_ids.remove(id);
 }
 
 /// Drops my-tag `id` from the OL side: a pending insert never lands, a
