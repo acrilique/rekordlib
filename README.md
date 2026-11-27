@@ -21,12 +21,12 @@ zig build
 ## Dependencies
 
 The OneLibrary store needs SQLCipher, picked by the `-Donelibrary` build option:
-  - `system-sqlcipher` (default): links the system `libsqlcipher`;
-  - `vendored-sqlcipher`: compiles a bundled, `rl_`-prefixed SQLCipher amalgamation (SQLite included) via zig cc — no system library needed, and no symbol collision with a consumer's own SQLCipher;
+  - `vendored-sqlcipher` (default): compiles a bundled, `rl_`-prefixed SQLCipher amalgamation (SQLite included) via zig cc — no system library needed, and no symbol collision with a consumer's own SQLCipher;
+  - `system-sqlcipher`: links the system `libsqlcipher`;
   - `off`: no OneLibrary support, no SQLCipher.
 
 ```bash
-zig build -Donelibrary=vendored-sqlcipher
+zig build -Donelibrary=system-sqlcipher
 ```
 
 ## Build API docs

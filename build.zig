@@ -8,8 +8,8 @@ pub fn build(b: *std.Build) void {
     const onelibrary_mode = b.option(
         OneLibraryMode,
         "onelibrary",
-        "OneLibrary store backend: vendored-sqlcipher (rl_-prefixed SQLCipher amalgamation, which embeds SQLite, via zig cc), system-sqlcipher (consumer-provided), or off",
-    ) orelse .@"system-sqlcipher";
+        "OneLibrary store backend: vendored-sqlcipher (default; rl_-prefixed SQLCipher amalgamation, which embeds SQLite, via zig cc), system-sqlcipher (consumer-provided), or off",
+    ) orelse .@"vendored-sqlcipher";
 
     const onelibrary_options = b.addOptions();
     onelibrary_options.addOption(OneLibraryMode, "onelibrary", onelibrary_mode);
