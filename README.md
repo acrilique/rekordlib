@@ -29,6 +29,8 @@ The OneLibrary store needs SQLCipher, picked by the `-Donelibrary` build option:
 zig build -Donelibrary=system-sqlcipher
 ```
 
+On Debian-family systems the native vendored build can fail with `'asm/types.h' file not found`. Zig's libc detection misses the multiarch include directory there. Pass an explicit target such as `-Dtarget=x86_64-linux-gnu` to build against Zig's bundled libc headers instead.
+
 ## Build API docs
 
 ```bash
