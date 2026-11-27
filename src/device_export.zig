@@ -1342,7 +1342,7 @@ pub const DeviceExport = struct {
     /// [openOneLibrary](#rekordlib.device_export.DeviceExport.openOneLibrary)
     /// stay quiet on exports lacking their files. The root path is
     /// copied.
-    pub fn open(root_path: []const u8, io: std.Io, alloc: std.mem.Allocator) OpenError!DeviceExport {
+    pub fn open(alloc: std.mem.Allocator, io: std.Io, root_path: []const u8) OpenError!DeviceExport {
         const layout = Layout{ .root = try alloc.dupe(u8, root_path) };
         errdefer alloc.free(layout.root);
         // Pin the working directory now, like `create`: open is the
@@ -1384,9 +1384,9 @@ pub const DeviceExport = struct {
     /// [save](#rekordlib.device_export.DeviceExport.save) did not land.
     /// The root path is copied.
     pub fn create(
-        root_path: []const u8,
-        io: std.Io,
         alloc: std.mem.Allocator,
+        io: std.Io,
+        root_path: []const u8,
     ) CreateError!DeviceExport {
         const layout = Layout{ .root = try alloc.dupe(u8, root_path) };
         errdefer alloc.free(layout.root);

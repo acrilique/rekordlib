@@ -7,7 +7,7 @@ All snippets assume `root` (the export's directory, as a host path), `io: std.Io
 The library provides ways to create and open a Rekordbox USB export. For instance, you could modify a track inside an existing export:
 
 ```zig
-var ex = try rekordlib.device_export.DeviceExport.open(root, io, alloc);
+var ex = try rekordlib.device_export.DeviceExport.open(alloc, io, root);
 defer ex.deinit();
 
 // Titles are not unique (file_path is the dedup key — trackByPath
@@ -50,7 +50,7 @@ try ex.removeTrack(id, .{});
 You can also create a new export from scratch:
 
 ```zig
-var ex = try rekordlib.DeviceExport.create(root, io, alloc);
+var ex = try rekordlib.DeviceExport.create(alloc, io, root);
 defer ex.deinit();
 
 // Waveform columns from decoded PCM: f32 in [-1, 1) at 44 100 Hz — the
@@ -184,7 +184,7 @@ for (list.sessions) |s| {
 Newer exports carry a second database next to `export.pdb` — `exportLibrary.db`, the OneLibrary store — and every `create`d export builds one. `openOneLibrary` hands it back, or null when the export carries none. OneLibrary support is only compiled in with an sqlcipher backend (`-Donelibrary=vendored-sqlcipher` or `=system-sqlcipher`; see the README).
 
 ```zig
-var ex = try rekordlib.device_export.DeviceExport.open(root, io, alloc);
+var ex = try rekordlib.device_export.DeviceExport.open(alloc, io, root);
 defer ex.deinit();
 
 const lib = (try ex.openOneLibrary()) orelse return;
@@ -207,7 +207,7 @@ An export with no `export.pdb` at all (an OL-only export) works too. Every track
 An export also carries the player's preference files — the four `*SETTING.DAT` under `PIONEER`. `loadSettings` parses them into typed payloads. A missing or unparseable file leaves its field null (old exports genuinely lack some of them):
 
 ```zig
-var ex = try rekordlib.device_export.DeviceExport.open(root, io, alloc);
+var ex = try rekordlib.device_export.DeviceExport.open(alloc, io, root);
 defer ex.deinit();
 
 const settings = try ex.loadSettings();
