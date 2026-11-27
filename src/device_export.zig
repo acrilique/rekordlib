@@ -1204,6 +1204,11 @@ fn captureCwd(alloc: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
 /// ignored in both directions — the ignore-vice-versa convention.
 /// Methods work on either shape, failing with `DatabaseNotFound` only
 /// when the root carries neither database.
+///
+/// Reads allocate by what they return. A result with its own `deinit`
+/// (a tree, a list, a record, an iterator) is built with the handle's
+/// allocator and frees itself. A read that returns a bare slice takes
+/// the allocator the caller frees it with.
 pub const DeviceExport = struct {
     /// Its `root` is the handle's own copy, freed by
     /// [deinit](#rekordlib.device_export.DeviceExport.deinit).

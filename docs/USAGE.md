@@ -25,6 +25,8 @@ try ex.save();
 
 The above code opens a Rekordbox export from `root`, finds a track by title, and updates its title. `save` writes the changes back to the export. `tracks()` iterates the same views when you need them all. A view's strings live until the iterator's next `next` call, so dupe anything that must outlive it. Mutating the export invalidates the iterator.
 
+Reads allocate by what they return. A result with its own `deinit` (a tree, a list, a record, an iterator) is built with the allocator given to `open` or `create` and frees itself. A read that returns a bare slice, such as `playlistTrackIds`, takes the allocator you free it with.
+
 Renaming goes through the same patch: if `updateTrack` gets a non-null `file_path`, the track is renamed. `save` carries the analysis along: the ANLZ siblings are re-serialized into the USBANLZ folder the new path hashes to, and the old folder is deleted.
 
 `save` lands everything, in an order a crash cannot corrupt:
