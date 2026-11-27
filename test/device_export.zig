@@ -264,7 +264,7 @@ const fixtures = [_]struct {
     .{
         .name = "with_anlz",
         .tracks = 2,
-        .playlists = &.{.{ .id = @fromBackingInt(@intCast(1)), .name = "aaaaa" }},
+        .playlists = &.{.{ .id = .fromInt(1), .name = "aaaaa" }},
     },
 };
 
@@ -1106,7 +1106,7 @@ test "mirroring dedups against an existing OL db" {
         .filename = "03. new song.mp3",
     });
     try testing.expect(outcome.is_new);
-    try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(3))), outcome.id);
+    try testing.expectEqual(device_export.TrackId.fromInt(3), outcome.id);
     try ex.save();
 
     const db_path = try tmpOlDbPath(&tmp, alloc);
@@ -1722,7 +1722,7 @@ test "a string that fails to encode leaves the export untouched" {
     // save then proves the failed one left no rows behind.
     const outcome = try ex.addTrack(.{ .title = "ok", .file_path = "/Contents/ok.mp3" });
     try testing.expect(outcome.is_new);
-    try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(1))), outcome.id);
+    try testing.expectEqual(device_export.TrackId.fromInt(1), outcome.id);
     try ex.save();
 
     var db = try parseExportPdb(alloc, io, tmp_path);
@@ -2023,11 +2023,11 @@ test "playlist methods reject unknown foreign keys" {
     // Fresh counters start at 1: id 0 is the null foreign key.
     const folder = try ex.createPlaylistFolder("Folder", .root);
     const playlist = try ex.createPlaylist("Playlist", folder);
-    try testing.expectEqual(@as(device_export.PlaylistNodeId, @fromBackingInt(@intCast(1))), folder);
-    try testing.expectEqual(@as(device_export.PlaylistNodeId, @fromBackingInt(@intCast(2))), playlist);
+    try testing.expectEqual(device_export.PlaylistNodeId.fromInt(1), folder);
+    try testing.expectEqual(device_export.PlaylistNodeId.fromInt(2), playlist);
 
     // Unknown parent: 999 was never created.
-    try testing.expectError(error.UnknownForeignKey, ex.createPlaylist("Orphan", @fromBackingInt(@intCast(999))));
+    try testing.expectError(error.UnknownForeignKey, ex.createPlaylist("Orphan", .fromInt(999)));
 
     // A valid track so the membership check has something to find.
     const track = (try ex.addTrack(.{
@@ -2037,8 +2037,8 @@ test "playlist methods reject unknown foreign keys" {
     })).id;
 
     // Unknown playlist id, unknown track id.
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(@fromBackingInt(@intCast(999)), track));
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(playlist, @fromBackingInt(@intCast(999))));
+    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(.fromInt(999), track));
+    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(playlist, .fromInt(999)));
 
     // The happy path still works.
     try ex.addTrackToPlaylist(playlist, track);
@@ -2349,7 +2349,7 @@ test "tag reads list categories, tags, and a track's tags" {
             const tags2 = try ex.trackTagIds(alloc, id2);
             defer alloc.free(tags2);
             try testing.expectEqualSlices(device_export.TagId, &.{tree.categories[0].tags[1].id}, tags2);
-            const none = try ex.trackTagIds(alloc, @fromBackingInt(@intCast(999)));
+            const none = try ex.trackTagIds(alloc, .fromInt(999));
             defer alloc.free(none);
             try testing.expectEqual(@as(usize, 0), none.len);
 
@@ -2475,7 +2475,7 @@ test "tags can be taken off a track" {
         t2 = (try ex.addTrack(.{ .title = "two", .file_path = "/Contents/two.mp3" })).id;
 
         // Nothing to remove leaves the tag database unwritten.
-        try ex.removeTagsFromTrack(t1, &.{@fromBackingInt(@intCast(999))});
+        try ex.removeTagsFromTrack(t1, &.{.fromInt(999)});
         try ex.save();
         try testing.expectError(
             error.FileNotFound,
@@ -2495,7 +2495,7 @@ test "tags can be taken off a track" {
         const vocal = try tagIdByLabel(&ex, "Vocal");
         const dark = try tagIdByLabel(&ex, "Dark");
 
-        try ex.removeTagsFromTrack(t1, &.{ warm, dark, @fromBackingInt(@intCast(999)) });
+        try ex.removeTagsFromTrack(t1, &.{ warm, dark, .fromInt(999) });
         try expectTrackTags(&ex, t1, &.{vocal});
         try expectTrackTags(&ex, t2, &.{warm});
 
@@ -2544,7 +2544,7 @@ test "OL-only roots take tags off a track" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    const track: device_export.TrackId = @fromBackingInt(@intCast(1));
+    const track = device_export.TrackId.fromInt(1);
     var category: device_export.TagId = undefined;
     {
         var ex = try device_export.DeviceExport.open(alloc, io, root);
@@ -2626,7 +2626,7 @@ test "tags and categories can be renamed" {
         try expectTagLabels(&ex, category, "Feel", &.{ "Hot", "Dark" });
         try testing.expectError(error.DuplicateName, ex.renameTag(dark, "Hot"));
         try ex.renameTag(warm, "Hot");
-        try testing.expectError(error.UnknownForeignKey, ex.renameTag(@fromBackingInt(@intCast(999)), "x"));
+        try testing.expectError(error.UnknownForeignKey, ex.renameTag(.fromInt(999), "x"));
         try ex.save();
     }
     {
@@ -2681,7 +2681,7 @@ test "OL-only roots rename tags" {
     try copyFixtureOlDb(&tmp, io, alloc);
 
     // The fixture's own tree: category 1 "Genre" holds "Techno" and "Trap".
-    const genre: device_export.TagId = @fromBackingInt(@intCast(1));
+    const genre = device_export.TagId.fromInt(1);
     var techno: device_export.TagId = undefined;
     var fresh: device_export.TagId = undefined;
     {
@@ -2693,7 +2693,7 @@ test "OL-only roots rename tags" {
         try ex.renameTag(genre, "Style");
         try testing.expectError(error.DuplicateName, ex.renameTag(trap, "Tekno"));
 
-        try ex.addTagsToTrack(@fromBackingInt(@intCast(1)), genre, &.{"Gabber"});
+        try ex.addTagsToTrack(.fromInt(1), genre, &.{"Gabber"});
         fresh = try tagIdByLabel(&ex, "Gabber");
         try ex.renameTag(fresh, "Hardcore");
         try testing.expectEqual(techno, try tagIdByLabel(&ex, "Tekno"));
@@ -2710,7 +2710,7 @@ test "OL-only roots rename tags" {
     try testing.expectEqualStrings("Tekno", lib.byId(onelibrary.MyTag, techno.int()).?.name.?);
     try testing.expectEqualStrings("Hardcore", lib.byId(onelibrary.MyTag, fresh.int()).?.name.?);
     try testing.expectEqual(@as(usize, 29), lib.my_tags.len);
-    try expectTrackTags(&ex, @fromBackingInt(@intCast(1)), &.{fresh});
+    try expectTrackTags(&ex, .fromInt(1), &.{fresh});
 }
 
 test "tags and categories can be removed" {
@@ -2819,9 +2819,9 @@ test "OL-only roots remove tags" {
 
     // The fixture's own tree: 4 categories and 24 tags, 8 of them under
     // category 2 "Components".
-    const track: device_export.TrackId = @fromBackingInt(@intCast(1));
-    const genre: device_export.TagId = @fromBackingInt(@intCast(1));
-    const components: device_export.TagId = @fromBackingInt(@intCast(2));
+    const track = device_export.TrackId.fromInt(1);
+    const genre = device_export.TagId.fromInt(1);
+    const components = device_export.TagId.fromInt(2);
     var trap: device_export.TagId = undefined;
     {
         var ex = try device_export.DeviceExport.open(alloc, io, root);
@@ -2871,7 +2871,7 @@ test "add tags rejects unknown track" {
     var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
     defer ex.deinit();
     const cat = try ex.createTagCategory("My Tags");
-    try testing.expectError(error.UnknownForeignKey, ex.addTagsToTrack(@fromBackingInt(@intCast(999)), cat, &.{"x"}));
+    try testing.expectError(error.UnknownForeignKey, ex.addTagsToTrack(.fromInt(999), cat, &.{"x"}));
 }
 
 test "add tags rejects unknown category" {
@@ -2891,10 +2891,10 @@ test "add tags rejects unknown category" {
         .file_path = "/Contents/a.mp3",
     })).id;
 
-    try testing.expectError(error.UnknownForeignKey, ex.addTagsToTrack(id, @fromBackingInt(@intCast(999)), &.{"x"}));
+    try testing.expectError(error.UnknownForeignKey, ex.addTagsToTrack(id, .fromInt(999), &.{"x"}));
     // The track key is validated first (both keys bad reports the track
     // one; our errors carry no kind, so this pins only that it errors).
-    try testing.expectError(error.UnknownForeignKey, ex.addTagsToTrack(@fromBackingInt(@intCast(888)), @fromBackingInt(@intCast(999)), &.{"x"}));
+    try testing.expectError(error.UnknownForeignKey, ex.addTagsToTrack(.fromInt(888), .fromInt(999), &.{"x"}));
 }
 
 test "add tags ignores empty labels" {
@@ -2962,7 +2962,7 @@ test "open preserves existing tags" {
         .filename = "a.mp3",
         .file_path = "/Contents/a.mp3",
     })).id;
-    try ex.addTagsToTrack(id, @fromBackingInt(@intCast(1)), &.{"House"});
+    try ex.addTagsToTrack(id, .fromInt(1), &.{"House"});
     const cat2 = try ex.createTagCategory("Mood");
     try ex.addTagsToTrack(id, cat2, &.{"Dark"});
     try ex.save();
@@ -3052,10 +3052,10 @@ test "tag calls bridge a myTag tree with no exportExt.pdb" {
     // Category 1 ("Genre") exists only in the OL tree; the FK check and
     // the "Acid House" leaf's dedup both resolve through the bridge —
     // no duplicate leaf, the junction carries the OL row's own id.
-    try ex.addTagsToTrack(track, @fromBackingInt(@intCast(1)), &.{"Acid House"});
+    try ex.addTagsToTrack(track, .fromInt(1), &.{"Acid House"});
     // A label the tree lacks mints past every OL id (the fixture's max
     // is Acid House's 4275955888) and mirrors back into the OL side.
-    try ex.addTagsToTrack(track, @fromBackingInt(@intCast(1)), &.{"Fresh"});
+    try ex.addTagsToTrack(track, .fromInt(1), &.{"Fresh"});
     try ex.save();
 
     // The tag database materialized the whole OL tree plus the new leaf.
@@ -3122,7 +3122,7 @@ test "a lockstep myTag tree bridges without duplicating" {
 
     // "Techno" already lives under category 1 on both sides; the
     // junction must reuse its id (3139558292), not mint a leaf.
-    try ex.addTagsToTrack(track, @fromBackingInt(@intCast(1)), &.{"Techno"});
+    try ex.addTagsToTrack(track, .fromInt(1), &.{"Techno"});
     try ex.save();
 
     var ext = try openSavedExtDb(&tmp, io, alloc);
@@ -3284,8 +3284,8 @@ test "history operations mirror into the OL db and continue on reopen" {
     try ex.addTrackToHistory(session, t1);
     try ex.addTrackToHistory(session, t2);
     // unknown keys are rejected, and nothing burned an id on the rejections
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(@fromBackingInt(@intCast(999)), t1));
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(session, @fromBackingInt(@intCast(999))));
+    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(.fromInt(999), t1));
+    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(session, .fromInt(999)));
     try ex.save();
 
     // The OL mirror: one session row bridged from the pdb id, attribute
@@ -3324,7 +3324,7 @@ test "history operations mirror into the OL db and continue on reopen" {
     const played = try ex2.historyTrackIds(alloc, session);
     defer alloc.free(played);
     try testing.expectEqualSlices(device_export.TrackId, &.{ t1, t2 }, played);
-    const none = try ex2.historyTrackIds(alloc, @fromBackingInt(@intCast(999)));
+    const none = try ex2.historyTrackIds(alloc, .fromInt(999));
     defer alloc.free(none);
     try testing.expectEqual(@as(usize, 0), none.len);
 
@@ -3503,7 +3503,7 @@ test "OL-only roots remove history sessions" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    const track: device_export.TrackId = @fromBackingInt(@intCast(1));
+    const track = device_export.TrackId.fromInt(1);
     var first: device_export.HistoryId = undefined;
     var second: device_export.HistoryId = undefined;
     {
@@ -3563,13 +3563,13 @@ test "OL-only roots round-trip history" {
     }
     // Keys validate against the OL rows: a session that does not exist,
     // a track that does not either.
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(@fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(1))));
+    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(.fromInt(1), .fromInt(1)));
     const session = try ex.createHistoryPlaylist("HISTORY 001");
-    try testing.expectEqual(@as(device_export.HistoryId, @fromBackingInt(@intCast(1))), session);
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(session, @fromBackingInt(@intCast(999))));
+    try testing.expectEqual(device_export.HistoryId.fromInt(1), session);
+    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(session, .fromInt(999)));
 
-    try ex.addTrackToHistory(session, @fromBackingInt(@intCast(1)));
-    try ex.addTrackToHistory(session, @fromBackingInt(@intCast(2)));
+    try ex.addTrackToHistory(session, .fromInt(1));
+    try ex.addTrackToHistory(session, .fromInt(2));
     try ex.save();
 
     var ex2 = try device_export.DeviceExport.open(alloc, io, root);
@@ -3583,13 +3583,13 @@ test "OL-only roots round-trip history" {
     }
     const played = try ex2.historyTrackIds(alloc, session);
     defer alloc.free(played);
-    try testing.expectEqualSlices(device_export.TrackId, &.{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)) }, played);
+    try testing.expectEqualSlices(device_export.TrackId, &.{ .fromInt(1), .fromInt(2) }, played);
 
     // A further session appends past the first, numbered by the OL
     // side's sibling ordinal.
     const second = try ex2.createHistoryPlaylist("HISTORY 002");
-    try testing.expectEqual(@as(device_export.HistoryId, @fromBackingInt(@intCast(2))), second);
-    try ex2.addTrackToHistory(second, @fromBackingInt(@intCast(2)));
+    try testing.expectEqual(device_export.HistoryId.fromInt(2), second);
+    try ex2.addTrackToHistory(second, .fromInt(2));
     try ex2.save();
 
     var ex3 = try device_export.DeviceExport.open(alloc, io, root);
@@ -3602,7 +3602,7 @@ test "OL-only roots round-trip history" {
     }
     const played2 = try ex3.historyTrackIds(alloc, second);
     defer alloc.free(played2);
-    try testing.expectEqualSlices(device_export.TrackId, &.{@fromBackingInt(@intCast(2))}, played2);
+    try testing.expectEqualSlices(device_export.TrackId, &.{.fromInt(2)}, played2);
 }
 
 test "tag operations mirror into the OL db" {
@@ -3692,13 +3692,13 @@ test "playlist and tag mirroring continues an existing OL db" {
         .file_path = "/Contents/Reboot/03. new song.mp3",
         .filename = "03. new song.mp3",
     })).id;
-    try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(3))), track);
+    try testing.expectEqual(device_export.TrackId.fromInt(3), track);
     // The fixture's playlist 1 ("aaaaa") gains the track; its OL
     // sequenceNo continues past the existing 1 and 2.
-    try ex.addTrackToPlaylist(@fromBackingInt(@intCast(1)), track);
+    try ex.addTrackToPlaylist(.fromInt(1), track);
     // "Techno" already exists under category 1 both sides: the junction
     // mirrors, no myTag row is added.
-    try ex.addTagsToTrack(track, @fromBackingInt(@intCast(1)), &.{"Techno"});
+    try ex.addTagsToTrack(track, .fromInt(1), &.{"Techno"});
     try ex.save();
 
     const db_path = try tmpOlDbPath(&tmp, alloc);
@@ -3771,7 +3771,7 @@ test "track views join both databases by path" {
         try testing.expect(track.source == .pdb_and_ol);
         if (std.mem.endsWith(u8, track.file_path, "01. Reboot - Bako (Original Mix).mp3")) {
             saw_bako = true;
-            try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(2))), track.id);
+            try testing.expectEqual(device_export.TrackId.fromInt(2), track.id);
             try testing.expectEqualStrings("Bako (Original Mix)", track.title);
             // Foreign keys resolved to names, not ids.
             try testing.expectEqualStrings("Reboot", track.artist);
@@ -3822,7 +3822,7 @@ test "trackByPath resolves and misses" {
         "/Contents/Reboot/www.electronicfresh.com/01. Reboot - Bako (Original Mix).mp3",
     )).?;
     defer record.deinit();
-    try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(2))), record.view.id);
+    try testing.expectEqual(device_export.TrackId.fromInt(2), record.view.id);
     try testing.expectEqualStrings("Bako (Original Mix)", record.view.title);
 
     const missing = try ex.trackByPath("/Contents/nothing.mp3");
@@ -3846,7 +3846,7 @@ test "trackById resolves and misses" {
         try testing.expectEqual(id, record.view.id);
     }
 
-    var bako = (try ex.trackById(@fromBackingInt(@intCast(2)))).?;
+    var bako = (try ex.trackById(.fromInt(2))).?;
     defer bako.deinit();
     try testing.expectEqualStrings("Bako (Original Mix)", bako.view.title);
 
@@ -3856,7 +3856,7 @@ test "trackById resolves and misses" {
     defer fresh.deinit();
     try testing.expectEqualStrings("Fresh", fresh.view.title);
 
-    try testing.expect((try ex.trackById(@fromBackingInt(@intCast(999)))) == null);
+    try testing.expect((try ex.trackById(.fromInt(999))) == null);
 }
 
 test "trackByTitle resolves and misses" {
@@ -3868,7 +3868,7 @@ test "trackByTitle resolves and misses" {
 
     var record = (try ex.trackByTitle("Bako (Original Mix)")).?;
     defer record.deinit();
-    try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(2))), record.view.id);
+    try testing.expectEqual(device_export.TrackId.fromInt(2), record.view.id);
     try testing.expectEqualStrings("Bako (Original Mix)", record.view.title);
 
     const missing = try ex.trackByTitle("nothing by this name");
@@ -3952,13 +3952,13 @@ test "a PIONEER-only root carries no database" {
         try testing.expectError(error.DatabaseNotFound, ex.playlists());
         try testing.expectError(
             error.DatabaseNotFound,
-            ex.playlistTrackIds(alloc, @fromBackingInt(@intCast(1))),
+            ex.playlistTrackIds(alloc, .fromInt(1)),
         );
         try testing.expectError(error.DatabaseNotFound, ex.addTrack(.{ .title = "t" }));
-        try testing.expectError(error.DatabaseNotFound, ex.updateTrack(@fromBackingInt(@intCast(1)), .{ .title = "t" }));
-        try testing.expectError(error.DatabaseNotFound, ex.removeTrack(@fromBackingInt(@intCast(1)), .{}));
+        try testing.expectError(error.DatabaseNotFound, ex.updateTrack(.fromInt(1), .{ .title = "t" }));
+        try testing.expectError(error.DatabaseNotFound, ex.removeTrack(.fromInt(1), .{}));
         try testing.expectError(error.DatabaseNotFound, ex.createPlaylist("p", .root));
-        try testing.expectError(error.DatabaseNotFound, ex.addTrackToPlaylist(@fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(1))));
+        try testing.expectError(error.DatabaseNotFound, ex.addTrackToPlaylist(.fromInt(1), .fromInt(1)));
         // Same as above: a no-op save on a database-less root succeeds.
         try ex.save();
     }
@@ -3998,7 +3998,7 @@ test "OL-only roots read tracks through the OL db" {
         if (std.mem.eql(u8, track.file_path, bako_path)) {
             saw_bako = true;
             // The content id doubles as the track id (lockstep).
-            try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(2))), track.id);
+            try testing.expectEqual(device_export.TrackId.fromInt(2), track.id);
             try testing.expectEqualStrings("Bako (Original Mix)", track.title);
             // Foreign keys resolved to names through the library's rows.
             try testing.expectEqualStrings("Reboot", track.artist);
@@ -4032,7 +4032,7 @@ test "OL-only roots read tracks through the OL db" {
 
     var record = (try ex.trackByPath(bako_path)).?;
     defer record.deinit();
-    try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(2))), record.view.id);
+    try testing.expectEqual(device_export.TrackId.fromInt(2), record.view.id);
     try testing.expectEqualStrings("Bako (Original Mix)", record.view.title);
 
     const missing = try ex.trackByPath("/Contents/nothing.mp3");
@@ -4061,8 +4061,8 @@ test "off builds read OL-only roots as FileNotFound" {
     // root; a no-op save succeeds.
     try ex.save();
     try testing.expectError(error.FileNotFound, ex.addTrack(.{ .title = "t" }));
-    try testing.expectError(error.FileNotFound, ex.updateTrack(@fromBackingInt(@intCast(1)), .{ .title = "t" }));
-    try testing.expectError(error.FileNotFound, ex.removeTrack(@fromBackingInt(@intCast(1)), .{}));
+    try testing.expectError(error.FileNotFound, ex.updateTrack(.fromInt(1), .{ .title = "t" }));
+    try testing.expectError(error.FileNotFound, ex.removeTrack(.fromInt(1), .{}));
 }
 
 test "OL-only roots add tracks through the OL db" {
@@ -4096,7 +4096,7 @@ test "OL-only roots add tracks through the OL db" {
         .file_path = with_anlz_tracks[0].audio_path,
     });
     try testing.expect(!dup.is_new);
-    try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(2))), dup.id);
+    try testing.expectEqual(device_export.TrackId.fromInt(2), dup.id);
 
     // A new track: the existing artist resolves to the db's own row, a
     // new genre mints past the db's own ids.
@@ -4111,7 +4111,7 @@ test "OL-only roots add tracks through the OL db" {
         .sample_rate = 48_000,
     });
     try testing.expect(added.is_new);
-    try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(@as(u32, @intCast(max_content + 1))))), added.id);
+    try testing.expectEqual(device_export.TrackId.fromInt(@intCast(max_content + 1)), added.id);
 
     try ex.save();
 
@@ -4193,17 +4193,17 @@ test "OL-only roots update, rename, and remove tracks" {
     var ex = try device_export.DeviceExport.open(alloc, io, root);
     defer ex.deinit();
 
-    try testing.expectError(error.UnknownTrack, ex.updateTrack(@fromBackingInt(@intCast(99)), .{ .title = "x" }));
+    try testing.expectError(error.UnknownTrack, ex.updateTrack(.fromInt(99), .{ .title = "x" }));
 
     // Patch: pdb-mirrored and OL-only columns move.
-    try ex.updateTrack(@fromBackingInt(@intCast(2)), .{ .title = "Renamed", .tempo = 140.0, .subtitle = "sub" });
+    try ex.updateTrack(.fromInt(2), .{ .title = "Renamed", .tempo = 140.0, .subtitle = "sub" });
     // Rename: the analysis follows at save.
     const new_path = "/Contents/Reboot/renamed.mp3";
-    try ex.updateTrack(@fromBackingInt(@intCast(2)), .{ .file_path = new_path });
+    try ex.updateTrack(.fromInt(2), .{ .file_path = new_path });
     // Another track's path is taken.
     try testing.expectError(
         error.DuplicatePath,
-        ex.updateTrack(@fromBackingInt(@intCast(2)), .{ .file_path = with_anlz_tracks[1].audio_path }),
+        ex.updateTrack(.fromInt(2), .{ .file_path = with_anlz_tracks[1].audio_path }),
     );
 
     try ex.save();
@@ -4251,10 +4251,10 @@ test "OL-only roots update, rename, and remove tracks" {
     // Removal: the disk row cascade-deletes at save. Before it lands,
     // the session already counts the row gone — the read side and a
     // second removal both see the tombstone, not the stale disk.
-    try ex2.removeTrack(@fromBackingInt(@intCast(2)), .{});
+    try ex2.removeTrack(.fromInt(2), .{});
     try testing.expect((try ex2.trackByPath(new_path)) == null);
-    try testing.expect((try ex2.trackById(@fromBackingInt(@intCast(2)))) == null);
-    try testing.expectError(error.UnknownTrack, ex2.removeTrack(@fromBackingInt(@intCast(2)), .{}));
+    try testing.expect((try ex2.trackById(.fromInt(2))) == null);
+    try testing.expectError(error.UnknownTrack, ex2.removeTrack(.fromInt(2), .{}));
     try ex2.save();
     var ex3 = try device_export.DeviceExport.open(alloc, io, root);
     defer ex3.deinit();
@@ -4281,34 +4281,34 @@ test "OL-only roots round-trip playlists" {
         defer tree.deinit();
         try testing.expectEqual(@as(usize, 1), tree.roots.len);
         const saved = &tree.roots[0].playlist;
-        try testing.expectEqual(@as(device_export.PlaylistNodeId, @fromBackingInt(@intCast(1))), saved.id);
+        try testing.expectEqual(device_export.PlaylistNodeId.fromInt(1), saved.id);
         try testing.expectEqualStrings("aaaaa", saved.name);
     }
-    const fixture_entries = try ex.playlistTrackIds(alloc, @fromBackingInt(@intCast(1)));
+    const fixture_entries = try ex.playlistTrackIds(alloc, .fromInt(1));
     defer alloc.free(fixture_entries);
-    try testing.expectEqualSlices(device_export.TrackId, &.{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)) }, fixture_entries);
-    const none = try ex.playlistTrackIds(alloc, @fromBackingInt(@intCast(999)));
+    try testing.expectEqualSlices(device_export.TrackId, &.{ .fromInt(1), .fromInt(2) }, fixture_entries);
+    const none = try ex.playlistTrackIds(alloc, .fromInt(999));
     defer alloc.free(none);
     try testing.expectEqual(@as(usize, 0), none.len);
 
     // Roles and unknown keys validate against the OL rows; the ids mint
     // past the db's own (its high water is 1).
-    try testing.expectError(error.UnknownForeignKey, ex.createPlaylist("Orphan", @fromBackingInt(@intCast(999))));
+    try testing.expectError(error.UnknownForeignKey, ex.createPlaylist("Orphan", .fromInt(999)));
     const folder = try ex.createPlaylistFolder("Folder", .root);
     const playlist = try ex.createPlaylist("Playlist", folder);
-    try testing.expectEqual(@as(device_export.PlaylistNodeId, @fromBackingInt(@intCast(2))), folder);
-    try testing.expectEqual(@as(device_export.PlaylistNodeId, @fromBackingInt(@intCast(3))), playlist);
+    try testing.expectEqual(device_export.PlaylistNodeId.fromInt(2), folder);
+    try testing.expectEqual(device_export.PlaylistNodeId.fromInt(3), playlist);
     try testing.expectError(error.UnknownForeignKey, ex.createPlaylist("Child", playlist));
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(folder, @fromBackingInt(@intCast(1))));
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(@fromBackingInt(@intCast(999)), @fromBackingInt(@intCast(1))));
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(playlist, @fromBackingInt(@intCast(999))));
+    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(folder, .fromInt(1)));
+    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(.fromInt(999), .fromInt(1)));
+    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(playlist, .fromInt(999)));
 
     // Membership: a disk content id and a minted one.
     const added = try ex.addTrack(.{
         .title = "New",
         .file_path = "/Contents/new.mp3",
     });
-    try ex.addTrackToPlaylist(playlist, @fromBackingInt(@intCast(1)));
+    try ex.addTrackToPlaylist(playlist, .fromInt(1));
     try ex.addTrackToPlaylist(playlist, added.id);
     try ex.save();
 
@@ -4330,23 +4330,23 @@ test "OL-only roots round-trip playlists" {
     }
     const entries = try ex2.playlistTrackIds(alloc, playlist);
     defer alloc.free(entries);
-    try testing.expectEqualSlices(device_export.TrackId, &.{ @fromBackingInt(@intCast(1)), added.id }, entries);
-    const fixture_entries2 = try ex2.playlistTrackIds(alloc, @fromBackingInt(@intCast(1)));
+    try testing.expectEqualSlices(device_export.TrackId, &.{ .fromInt(1), added.id }, entries);
+    const fixture_entries2 = try ex2.playlistTrackIds(alloc, .fromInt(1));
     defer alloc.free(fixture_entries2);
-    try testing.expectEqualSlices(device_export.TrackId, &.{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)) }, fixture_entries2);
+    try testing.expectEqualSlices(device_export.TrackId, &.{ .fromInt(1), .fromInt(2) }, fixture_entries2);
 
     // A removal tombstones its entries before the save lands the
     // cascade, and the cascade carries them away.
-    try ex2.removeTrack(@fromBackingInt(@intCast(1)), .{});
-    const tombstoned = try ex2.playlistTrackIds(alloc, @fromBackingInt(@intCast(1)));
+    try ex2.removeTrack(.fromInt(1), .{});
+    const tombstoned = try ex2.playlistTrackIds(alloc, .fromInt(1));
     defer alloc.free(tombstoned);
-    try testing.expectEqualSlices(device_export.TrackId, &.{@fromBackingInt(@intCast(2))}, tombstoned);
+    try testing.expectEqualSlices(device_export.TrackId, &.{.fromInt(2)}, tombstoned);
     try ex2.save();
     var ex3 = try device_export.DeviceExport.open(alloc, io, root);
     defer ex3.deinit();
-    const cascaded = try ex3.playlistTrackIds(alloc, @fromBackingInt(@intCast(1)));
+    const cascaded = try ex3.playlistTrackIds(alloc, .fromInt(1));
     defer alloc.free(cascaded);
-    try testing.expectEqualSlices(device_export.TrackId, &.{@fromBackingInt(@intCast(2))}, cascaded);
+    try testing.expectEqualSlices(device_export.TrackId, &.{.fromInt(2)}, cascaded);
 }
 
 fn expectPlaylistTracks(
@@ -4398,11 +4398,11 @@ test "playlist entries can be removed and re-listed" {
         try ex.setPlaylistTracks(playlist, &.{ t[2], t[0], t[1], t[2] });
         try expectPlaylistTracks(&ex, playlist, &.{ t[2], t[0], t[1], t[2] });
 
-        const unknown: device_export.TrackId = @fromBackingInt(@intCast(999));
+        const unknown = device_export.TrackId.fromInt(999);
         try testing.expectError(error.UnknownForeignKey, ex.setPlaylistTracks(playlist, &.{ t[0], unknown }));
         try testing.expectError(error.UnknownForeignKey, ex.setPlaylistTracks(folder, &.{t[0]}));
         try testing.expectError(error.UnknownForeignKey, ex.removeTrackFromPlaylist(folder, t[0]));
-        try testing.expectError(error.UnknownForeignKey, ex.removeTrackFromPlaylist(@fromBackingInt(@intCast(999)), t[0]));
+        try testing.expectError(error.UnknownForeignKey, ex.removeTrackFromPlaylist(.fromInt(999), t[0]));
         try expectPlaylistTracks(&ex, playlist, &.{ t[2], t[0], t[1], t[2] });
 
         // A later append continues the re-listed playlist.
@@ -4455,9 +4455,9 @@ test "OL-only roots remove and re-list playlist entries" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    const one: device_export.TrackId = @fromBackingInt(@intCast(1));
-    const two: device_export.TrackId = @fromBackingInt(@intCast(2));
-    const saved: device_export.PlaylistNodeId = @fromBackingInt(@intCast(1));
+    const one = device_export.TrackId.fromInt(1);
+    const two = device_export.TrackId.fromInt(2);
+    const saved = device_export.PlaylistNodeId.fromInt(1);
     var fresh: device_export.PlaylistNodeId = undefined;
     {
         var ex = try device_export.DeviceExport.open(alloc, io, root);
@@ -4475,8 +4475,8 @@ test "OL-only roots remove and re-list playlist entries" {
         try ex.addTrackToPlaylist(fresh, one);
         try expectPlaylistTracks(&ex, fresh, &.{ two, one, two, one });
 
-        try testing.expectError(error.UnknownForeignKey, ex.setPlaylistTracks(fresh, &.{@fromBackingInt(@intCast(999))}));
-        try testing.expectError(error.UnknownForeignKey, ex.removeTrackFromPlaylist(@fromBackingInt(@intCast(999)), one));
+        try testing.expectError(error.UnknownForeignKey, ex.setPlaylistTracks(fresh, &.{.fromInt(999)}));
+        try testing.expectError(error.UnknownForeignKey, ex.removeTrackFromPlaylist(.fromInt(999), one));
         try ex.save();
     }
     var ex = try device_export.DeviceExport.open(alloc, io, root);
@@ -4539,7 +4539,7 @@ test "playlist nodes can be renamed" {
         try ex.renamePlaylistNode(first, "Ay");
         try ex.renamePlaylistNode(folder, "Folder");
         try testing.expectError(error.UnknownForeignKey, ex.renamePlaylistNode(.root, "x"));
-        try testing.expectError(error.UnknownForeignKey, ex.renamePlaylistNode(@fromBackingInt(@intCast(999)), "x"));
+        try testing.expectError(error.UnknownForeignKey, ex.renamePlaylistNode(.fromInt(999), "x"));
         {
             var tree = try ex.playlists();
             defer tree.deinit();
@@ -4589,7 +4589,7 @@ test "OL-only roots rename playlist nodes" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    const saved: device_export.PlaylistNodeId = @fromBackingInt(@intCast(1));
+    const saved = device_export.PlaylistNodeId.fromInt(1);
     {
         var ex = try device_export.DeviceExport.open(alloc, io, root);
         defer ex.deinit();
@@ -4597,7 +4597,7 @@ test "OL-only roots rename playlist nodes" {
         try ex.renamePlaylistNode(saved, "renamed");
         try ex.renamePlaylistNode(saved, "renamed twice");
         try ex.renamePlaylistNode(fresh, "Fresher");
-        try testing.expectError(error.UnknownForeignKey, ex.renamePlaylistNode(@fromBackingInt(@intCast(999)), "x"));
+        try testing.expectError(error.UnknownForeignKey, ex.renamePlaylistNode(.fromInt(999), "x"));
         var tree = try ex.playlists();
         defer tree.deinit();
         try expectChildNames(tree.roots, &.{ "renamed twice", "Fresher" });
@@ -4609,7 +4609,7 @@ test "OL-only roots rename playlist nodes" {
     defer tree.deinit();
     try expectChildNames(tree.roots, &.{ "renamed twice", "Fresher" });
     try testing.expectEqual(saved, tree.roots[0].playlist.id);
-    try expectPlaylistTracks(&ex, saved, &.{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)) });
+    try expectPlaylistTracks(&ex, saved, &.{ .fromInt(1), .fromInt(2) });
 }
 
 test "playlist nodes can be removed with their subtree" {
@@ -4709,8 +4709,8 @@ test "OL-only roots remove playlist nodes" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    const one: device_export.TrackId = @fromBackingInt(@intCast(1));
-    const saved: device_export.PlaylistNodeId = @fromBackingInt(@intCast(1));
+    const one = device_export.TrackId.fromInt(1);
+    const saved = device_export.PlaylistNodeId.fromInt(1);
     var folder: device_export.PlaylistNodeId = undefined;
     var child: device_export.PlaylistNodeId = undefined;
     {
@@ -4798,8 +4798,8 @@ test "playlist nodes can be moved and reordered" {
         try testing.expectError(error.CyclicMove, ex.movePlaylistNode(folder, folder, 0));
         try testing.expectError(error.CyclicMove, ex.movePlaylistNode(folder, inner, 0));
         try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(z, x, 0));
-        try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(z, @fromBackingInt(@intCast(999)), 0));
-        try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(@fromBackingInt(@intCast(999)), .root, 0));
+        try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(z, .fromInt(999), 0));
+        try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(.fromInt(999), .root, 0));
 
         var tree = try ex.playlists();
         defer tree.deinit();
@@ -4866,7 +4866,7 @@ test "OL-only roots move playlist nodes" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    const saved: device_export.PlaylistNodeId = @fromBackingInt(@intCast(1));
+    const saved = device_export.PlaylistNodeId.fromInt(1);
     var folder: device_export.PlaylistNodeId = undefined;
     var q: device_export.PlaylistNodeId = undefined;
     {
@@ -4898,7 +4898,7 @@ test "OL-only roots move playlist nodes" {
     defer tree.deinit();
     try expectChildNames(tree.roots, &.{ "Q", "F", "P" });
     try expectChildNames(tree.roots[1].folder.children.items, &.{ "G", "aaaaa" });
-    try expectPlaylistTracks(&ex, saved, &.{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)) });
+    try expectPlaylistTracks(&ex, saved, &.{ .fromInt(1), .fromInt(2) });
 }
 
 test "playlistTrackIds returns entries in order" {
@@ -4908,11 +4908,11 @@ test "playlistTrackIds returns entries in order" {
     var ex = try device_export.DeviceExport.open(alloc, io, "testdata/complete_export/with_anlz");
     defer ex.deinit();
 
-    const entries = try ex.playlistTrackIds(alloc, @fromBackingInt(@intCast(1)));
+    const entries = try ex.playlistTrackIds(alloc, .fromInt(1));
     defer alloc.free(entries);
-    try testing.expectEqualSlices(device_export.TrackId, &.{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)) }, entries);
+    try testing.expectEqualSlices(device_export.TrackId, &.{ .fromInt(1), .fromInt(2) }, entries);
 
-    const none = try ex.playlistTrackIds(alloc, @fromBackingInt(@intCast(999)));
+    const none = try ex.playlistTrackIds(alloc, .fromInt(999));
     defer alloc.free(none);
     try testing.expectEqual(@as(usize, 0), none.len);
 }
@@ -4929,7 +4929,7 @@ test "updateTrack patches both databases and preserves untouched fields" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, root);
     defer ex.deinit();
-    try ex.updateTrack(@fromBackingInt(@intCast(2)), .{
+    try ex.updateTrack(.fromInt(2), .{
         .title = "Bako (Remaster)",
         .artist = "Someone Else",
         .tempo = 130.0,
@@ -4949,7 +4949,7 @@ test "updateTrack patches both databases and preserves untouched fields" {
     )).?;
     defer record.deinit();
     const v = &record.view;
-    try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(2))), v.id);
+    try testing.expectEqual(device_export.TrackId.fromInt(2), v.id);
     try testing.expectEqualStrings("Bako (Remaster)", v.title);
     try testing.expectEqualStrings("Someone Else", v.artist);
     try testing.expectEqual(@as(f32, 130.0), v.tempo);
@@ -5015,7 +5015,7 @@ test "updateTrack grows and shrinks a string on a row read from disk" {
         {
             var ex = try device_export.DeviceExport.open(alloc, io, root);
             defer ex.deinit();
-            try ex.updateTrack(@fromBackingInt(@intCast(2)), .{ .title = title });
+            try ex.updateTrack(.fromInt(2), .{ .title = title });
             try ex.save();
         }
 
@@ -5063,12 +5063,12 @@ test "updateTrack rejects an unknown track and a bad string" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, root);
     defer ex.deinit();
-    try testing.expectError(error.UnknownTrack, ex.updateTrack(@fromBackingInt(@intCast(999)), .{ .rating = 5 }));
+    try testing.expectError(error.UnknownTrack, ex.updateTrack(.fromInt(999), .{ .rating = 5 }));
 
     const long_title = try alloc.alloc(u8, 32_768);
     defer alloc.free(long_title);
     @memset(long_title, 'a');
-    try testing.expectError(error.TooLong, ex.updateTrack(@fromBackingInt(@intCast(2)), .{ .title = long_title }));
+    try testing.expectError(error.TooLong, ex.updateTrack(.fromInt(2), .{ .title = long_title }));
 
     // The failed patch changed nothing.
     var record = (try ex.trackByPath(
@@ -5094,11 +5094,11 @@ test "a file_path patch renames: the row, the mirror, and the analysis files mov
     var ex = try device_export.DeviceExport.open(alloc, io, root);
     defer ex.deinit();
     // The rename rides along a field patch, in one call.
-    try ex.updateTrack(@fromBackingInt(@intCast(2)), .{ .file_path = new_path, .title = "Bako" });
+    try ex.updateTrack(.fromInt(2), .{ .file_path = new_path, .title = "Bako" });
     // The dedup key already follows the new path, before any save.
     const dup = try ex.addTrack(.{ .title = "Bako (Original Mix)", .file_path = new_path });
     try testing.expect(!dup.is_new);
-    try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(2))), dup.id);
+    try testing.expectEqual(device_export.TrackId.fromInt(2), dup.id);
     try ex.save();
 
     // A fresh handle sees the landed rename.
@@ -5107,7 +5107,7 @@ test "a file_path patch renames: the row, the mirror, and the analysis files mov
     try testing.expect((try reopened.trackByPath(old_path)) == null);
     var record = (try reopened.trackByPath(new_path)).?;
     defer record.deinit();
-    try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(2))), record.view.id);
+    try testing.expectEqual(device_export.TrackId.fromInt(2), record.view.id);
     try testing.expectEqualStrings("Bako", record.view.title);
     try testing.expectEqualStrings("Bako.mp3", record.view.filename);
     try testing.expect(record.view.has_analysis);
@@ -5188,13 +5188,13 @@ test "a file_path patch rejects duplicate paths, malformed paths, and occupied t
     try testing.expectError(
         error.DuplicatePath,
         ex.updateTrack(
-            @fromBackingInt(@intCast(2)),
+            .fromInt(2),
             .{ .file_path = "/Contents/Reboot/www.electronicfresh.com/03. Reboot - Assign The Source (Remaster).mp3" },
         ),
     );
     // The path coordinate is device-absolute.
-    try testing.expectError(error.InvalidPath, ex.updateTrack(@fromBackingInt(@intCast(2)), .{ .file_path = "Contents/Bako.mp3" }));
-    try testing.expectError(error.InvalidPath, ex.updateTrack(@fromBackingInt(@intCast(2)), .{ .file_path = "" }));
+    try testing.expectError(error.InvalidPath, ex.updateTrack(.fromInt(2), .{ .file_path = "Contents/Bako.mp3" }));
+    try testing.expectError(error.InvalidPath, ex.updateTrack(.fromInt(2), .{ .file_path = "" }));
 
     // A target directory another analysis already occupies is refused,
     // without a way through: clobbering would destroy that analysis.
@@ -5211,12 +5211,12 @@ test "a file_path patch rejects duplicate paths, malformed paths, and occupied t
     const target_dat = try std.fmt.allocPrint(alloc, "{s}/ANLZ0000.DAT", .{anlz_dir});
     defer alloc.free(target_dat);
     try tmp.dir.writeFile(io, .{ .sub_path = target_dat, .data = "occupied" });
-    try testing.expectError(error.AnalysisPathCollision, ex.updateTrack(@fromBackingInt(@intCast(2)), .{ .file_path = new_path }));
+    try testing.expectError(error.AnalysisPathCollision, ex.updateTrack(.fromInt(2), .{ .file_path = new_path }));
     // The refusal is final: the track keeps its old path.
     try testing.expect((try ex.trackByPath(new_path)) == null);
     var record = (try ex.trackByPath(old_path)).?;
     defer record.deinit();
-    try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(2))), record.view.id);
+    try testing.expectEqual(device_export.TrackId.fromInt(2), record.view.id);
 }
 
 test "a pending rename retargets queued analysis before the first save" {
@@ -5237,7 +5237,7 @@ test "a pending rename retargets queued analysis before the first save" {
     var ex = try device_export.DeviceExport.create(alloc, io, root);
     defer ex.deinit();
     _ = try ex.addTrack(.{ .title = "test", .file_path = first_path, .analysis = &input });
-    try ex.updateTrack(@fromBackingInt(@intCast(1)), .{ .file_path = renamed_path });
+    try ex.updateTrack(.fromInt(1), .{ .file_path = renamed_path });
     try ex.save();
 
     // Nothing under the original hash; the DAT under the new hash names
@@ -5286,8 +5286,8 @@ test "removeTrack cascades across both databases and deletes analysis on request
 
     var ex = try device_export.DeviceExport.open(alloc, io, root);
     defer ex.deinit();
-    try ex.removeTrack(@fromBackingInt(@intCast(2)), .{ .delete_analysis_files = true });
-    try testing.expectError(error.UnknownTrack, ex.removeTrack(@fromBackingInt(@intCast(2)), .{}));
+    try ex.removeTrack(.fromInt(2), .{ .delete_analysis_files = true });
+    try testing.expectError(error.UnknownTrack, ex.removeTrack(.fromInt(2), .{}));
     try ex.save();
 
     var reopened = try device_export.DeviceExport.open(alloc, io, root);
@@ -5298,14 +5298,14 @@ test "removeTrack cascades across both databases and deletes analysis on request
     var count: usize = 0;
     while (try it.next()) |track| {
         count += 1;
-        try testing.expect(track.id != @as(device_export.TrackId, @fromBackingInt(@intCast(2))));
+        try testing.expect(track.id != device_export.TrackId.fromInt(2));
     }
     try testing.expectEqual(@as(usize, 1), count);
 
     // The playlist entry went with the track.
-    const entries = try reopened.playlistTrackIds(alloc, @fromBackingInt(@intCast(1)));
+    const entries = try reopened.playlistTrackIds(alloc, .fromInt(1));
     defer alloc.free(entries);
-    try testing.expectEqualSlices(device_export.TrackId, &.{@fromBackingInt(@intCast(1))}, entries);
+    try testing.expectEqualSlices(device_export.TrackId, &.{.fromInt(1)}, entries);
 
     // The analysis directory is gone; the survivor's stays.
     const bako_h = try device_export.pathHash(bako_path);
@@ -5323,7 +5323,7 @@ test "removeTrack cascades across both databases and deletes analysis on request
     // old row went with the cascade).
     const readded = try reopened.addTrack(.{ .title = "New", .file_path = "/Contents/new.mp3" });
     try testing.expect(readded.is_new);
-    try testing.expectEqual(@as(device_export.TrackId, @fromBackingInt(@intCast(2))), readded.id);
+    try testing.expectEqual(device_export.TrackId.fromInt(2), readded.id);
 
     if (onelibrary.mode != .off) {
         const lib = (try reopened.openOneLibrary()).?;
@@ -5354,12 +5354,12 @@ test "OL-only roots write tags through the OL db" {
     defer ex.deinit();
 
     const track_id = (try ex.openOneLibrary()).?.contents[0].content_id;
-    const track: device_export.TrackId = @fromBackingInt(@intCast(track_id));
+    const track = device_export.TrackId.fromInt(@intCast(track_id));
 
     const cat = try ex.createTagCategory("Mood");
     try testing.expectError(
         error.UnknownForeignKey,
-        ex.addTagsToTrack(@fromBackingInt(@intCast(999_999)), cat, &.{"Warm"}),
+        ex.addTagsToTrack(.fromInt(999_999), cat, &.{"Warm"}),
     );
     try ex.addTagsToTrack(track, cat, &.{"Warm"});
 
@@ -5377,7 +5377,7 @@ test "OL-only roots write tags through the OL db" {
         const tags = try ex.trackTagIds(alloc, track);
         defer alloc.free(tags);
         try testing.expect(std.mem.indexOfScalar(device_export.TagId, tags, mood.tags[0].id) != null);
-        const none = try ex.trackTagIds(alloc, @fromBackingInt(@intCast(999_999)));
+        const none = try ex.trackTagIds(alloc, .fromInt(999_999));
         defer alloc.free(none);
         try testing.expectEqual(@as(usize, 0), none.len);
 

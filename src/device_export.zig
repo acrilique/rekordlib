@@ -613,6 +613,11 @@ const track_unknown5: u16 = 41;
 pub const HistoryId = enum(u32) {
     _,
 
+    /// The id naming integer `n`.
+    pub fn fromInt(n: u32) HistoryId {
+        return @fromBackingInt(n);
+    }
+
     /// The underlying integer.
     pub fn int(id: HistoryId) u32 {
         return @backingInt(id);
@@ -627,11 +632,16 @@ pub const HistoryId = enum(u32) {
 /// thin: it names no row on its own, it just keeps ids from compiling
 /// against each other (a
 /// [PlaylistNodeId](#rekordlib.device_export.PlaylistNodeId) where a
-/// track id is wanted, say). Any integer names a track: `@fromBackingInt`
-/// builds one, [int](#rekordlib.device_export.TrackId.int) reads it
-/// back.
+/// track id is wanted, say). Any integer names a track:
+/// [fromInt](#rekordlib.device_export.TrackId.fromInt) builds one,
+/// [int](#rekordlib.device_export.TrackId.int) reads it back.
 pub const TrackId = enum(u32) {
     _,
+
+    /// The id naming integer `n`.
+    pub fn fromInt(n: u32) TrackId {
+        return @fromBackingInt(n);
+    }
 
     /// The underlying integer.
     pub fn int(id: TrackId) u32 {
@@ -651,6 +661,11 @@ pub const PlaylistNodeId = enum(u32) {
     root = 0,
     _,
 
+    /// The id naming integer `n`.
+    pub fn fromInt(n: u32) PlaylistNodeId {
+        return @fromBackingInt(n);
+    }
+
     /// The underlying integer.
     pub fn int(id: PlaylistNodeId) u32 {
         return @backingInt(id);
@@ -665,6 +680,11 @@ pub const PlaylistNodeId = enum(u32) {
 /// [DeviceExport.addTagsToTrack](#rekordlib.device_export.DeviceExport.addTagsToTrack).
 pub const TagId = enum(u32) {
     _,
+
+    /// The id naming integer `n`.
+    pub fn fromInt(n: u32) TagId {
+        return @fromBackingInt(n);
+    }
 
     /// The underlying integer.
     pub fn int(id: TagId) u32 {
@@ -8600,15 +8620,15 @@ test "playlist tree nests folders in row order" {
     defer playlists.deinit();
 
     try testing.expectEqual(@as(usize, 2), playlists.roots.len);
-    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(1))), playlists.roots[0].playlist.id);
+    try testing.expectEqual(PlaylistNodeId.fromInt(1), playlists.roots[0].playlist.id);
     try testing.expectEqualStrings("aaaaa", playlists.roots[0].playlist.name);
     const folder = playlists.roots[1].folder;
-    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(100))), folder.id);
+    try testing.expectEqual(PlaylistNodeId.fromInt(100), folder.id);
     try testing.expectEqualStrings("Folder", folder.name);
     try testing.expectEqual(@as(usize, 2), folder.children.items.len);
-    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(101))), folder.children.items[0].playlist.id);
+    try testing.expectEqual(PlaylistNodeId.fromInt(101), folder.children.items[0].playlist.id);
     try testing.expectEqualStrings("Leaf B", folder.children.items[0].playlist.name);
-    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(102))), folder.children.items[1].playlist.id);
+    try testing.expectEqual(PlaylistNodeId.fromInt(102), folder.children.items[1].playlist.id);
     try testing.expectEqualStrings("Leaf A", folder.children.items[1].playlist.name);
 }
 
@@ -8688,13 +8708,13 @@ test "playlist tree cuts parent-id cycles" {
     // duplicated id 5 is expanded once (inside the id-0 folder) and skipped
     // at the top level.
     try testing.expectEqual(@as(usize, 2), playlists.roots.len);
-    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(1))), playlists.roots[0].playlist.id);
+    try testing.expectEqual(PlaylistNodeId.fromInt(1), playlists.roots[0].playlist.id);
     const root_cycle = playlists.roots[1].folder;
-    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(0))), root_cycle.id);
+    try testing.expectEqual(PlaylistNodeId.fromInt(0), root_cycle.id);
     try testing.expectEqual(@as(usize, 2), root_cycle.children.items.len);
-    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(1))), root_cycle.children.items[0].playlist.id);
+    try testing.expectEqual(PlaylistNodeId.fromInt(1), root_cycle.children.items[0].playlist.id);
     const inner = root_cycle.children.items[1].folder;
-    try testing.expectEqual(@as(PlaylistNodeId, @fromBackingInt(@intCast(5))), inner.id);
+    try testing.expectEqual(PlaylistNodeId.fromInt(5), inner.id);
     try testing.expectEqual(@as(usize, 0), inner.children.items.len);
 }
 
