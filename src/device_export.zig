@@ -1696,11 +1696,17 @@ pub const DeviceExport = struct {
         return if (e.ol_state == .store) &e.ol_state.store else null;
     }
 
-    /// The export's playlist tree (see
-    /// `getPlaylistsDb` for the
-    /// shape and ownership rules); on an OL-only export, built from the
-    /// OL `playlist` rows (see
-    /// [DeviceExport](#rekordlib.device_export.DeviceExport)).
+    /// The export's playlist tree: the nodes parented to the root form
+    /// the top level and folders expand into their children, siblings
+    /// in the order the player shows them, names decoded to UTF-8. A
+    /// node unreachable from the root (parented to a missing id) does
+    /// not appear, and a folder is expanded at most once, so parent-id
+    /// cycles in corrupt data cannot repeat a subtree. On an OL-only
+    /// export the tree is built from the OL `playlist` rows (see
+    /// [DeviceExport](#rekordlib.device_export.DeviceExport)). The
+    /// caller owns the tree;
+    /// [deinit](#rekordlib.device_export.PlaylistTree.deinit) frees
+    /// all of it.
     pub fn playlists(
         e: *DeviceExport,
     ) (OpenPdbError || PlaylistTreeError || OpenOLError || error{DatabaseNotFound})!PlaylistTree {
@@ -5615,22 +5621,12 @@ fn buildTree(
     return roots;
 }
 
-/// Builds the playlist tree from a database's playlist-tree rows: nodes
-/// parented to 0 form the top level, folders expand into their children
-/// — siblings ordered by `sort_order`, the order the player shows them
-/// in — and names are decoded to UTF-8. Nodes unreachable from the root
-/// (parented to a missing id) do not appear; a folder id is expanded at
-/// most once, so parent-id cycles in corrupt data cannot double-include
-/// a subtree. The build is iterative and the whole tree lives in one
-/// arena, so nesting of any depth builds and tears down without
-/// touching the call stack.
-///
-/// The caller owns the tree; [deinit](#rekordlib.device_export.PlaylistTree.deinit)
-/// frees everything:
-///
-///     const device = @import("rekordlib").device;
-///     var tree = try export.getPlaylistsDb(alloc, &db);
-///     defer tree.deinit();
+/// The pdb body of
+/// [playlists](#rekordlib.device_export.DeviceExport.playlists), over
+/// the playlist-tree rows: `parent_id` 0 parents the top level and
+/// siblings order by `sort_order`. The build is iterative and the whole
+/// tree lives in one arena, so nesting of any depth builds and tears
+/// down without touching the call stack.
 fn getPlaylistsDb(
     alloc: std.mem.Allocator,
     db: *const pdb.Database,
@@ -5699,21 +5695,6 @@ fn siblingBefore(_: void, a: *const pdb.PlaylistTreeNode, b: *const pdb.Playlist
     return a.sort_order < b.sort_order;
 }
 
-/// The OL-only [playlists](#rekordlib.device_export.DeviceExport.playlists)
-/// body (see
-/// `getPlaylistsDb` for the
-/// shape and ownership rules): the same tree over the OL `playlist`
-/// rows — `playlist_id_parent` 0 parents the top level, `attribute` 1
-/// marks a folder, and siblings order by `sequenceNo` with NULLs last.
-/// Only the library's rows are read; the handle's method also sees the
-/// nodes created this session.
-fn getPlaylistsOl(
-    alloc: std.mem.Allocator,
-    lib: *const onelibrary.Library,
-) std.mem.Allocator.Error!PlaylistTree {
-    return olPlaylistTree(alloc, lib.playlists, null);
-}
-
 /// The `playlist` rows as the session sees them: the disk rows minus
 /// the ones queued for deletion, a queued update standing in for its
 /// row, then the store's pending inserts. The caller owns the slice;
@@ -5741,8 +5722,11 @@ fn olEffectivePlaylists(
     return rows.toOwnedSlice(alloc);
 }
 
-/// `getPlaylistsOl` over
-/// `olEffectivePlaylists`.
+/// The OL-only [playlists](#rekordlib.device_export.DeviceExport.playlists)
+/// body: the same tree over the `playlist` rows as the session sees
+/// them (`olEffectivePlaylists`) — `playlist_id_parent` 0 parents the
+/// top level, `attribute` 1 marks a folder, and siblings order by
+/// `sequenceNo` with NULLs last.
 fn olPlaylistTree(
     alloc: std.mem.Allocator,
     disk: []const onelibrary.Playlist,
