@@ -132,11 +132,11 @@ try ex.setPlaylistTracks(playlist, &.{ track.id, other.id });
 Tags live in the tag database (`exportExt.pdb`), which loads lazily on first use. Both this db and the OneLibrary one organize them as the same tree — categories at the top, tags as the leaves under a category, each row pointing at its parent by id:
 
 ```zig
-const category = try ex.createTagCategory("Mood");
+const category = try ex.getOrCreateTagCategory("Mood");
 try ex.addTagsToTrack(track.id, category, &.{ "Warm-up", "Vocal" });
 ```
 
-`tags` reads the tree back — every category with its tags, unsaved ones included — and `trackTagIds` lists the tags a track carries. On a reopened export, `tags` is how you find an existing category's id: `createTagCategory` always creates a new category, even under a name already in use.
+`tags` reads the tree back — every category with its tags, unsaved ones included — and `trackTagIds` lists the tags a track carries. `getOrCreateTagCategory` returns the existing category when one already carries the name, so it is safe to call on a reopened export. Tagging is idempotent too: adding a tag a track already carries changes nothing.
 
 ```zig
 var tree = try ex.tags();

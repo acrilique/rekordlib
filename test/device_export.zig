@@ -1007,7 +1007,7 @@ test "a save blocked at the first OL batch recovers whole on retry" {
     });
     const pl = try ex.createPlaylist("pl", .root);
     try ex.addTrackToPlaylist(pl, first.id);
-    const cat = try ex.createTagCategory("Cats");
+    const cat = try ex.getOrCreateTagCategory("Cats");
     try ex.addTagsToTrack(first.id, cat, &.{"fav"});
     try ex.save();
 
@@ -2229,7 +2229,7 @@ test "add tags creates category leaves and junctions" {
         .file_path = "/Contents/b.mp3",
     })).id;
 
-    const cat = try ex.createTagCategory("My Tags");
+    const cat = try ex.getOrCreateTagCategory("My Tags");
     // The duplicate "Techno" within id1's call must collapse.
     try ex.addTagsToTrack(id1, cat, &.{ "Techno", "Dub", "Techno" });
     // The shared "Dub" must reuse one leaf row.
@@ -2297,6 +2297,61 @@ test "add tags creates category leaves and junctions" {
     for (rows.track_tags.items) |tt| try testing.expectEqual(@as(u32, 3), tt.unknown_const);
 }
 
+test "repeated tag calls add no second category or junction" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var mood: device_export.TagId = undefined;
+    var track: device_export.TrackId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        defer ex.deinit();
+        track = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
+
+        mood = try ex.getOrCreateTagCategory("Mood");
+        try testing.expectEqual(mood, try ex.getOrCreateTagCategory("Mood"));
+        try testing.expect(mood != try ex.getOrCreateTagCategory("Energy"));
+
+        try ex.addTagsToTrack(track, mood, &.{"Dark"});
+        try ex.addTagsToTrack(track, mood, &.{"Dark"});
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        defer ex.deinit();
+        try testing.expectEqual(mood, try ex.getOrCreateTagCategory("Mood"));
+        try ex.addTagsToTrack(track, mood, &.{"Dark"});
+        try ex.save();
+    }
+
+    var ext = try openSavedExtDb(&tmp, io, alloc);
+    defer ext.deinit();
+    var rows = try collectExtRows(alloc, &ext);
+    defer rows.deinit(alloc);
+    var categories: usize = 0;
+    for (rows.tags.items) |tag| {
+        if (tag.raw_is_category != 0) categories += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), categories);
+    try testing.expectEqual(@as(usize, 1), rows.track_tags.items.len);
+
+    if (onelibrary.mode == .off) return;
+    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    defer ex.deinit();
+    const lib = (try ex.openOneLibrary()).?;
+    try testing.expectEqual(@as(usize, 1), lib.my_tag_contents.len);
+    var ol_categories: usize = 0;
+    for (lib.my_tags) |row| {
+        if ((row.attribute orelse 0) == 1) ol_categories += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), ol_categories);
+}
+
 test "tag reads list categories, tags, and a track's tags" {
     const alloc = testing.allocator;
     const io = testing.io;
@@ -2318,12 +2373,12 @@ test "tag reads list categories, tags, and a track's tags" {
         try testing.expectEqual(@as(usize, 0), empty.categories.len);
         empty.deinit();
 
-        const genre = try ex.createTagCategory("Genre");
-        mood = try ex.createTagCategory("Mood");
+        const genre = try ex.getOrCreateTagCategory("Genre");
+        mood = try ex.getOrCreateTagCategory("Mood");
         try ex.addTagsToTrack(id1, genre, &.{ "Techno", "Dub" });
         try ex.addTagsToTrack(id2, genre, &.{"Dub"});
         try ex.addTagsToTrack(id1, mood, &.{"Dark"});
-        // A repeated label stacks a junction; the read reports it once.
+        // A repeated label adds nothing.
         try ex.addTagsToTrack(id1, mood, &.{"Dark"});
 
         // Before and after the save, the reads agree.
@@ -2482,7 +2537,7 @@ test "tags can be taken off a track" {
             tmp.dir.access(io, "PIONEER/rekordbox/exportExt.pdb", .{}),
         );
 
-        category = try ex.createTagCategory("Mood");
+        category = try ex.getOrCreateTagCategory("Mood");
         try ex.addTagsToTrack(t1, category, &.{ "Warm", "Vocal", "Dark" });
         try ex.addTagsToTrack(t1, category, &.{"Dark"});
         try ex.addTagsToTrack(t2, category, &.{"Warm"});
@@ -2549,7 +2604,7 @@ test "OL-only roots take tags off a track" {
     {
         var ex = try device_export.DeviceExport.open(alloc, io, root);
         defer ex.deinit();
-        category = try ex.createTagCategory("Mood");
+        category = try ex.getOrCreateTagCategory("Mood");
         try ex.addTagsToTrack(track, category, &.{ "Warm", "Hazy" });
         const hazy = try tagIdByLabel(&ex, "Hazy");
         const warm = try tagIdByLabel(&ex, "Warm");
@@ -2615,7 +2670,7 @@ test "tags and categories can be renamed" {
         var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
-        category = try ex.createTagCategory("Mood");
+        category = try ex.getOrCreateTagCategory("Mood");
         try ex.addTagsToTrack(track, category, &.{ "Warm", "Dark" });
         warm = try tagIdByLabel(&ex, "Warm");
         dark = try tagIdByLabel(&ex, "Dark");
@@ -2731,8 +2786,8 @@ test "tags and categories can be removed" {
         defer ex.deinit();
         t1 = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
         t2 = (try ex.addTrack(.{ .title = "two", .file_path = "/Contents/two.mp3" })).id;
-        mood = try ex.createTagCategory("Mood");
-        energy = try ex.createTagCategory("Energy");
+        mood = try ex.getOrCreateTagCategory("Mood");
+        energy = try ex.getOrCreateTagCategory("Energy");
         try ex.addTagsToTrack(t1, mood, &.{ "Warm", "Dark" });
         try ex.addTagsToTrack(t2, mood, &.{"Warm"});
         try ex.addTagsToTrack(t1, energy, &.{ "High", "Low" });
@@ -2768,7 +2823,7 @@ test "tags and categories can be removed" {
         try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "High"));
 
         // So does one that never saved.
-        const unsaved = try ex.createTagCategory("Unsaved");
+        const unsaved = try ex.getOrCreateTagCategory("Unsaved");
         try ex.addTagsToTrack(t1, unsaved, &.{"Gone"});
         try ex.removeTag(unsaved);
         try expectTrackTags(&ex, t1, &.{dark});
@@ -2870,7 +2925,7 @@ test "add tags rejects unknown track" {
 
     var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
     defer ex.deinit();
-    const cat = try ex.createTagCategory("My Tags");
+    const cat = try ex.getOrCreateTagCategory("My Tags");
     try testing.expectError(error.UnknownForeignKey, ex.addTagsToTrack(.fromInt(999), cat, &.{"x"}));
 }
 
@@ -2914,7 +2969,7 @@ test "add tags ignores empty labels" {
         .file_path = "/Contents/a.mp3",
     })).id;
 
-    const cat = try ex.createTagCategory("My Tags");
+    const cat = try ex.getOrCreateTagCategory("My Tags");
     try ex.addTagsToTrack(id, cat, &.{ "", "" });
     try ex.save();
 
@@ -2945,7 +3000,7 @@ test "open preserves existing tags" {
             .filename = "a.mp3",
             .file_path = "/Contents/a.mp3",
         })).id;
-        const cat = try ex.createTagCategory("My Tags");
+        const cat = try ex.getOrCreateTagCategory("My Tags");
         try ex.addTagsToTrack(id, cat, &.{ "Techno", "Dub" });
         try ex.save();
     }
@@ -2963,7 +3018,7 @@ test "open preserves existing tags" {
         .file_path = "/Contents/a.mp3",
     })).id;
     try ex.addTagsToTrack(id, .fromInt(1), &.{"House"});
-    const cat2 = try ex.createTagCategory("Mood");
+    const cat2 = try ex.getOrCreateTagCategory("Mood");
     try ex.addTagsToTrack(id, cat2, &.{"Dark"});
     try ex.save();
 
@@ -3621,7 +3676,7 @@ test "tag operations mirror into the OL db" {
         .title = "a",
         .file_path = "/Contents/a.mp3",
     })).id;
-    const cat = try ex.createTagCategory("My Tags");
+    const cat = try ex.getOrCreateTagCategory("My Tags");
     try ex.addTagsToTrack(track, cat, &.{ "Techno", "Dub" });
     // The second call dedups Techno and adds one leaf.
     try ex.addTagsToTrack(track, cat, &.{ "Techno", "House" });
@@ -3662,9 +3717,9 @@ test "tag operations mirror into the OL db" {
         try testing.expectEqual(@as(i64, tag.parent_id), mirrored.myTag_id_parent.?);
     }
 
-    // Junctions are not deduplicated across calls: the second call's
-    // "Techno" stacks a second junction for the same leaf — 4 total.
-    try testing.expectEqual(@as(usize, 4), lib.my_tag_contents.len);
+    // The second call's "Techno" is already on the track: one junction
+    // per leaf, 3 total.
+    try testing.expectEqual(@as(usize, 3), lib.my_tag_contents.len);
     for (lib.my_tag_contents) |junction| {
         try testing.expectEqual(@as(i64, track.int()), junction.content_id.?);
         try testing.expect(lib.byId(onelibrary.MyTag, junction.myTag_id.?) != null);
@@ -5402,7 +5457,7 @@ test "OL-only roots write tags through the OL db" {
     const track_id = (try ex.openOneLibrary()).?.contents[0].content_id;
     const track = device_export.TrackId.fromInt(@intCast(track_id));
 
-    const cat = try ex.createTagCategory("Mood");
+    const cat = try ex.getOrCreateTagCategory("Mood");
     try testing.expectError(
         error.UnknownForeignKey,
         ex.addTagsToTrack(.fromInt(999_999), cat, &.{"Warm"}),

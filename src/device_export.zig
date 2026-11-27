@@ -675,7 +675,7 @@ pub const PlaylistNodeId = enum(u32) {
 /// A tag category or leaf tag — one id space (`exportExt.pdb`'s
 /// [TagOrCategory](#rekordlib.pdb.TagOrCategory) rows); categories are
 /// the ones
-/// [DeviceExport.createTagCategory](#rekordlib.device_export.DeviceExport.createTagCategory)
+/// [DeviceExport.getOrCreateTagCategory](#rekordlib.device_export.DeviceExport.getOrCreateTagCategory)
 /// mints, leaves attach under one through
 /// [DeviceExport.addTagsToTrack](#rekordlib.device_export.DeviceExport.addTagsToTrack).
 pub const TagId = enum(u32) {
@@ -4656,19 +4656,27 @@ pub const DeviceExport = struct {
         }
     }
 
-    /// Creates a top-level tag category (e.g. "My Tags") in the tag
-    /// database and returns its id. Leaf tags attach under a category
+    /// The id of the top-level tag category named `name` (e.g. "My
+    /// Tags"), creating it in the tag database when no category carries
+    /// that name. Among several categories of one name, the first in
+    /// position order answers. Leaf tags attach under a category
     /// through
     /// [addTagsToTrack](#rekordlib.device_export.DeviceExport.addTagsToTrack).
     /// The tag database (`exportExt.pdb`) loads lazily on first use —
     /// recovering the ext rows it carries and the OneLibrary tree it
     /// does not; nothing lands on disk before
-    /// [save](#rekordlib.device_export.DeviceExport.save). When the
-    /// export carries a OneLibrary db the category mirrors into its
-    /// `myTag` tree under the same id.
-    pub fn createTagCategory(e: *DeviceExport, name: []const u8) TagError!TagId {
+    /// [save](#rekordlib.device_export.DeviceExport.save), and finding
+    /// an existing category queues no write. When the export carries a
+    /// OneLibrary db a new category mirrors into its `myTag` tree under
+    /// the same id.
+    pub fn getOrCreateTagCategory(e: *DeviceExport, name: []const u8) TagError!TagId {
         const state = try e.tagStateMut();
         try e.primeOlStore();
+        try e.ensureExtLoaded();
+        if (e.ext_pdb_state == .loaded) {
+            if (try e.findTagCategoryByName(&e.ext_pdb_state.loaded, name)) |existing|
+                return .fromInt(existing);
+        }
         e.ext_dirty = true;
         const db = try e.extDb();
         const id = try state.next_tag_id.mint();
@@ -4693,16 +4701,33 @@ pub const DeviceExport = struct {
         return @fromBackingInt(@intCast(id));
     }
 
+    /// The category named `name` with the lowest position, if any.
+    fn findTagCategoryByName(
+        e: *DeviceExport,
+        db: *const pdb.Database,
+        name: []const u8,
+    ) TagError!?u32 {
+        var arena = std.heap.ArenaAllocator.init(e.alloc);
+        defer arena.deinit();
+        var found: ?struct { id: u32, position: u32 } = null;
+        var it = (try rowsOfOrEmpty(db, pdb.TagOrCategory)) orelse return null;
+        while (try it.next()) |row| {
+            if (row.raw_is_category == 0) continue;
+            if (found) |f| if (f.position <= row.position) continue;
+            const row_name = try decodeOrEmpty(row.offsets.inner.name, arena.allocator());
+            if (std.mem.eql(u8, row_name, name)) found = .{ .id = row.id, .position = row.position };
+        }
+        return if (found) |f| f.id else null;
+    }
+
     /// Associates `labels` with `track` under `category` in the tag
     /// database. Empty labels are dropped. Duplicates — within this call
     /// or already existing under the category — collapse to one leaf
-    /// row. The junction rows themselves are not deduplicated: each call
-    /// inserts one junction per kept label, so repeating a label in a
-    /// later call stacks a duplicate junction (junction rows carry no
-    /// writer state, so recovery cannot see them). `track_id` must name
+    /// row, and a tag the track already carries gains no second
+    /// junction, so repeating a call changes nothing. `track_id` must name
     /// an existing track, and `category_id` a category this handle knows
     /// — one returned by
-    /// [createTagCategory](#rekordlib.device_export.DeviceExport.createTagCategory),
+    /// [getOrCreateTagCategory](#rekordlib.device_export.DeviceExport.getOrCreateTagCategory),
     /// or one recovered from the opened `exportExt.pdb` or the
     /// OneLibrary db's `myTag` tree, which
     /// [tags](#rekordlib.device_export.DeviceExport.tags) lists —
@@ -4755,8 +4780,17 @@ pub const DeviceExport = struct {
         if (kept.items.len == 0) return;
 
         const ext_db = try e.extDb();
+        var carried = std.AutoHashMapUnmanaged(u32, void).empty;
+        defer carried.deinit(e.alloc);
+        if (try rowsOfOrEmpty(ext_db, pdb.TrackTag)) |rows| {
+            var it = rows;
+            while (try it.next()) |junction| {
+                if (junction.track_id == track_id) try carried.put(e.alloc, junction.tag_id, {});
+            }
+        }
         for (kept.items) |label| {
             const tag_id = try e.getOrCreateTag(state, ext_db, category_id, label);
+            if (carried.contains(tag_id)) continue;
             const a = ext_db.arena.allocator();
             const boxed = try a.create(pdb.TrackTag);
             boxed.* = .{ .track_id = track_id, .tag_id = tag_id };
@@ -4818,9 +4852,8 @@ pub const DeviceExport = struct {
     /// carrying it stay. `tag` must name an existing tag or category,
     /// else `UnknownForeignKey`. A tag cannot take a name another tag of
     /// its category already carries (`DuplicateName`); categories are
-    /// not checked against each other, as
-    /// [createTagCategory](#rekordlib.device_export.DeviceExport.createTagCategory)
-    /// does not either. The OneLibrary `myTag` row follows.
+    /// not checked against each other. The OneLibrary `myTag` row
+    /// follows.
     pub fn renameTag(e: *DeviceExport, tag: TagId, name: []const u8) RenameTagError!void {
         const id = tag.int();
         const state = try e.tagStateMut();
