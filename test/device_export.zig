@@ -2352,6 +2352,27 @@ test "repeated tag calls add no second category or junction" {
     try testing.expectEqual(@as(usize, 2), ol_categories);
 }
 
+test "a category cannot take another category's name" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    defer ex.deinit();
+    const mood = try ex.getOrCreateTagCategory("Mood");
+    const energy = try ex.getOrCreateTagCategory("Energy");
+
+    try testing.expectError(error.DuplicateName, ex.renameTag(energy, "Mood"));
+    try ex.renameTag(mood, "Mood");
+    try ex.renameTag(energy, "Drive");
+    try testing.expectEqual(energy, try ex.getOrCreateTagCategory("Drive"));
+    try testing.expectEqual(mood, try ex.getOrCreateTagCategory("Mood"));
+}
+
 test "tag reads list categories, tags, and a track's tags" {
     const alloc = testing.allocator;
     const io = testing.io;

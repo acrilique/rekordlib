@@ -893,8 +893,8 @@ pub const TagEditError = TagError || pdb.Database.RemoveRowError;
 /// Error of
 /// [DeviceExport.renameTag](#rekordlib.device_export.DeviceExport.renameTag):
 /// the [TagEditError](#rekordlib.device_export.TagEditError) reasons, or
-/// `DuplicateName` — another tag of the same category already carries
-/// the name.
+/// `DuplicateName` — another tag of the same category, or another
+/// category, already carries the name.
 pub const RenameTagError = TagEditError || error{DuplicateName};
 
 /// The play-history methods fail for the same reasons as the playlist ones.
@@ -4851,9 +4851,8 @@ pub const DeviceExport = struct {
     /// Renames a tag or a tag category; its id, position and the tracks
     /// carrying it stay. `tag` must name an existing tag or category,
     /// else `UnknownForeignKey`. A tag cannot take a name another tag of
-    /// its category already carries (`DuplicateName`); categories are
-    /// not checked against each other. The OneLibrary `myTag` row
-    /// follows.
+    /// its category already carries, nor a category the name of another
+    /// category (`DuplicateName`). The OneLibrary `myTag` row follows.
     pub fn renameTag(e: *DeviceExport, tag: TagId, name: []const u8) RenameTagError!void {
         const id = tag.int();
         const state = try e.tagStateMut();
@@ -4873,6 +4872,17 @@ pub const DeviceExport = struct {
             }
             owned_label = try sa.dupe(u8, name);
             try state.tags_by_key.ensureUnusedCapacity(sa, 1);
+        } else {
+            var scratch = std.heap.ArenaAllocator.init(e.alloc);
+            defer scratch.deinit();
+            const current = try decodeOrSkip(old.offsets.inner.name, scratch.allocator());
+            if (current) |own| if (std.mem.eql(u8, own, name)) return;
+            var it = try db.rowsOf(pdb.TagOrCategory);
+            while (try it.next()) |other| {
+                if (other.raw_is_category == 0 or other.id == id) continue;
+                const other_name = try decodeOrEmpty(other.offsets.inner.name, scratch.allocator());
+                if (std.mem.eql(u8, other_name, name)) return error.DuplicateName;
+            }
         }
         const old_label = try decodeOrSkip(old.offsets.inner.name, e.alloc);
         defer if (old_label) |label| e.alloc.free(label);
