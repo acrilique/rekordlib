@@ -2373,6 +2373,106 @@ test "a category cannot take another category's name" {
     try testing.expectEqual(mood, try ex.getOrCreateTagCategory("Mood"));
 }
 
+/// Checks the tag tree against `want`: category names in order, each
+/// followed by its tag labels in order.
+fn expectTagOrder(
+    ex: *device_export.DeviceExport,
+    want: []const struct { name: []const u8, labels: []const []const u8 },
+) !void {
+    var tree = try ex.tags();
+    defer tree.deinit();
+    try testing.expectEqual(want.len, tree.categories.len);
+    for (want, tree.categories) |w, category| {
+        try testing.expectEqualStrings(w.name, category.name);
+        try testing.expectEqual(w.labels.len, category.tags.len);
+        for (w.labels, category.tags) |label, tag_row|
+            try testing.expectEqualStrings(label, tag_row.label);
+    }
+}
+
+fn tagIdOf(ex: *device_export.DeviceExport, name: []const u8) !device_export.TagId {
+    var tree = try ex.tags();
+    defer tree.deinit();
+    for (tree.categories) |category| {
+        if (std.mem.eql(u8, category.name, name)) return category.id;
+        for (category.tags) |tag_row| {
+            if (std.mem.eql(u8, tag_row.label, name)) return tag_row.id;
+        }
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "tags and categories can be moved among their siblings" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    {
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        defer ex.deinit();
+        const track = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
+        const mood = try ex.getOrCreateTagCategory("Mood");
+        const energy = try ex.getOrCreateTagCategory("Energy");
+        _ = try ex.getOrCreateTagCategory("Place");
+        try ex.addTagsToTrack(track, mood, &.{ "Dark", "Warm", "Hazy" });
+        try ex.addTagsToTrack(track, energy, &.{ "High", "Low" });
+
+        try ex.moveTag(try tagIdOf(&ex, "Hazy"), 0);
+        try ex.moveTag(mood, 99);
+        try testing.expectError(error.UnknownForeignKey, ex.moveTag(.fromInt(999), 0));
+        try expectTagOrder(&ex, &.{
+            .{ .name = "Energy", .labels = &.{ "High", "Low" } },
+            .{ .name = "Place", .labels = &.{} },
+            .{ .name = "Mood", .labels = &.{ "Hazy", "Dark", "Warm" } },
+        });
+
+        // New rows still land at the end of their siblings.
+        try ex.addTagsToTrack(track, mood, &.{"Late"});
+        _ = try ex.getOrCreateTagCategory("Last");
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        defer ex.deinit();
+        try expectTagOrder(&ex, &.{
+            .{ .name = "Energy", .labels = &.{ "High", "Low" } },
+            .{ .name = "Place", .labels = &.{} },
+            .{ .name = "Mood", .labels = &.{ "Hazy", "Dark", "Warm", "Late" } },
+            .{ .name = "Last", .labels = &.{} },
+        });
+        // Saved rows move too.
+        try ex.moveTag(try tagIdOf(&ex, "Late"), 1);
+        try ex.moveTag(try tagIdOf(&ex, "Last"), 0);
+        try ex.save();
+    }
+    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    defer ex.deinit();
+    try expectTagOrder(&ex, &.{
+        .{ .name = "Last", .labels = &.{} },
+        .{ .name = "Energy", .labels = &.{ "High", "Low" } },
+        .{ .name = "Place", .labels = &.{} },
+        .{ .name = "Mood", .labels = &.{ "Hazy", "Late", "Dark", "Warm" } },
+    });
+
+    // The OneLibrary tree carries the same positions.
+    var ext = try openSavedExtDb(&tmp, io, alloc);
+    defer ext.deinit();
+    var rows = try collectExtRows(alloc, &ext);
+    defer rows.deinit(alloc);
+    try testing.expectEqual(@as(usize, 10), rows.tags.items.len);
+    if (onelibrary.mode == .off) return;
+    const lib = (try ex.openOneLibrary()).?;
+    try testing.expectEqual(rows.tags.items.len, lib.my_tags.len);
+    for (rows.tags.items) |tag_row| {
+        const mirrored = lib.byId(onelibrary.MyTag, tag_row.id).?;
+        try testing.expectEqual(@as(i64, tag_row.position), mirrored.sequenceNo.?);
+    }
+}
+
 test "tag reads list categories, tags, and a track's tags" {
     const alloc = testing.allocator;
     const io = testing.io;

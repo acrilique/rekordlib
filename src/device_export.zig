@@ -4971,6 +4971,58 @@ pub const DeviceExport = struct {
         }
     }
 
+    /// Moves a tag among the tags of its category, or a category among
+    /// the categories, to `position` — counted from 0 among the other
+    /// siblings; a position past the end appends. A tag stays in its
+    /// category. `tag` must name an existing tag or category, else
+    /// `UnknownForeignKey`. The siblings renumber densely. The
+    /// OneLibrary `myTag` rows follow.
+    pub fn moveTag(e: *DeviceExport, tag: TagId, position: usize) TagEditError!void {
+        const id = tag.int();
+        const state = try e.tagStateMut();
+        try e.primeOlStore();
+        try e.ensureExtLoaded();
+        if (e.ext_pdb_state != .loaded) return error.UnknownForeignKey;
+        const db = &e.ext_pdb_state.loaded;
+        const target = (try findTagRow(db, id)) orelse return error.UnknownForeignKey;
+        const is_category = target.raw_is_category != 0;
+
+        var siblings = std.ArrayList(*pdb.TagOrCategory).empty;
+        defer siblings.deinit(e.alloc);
+        var it = try db.rowsOf(pdb.TagOrCategory);
+        while (try it.next()) |row| {
+            if (row.id == id or (row.raw_is_category != 0) != is_category) continue;
+            if (!is_category and row.parent_id != target.parent_id) continue;
+            try siblings.append(e.alloc, row);
+        }
+        // Stable, so rows sharing a position keep their row order.
+        std.sort.insertion(*pdb.TagOrCategory, siblings.items, {}, struct {
+            fn before(_: void, lhs: *pdb.TagOrCategory, rhs: *pdb.TagOrCategory) bool {
+                return lhs.position < rhs.position;
+            }
+        }.before);
+        try siblings.insert(e.alloc, @min(position, siblings.items.len), target);
+        if (!is_category)
+            try state.tag_leaf_counts.ensureUnusedCapacity(state.arena.allocator(), 1);
+
+        const store = try e.olStore();
+        for (siblings.items, 0..) |row, i| {
+            const ordinal: u32 = @intCast(i);
+            if (row.position == ordinal) continue;
+            row.position = ordinal;
+            e.ext_dirty = true;
+            if (store) |st| {
+                if (try e.olMyTagRowMut(st, row.id)) |ol_row| ol_row.sequenceNo = ordinal;
+            }
+        }
+        const next: IdMint(u32) = .{ .next = @intCast(siblings.items.len) };
+        if (is_category) {
+            state.next_category_position = next;
+        } else {
+            state.tag_leaf_counts.putAssumeCapacity(target.parent_id, next);
+        }
+    }
+
     /// Removes a tag, taking it off every track that carries it, or a
     /// tag category with all of its tags. `tag` must name an existing
     /// tag or category, else `UnknownForeignKey`. The ids are not reused
