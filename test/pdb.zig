@@ -3107,3 +3107,34 @@ test "num_rows append: track row with new strings via calculated offsets" {
     defer alloc.free(out2);
     try testing.expectEqualSlices(u8, out, out2);
 }
+
+test "removeRow takes the row rowsOf yields out of its table" {
+    const alloc = testing.allocator;
+    var db = try pdb.Database.create(alloc, .plain, &pdb.standard_table_page_types);
+    defer db.deinit();
+
+    for ([_]u32{ 10, 20, 30 }) |track_id| {
+        const boxed = try db.arena.allocator().create(pdb.PlaylistEntry);
+        boxed.* = .{ .entry_index = track_id / 10, .track_id = track_id, .playlist_id = 1 };
+        var row = pdb.Row{ .playlist_entry = boxed };
+        _ = try db.addRow(&row);
+    }
+
+    var it = try db.rowsOf(pdb.PlaylistEntry);
+    const doomed = while (try it.next()) |entry| {
+        if (entry.track_id == 20) break entry;
+    } else return error.TestUnexpectedResult;
+    try db.removeRow(pdb.PlaylistEntry, doomed);
+    try testing.expectError(error.RowNotFound, db.removeRow(pdb.PlaylistEntry, doomed));
+
+    const out = try db.serialize(alloc);
+    defer alloc.free(out);
+    var reparsed = try pdb.Database.parse(alloc, out, .plain);
+    defer reparsed.deinit();
+    inline for (.{ &db, &reparsed }) |d| {
+        var left = try d.rowsOf(pdb.PlaylistEntry);
+        try testing.expectEqual(@as(u32, 10), (try left.next()).?.track_id);
+        try testing.expectEqual(@as(u32, 30), (try left.next()).?.track_id);
+        try testing.expect((try left.next()) == null);
+    }
+}

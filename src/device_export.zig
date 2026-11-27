@@ -2832,7 +2832,7 @@ pub const DeviceExport = struct {
         // track, and the id stays taken either way.
         var row_union = pdb.Row{ .track = boxed };
         _ = try db.addRow(&row_union);
-        try db.removeRow(.tracks, @ptrCast(old));
+        try db.removeRow(pdb.Track, old);
 
         if (rename) |np| {
             // The dedup index follows the coordinate it keys on.
@@ -3083,7 +3083,7 @@ pub const DeviceExport = struct {
                 trackTagNamesTrack,
             );
         }
-        try db.removeRow(.tracks, @ptrCast(old));
+        try db.removeRow(pdb.Track, old);
 
         _ = state.track_ids.remove(id);
         if (old_path) |p| {
@@ -3539,12 +3539,12 @@ pub const DeviceExport = struct {
         comptime matches: fn (TrackIdMatch, *const T) bool,
     ) RemoveTrackError!void {
         var it = (try rowsOfOrEmpty(db, T)) orelse return;
-        var payloads = std.ArrayList(*const anyopaque).empty;
+        var payloads = std.ArrayList(*const T).empty;
         defer payloads.deinit(e.alloc);
         while (try it.next()) |row| {
             if (matches(ctx, row)) try payloads.append(e.alloc, row);
         }
-        for (payloads.items) |payload| try db.removeRow(pdb.rowPageType(T), payload);
+        for (payloads.items) |payload| try db.removeRow(T, payload);
     }
 
     /// Drops every queued ANLZ image of the track at `audio_path` — a
@@ -4100,7 +4100,7 @@ pub const DeviceExport = struct {
                 // the node.
                 var row = pdb.Row{ .playlist_tree_node = boxed };
                 _ = try db.addRow(&row);
-                try db.removeRow(.playlist_tree, @ptrCast(old));
+                try db.removeRow(pdb.PlaylistTreeNode, old);
 
                 if (try e.olStore()) |store| {
                     if (try e.olPlaylistRowMut(store, id)) |ol_row|
@@ -4137,8 +4137,10 @@ pub const DeviceExport = struct {
 
                 // The subtree: each pass adds the children of the ids
                 // gathered so far, until one adds none.
-                var payloads = std.ArrayList(*const anyopaque).empty;
-                defer payloads.deinit(e.alloc);
+                var nodes = std.ArrayList(*const pdb.PlaylistTreeNode).empty;
+                defer nodes.deinit(e.alloc);
+                var entry_rows = std.ArrayList(*const pdb.PlaylistEntry).empty;
+                defer entry_rows.deinit(e.alloc);
                 var grew = true;
                 while (grew) {
                     grew = false;
@@ -4151,23 +4153,22 @@ pub const DeviceExport = struct {
                 }
                 var it = try db.rowsOf(pdb.PlaylistTreeNode);
                 while (try it.next()) |row| {
-                    if (doomed.contains(row.id)) try payloads.append(e.alloc, row);
+                    if (doomed.contains(row.id)) try nodes.append(e.alloc, row);
                 }
-                const node_rows = payloads.items.len;
                 if (try rowsOfOrEmpty(db, pdb.PlaylistEntry)) |rows| {
                     var entries = rows;
                     while (try entries.next()) |entry| {
-                        if (doomed.contains(entry.playlist_id)) try payloads.append(e.alloc, entry);
+                        if (doomed.contains(entry.playlist_id)) try entry_rows.append(e.alloc, entry);
                     }
                 }
 
                 // Entries before nodes: a failure partway leaves a
                 // playlist short of entries, never entries naming no
                 // playlist.
-                for (payloads.items[node_rows..]) |payload|
-                    try db.removeRow(.playlist_entries, payload);
-                for (payloads.items[0..node_rows]) |payload|
-                    try db.removeRow(.playlist_tree, payload);
+                for (entry_rows.items) |entry|
+                    try db.removeRow(pdb.PlaylistEntry, entry);
+                for (nodes.items) |node_row|
+                    try db.removeRow(pdb.PlaylistTreeNode, node_row);
                 for (doomed.keys()) |gone| {
                     const gone_id: u32 = @intCast(gone);
                     _ = state.playlist_nodes.remove(gone_id);
@@ -4452,7 +4453,7 @@ pub const DeviceExport = struct {
         track_ids: []const u32,
     ) PlaylistEditError!void {
         const state = try e.writerState();
-        var old = std.ArrayList(*const anyopaque).empty;
+        var old = std.ArrayList(*const pdb.PlaylistEntry).empty;
         defer old.deinit(e.alloc);
         if (try rowsOfOrEmpty(db, pdb.PlaylistEntry)) |rows| {
             var it = rows;
@@ -4474,7 +4475,7 @@ pub const DeviceExport = struct {
             var row = pdb.Row{ .playlist_entry = boxed };
             _ = try db.addRow(&row);
         }
-        for (old.items) |payload| try db.removeRow(.playlist_entries, payload);
+        for (old.items) |payload| try db.removeRow(pdb.PlaylistEntry, payload);
         state.playlist_entry_counts.getOrPutAssumeCapacity(playlist_id).value_ptr.* = entry_mint;
 
         if (try e.olStore()) |store| {
@@ -4615,27 +4616,28 @@ pub const DeviceExport = struct {
                 try e.primeOlStore();
                 if (!state.history_ids.contains(id)) return error.UnknownForeignKey;
 
-                var payloads = std.ArrayList(*const anyopaque).empty;
-                defer payloads.deinit(e.alloc);
+                var entries = std.ArrayList(*const pdb.HistoryEntry).empty;
+                defer entries.deinit(e.alloc);
                 if (try rowsOfOrEmpty(db, pdb.HistoryEntry)) |rows| {
                     var it = rows;
                     while (try it.next()) |entry| {
-                        if (entry.playlist_id == id) try payloads.append(e.alloc, entry);
+                        if (entry.playlist_id == id) try entries.append(e.alloc, entry);
                     }
                 }
-                const entry_rows = payloads.items.len;
+                var sessions = std.ArrayList(*const pdb.HistoryPlaylist).empty;
+                defer sessions.deinit(e.alloc);
                 if (try rowsOfOrEmpty(db, pdb.HistoryPlaylist)) |rows| {
                     var it = rows;
                     while (try it.next()) |row| {
-                        if (row.id == id) try payloads.append(e.alloc, row);
+                        if (row.id == id) try sessions.append(e.alloc, row);
                     }
                 }
                 // Entries before the session: a failure partway leaves a
                 // session short of entries, never entries naming none.
-                for (payloads.items[0..entry_rows]) |payload|
-                    try db.removeRow(.history_entries, payload);
-                for (payloads.items[entry_rows..]) |payload|
-                    try db.removeRow(.history_playlists, payload);
+                for (entries.items) |entry|
+                    try db.removeRow(pdb.HistoryEntry, entry);
+                for (sessions.items) |session|
+                    try db.removeRow(pdb.HistoryPlaylist, session);
                 _ = state.history_ids.remove(id);
                 _ = state.history_entry_counts.remove(id);
 
@@ -4781,7 +4783,7 @@ pub const DeviceExport = struct {
 
         if (e.ext_pdb_state == .loaded) {
             const db = &e.ext_pdb_state.loaded;
-            var payloads = std.ArrayList(*const anyopaque).empty;
+            var payloads = std.ArrayList(*const pdb.TrackTag).empty;
             defer payloads.deinit(e.alloc);
             if (try rowsOfOrEmpty(db, pdb.TrackTag)) |rows| {
                 var it = rows;
@@ -4796,7 +4798,7 @@ pub const DeviceExport = struct {
             }
             if (payloads.items.len > 0) e.ext_dirty = true;
             for (payloads.items) |payload|
-                try db.removeRow(pdb.rowPageType(pdb.TrackTag), payload);
+                try db.removeRow(pdb.TrackTag, payload);
         }
 
         const store = (try e.olStore()) orelse return;
@@ -4848,7 +4850,7 @@ pub const DeviceExport = struct {
         // Add before remove: a failure past the add cannot lose the tag.
         var row = pdb.Row{ .tag = boxed };
         _ = try db.addRow(&row);
-        try db.removeRow(pdb.rowPageType(pdb.TagOrCategory), @ptrCast(old));
+        try db.removeRow(pdb.TagOrCategory, old);
 
         if (is_leaf) {
             if (old_label) |label| {
@@ -4888,7 +4890,7 @@ pub const DeviceExport = struct {
         defer doomed.deinit(e.alloc);
         var tag_rows = std.ArrayList(*pdb.TagOrCategory).empty;
         defer tag_rows.deinit(e.alloc);
-        var junctions = std.ArrayList(*const anyopaque).empty;
+        var junctions = std.ArrayList(*const pdb.TrackTag).empty;
         defer junctions.deinit(e.alloc);
         {
             var it = try db.rowsOf(pdb.TagOrCategory);
@@ -4924,9 +4926,9 @@ pub const DeviceExport = struct {
         // Junctions before tags: a failure partway leaves a tag on fewer
         // tracks, never junctions naming no tag.
         for (junctions.items) |payload|
-            try db.removeRow(pdb.rowPageType(pdb.TrackTag), payload);
+            try db.removeRow(pdb.TrackTag, payload);
         for (tag_rows.items) |row| {
-            try db.removeRow(pdb.rowPageType(pdb.TagOrCategory), @ptrCast(row));
+            try db.removeRow(pdb.TagOrCategory, row);
             _ = state.tag_ids.remove(row.id);
             if (row.raw_is_category != 0) {
                 _ = state.tag_categories.remove(row.id);

@@ -2815,10 +2815,11 @@ pub const Database = struct {
         UnexpectedValue,
     };
 
-    /// Removes the row of `page_type`'s table whose boxed payload is
-    /// `payload`. Every [Row](#rekordlib.pdb.Row) variant boxes its
-    /// payload in the database's arena, so the pointer names exactly one
-    /// row. The row leaves the format's deleted-row footprint behind —
+    /// Removes `row` from `T`'s table. `row` is the pointer
+    /// [rowsOf](#rekordlib.pdb.Database.rowsOf) yields: every
+    /// [Row](#rekordlib.pdb.Row) variant boxes its payload in the
+    /// database's arena, so the pointer names exactly one row. The row
+    /// leaves the format's deleted-row footprint behind —
     /// the same state an uncommitted
     /// [allocRow](#rekordlib.pdb.Page.allocRow) leaves: the presence bit
     /// clears and `num_rows_valid` drops, while the heap slot, the
@@ -2833,7 +2834,11 @@ pub const Database = struct {
     /// list shifts. Collect the payload pointers first, then remove each
     /// — the payload pointers are arena-stable across shifts, unlike
     /// [Row](#rekordlib.pdb.Row) addresses.
-    pub fn removeRow(
+    pub fn removeRow(db: *Database, comptime T: type, row: *const T) RemoveRowError!void {
+        return db.removeRowByPayload(rowPageType(T), row);
+    }
+
+    fn removeRowByPayload(
         db: *Database,
         page_type: PageType,
         payload: *const anyopaque,
