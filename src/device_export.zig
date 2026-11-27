@@ -5145,7 +5145,7 @@ pub const DeviceExport = struct {
     /// 1. The default directory tree, on a
     ///    [create](#rekordlib.device_export.DeviceExport.create)d export
     ///    only.
-    /// 2. The four setting files.
+    /// 2. The queued setting files.
     /// 3. The queued ANLZ files.
     /// 4. The relocated ANLZ files
     ///    [updateTrack](#rekordlib.device_export.DeviceExport.updateTrack)'s
@@ -5411,9 +5411,10 @@ pub const DeviceExport = struct {
 
     /// Writes the default directory tree of a fresh export:
     /// `PIONEER/rekordbox`, `PIONEER/USBANLZ`, and `Contents`. Called by
-    /// every [save](#rekordlib.device_export.DeviceExport.save) of a
-    /// [create](#rekordlib.device_export.DeviceExport.create)d export,
-    /// before any file lands — idempotent, so a re-save passes over
+    /// a [save](#rekordlib.device_export.DeviceExport.save) of a
+    /// [create](#rekordlib.device_export.DeviceExport.create)d export
+    /// while setting files are queued — always true of its first save
+    /// — before any file lands. Idempotent, so a later save passes over
     /// existing directories.
     fn writeSkeletonDirs(
         e: *DeviceExport,

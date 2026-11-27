@@ -31,8 +31,8 @@ Renaming goes through the same patch: if `updateTrack` gets a non-null `file_pat
 
 `save` lands everything, in an order a crash cannot corrupt:
 
-1. setting files
-2. the default directory tree (created exports)
+1. the default directory tree (created exports)
+2. queued setting files
 3. queued ANLZ files
 4. relocated ANLZ
 5. `exportExt.pdb`
