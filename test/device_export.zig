@@ -4176,6 +4176,52 @@ test "OL-only add then remove before save lands nothing" {
     try testing.expect((try ex2.openOneLibrary()).?.contentByPath("/Contents/gone.mp3") == null);
 }
 
+test "OL-only roots resolve unsaved dimension names in track views" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    defer ex.deinit();
+
+    const count = 6;
+    for (0..count) |i| {
+        var buf: [6][32]u8 = undefined;
+        const outcome = try ex.addTrack(.{
+            .title = try std.fmt.bufPrint(&buf[0], "pending {d}", .{i}),
+            .file_path = try std.fmt.bufPrint(&buf[1], "/Contents/pending{d}.mp3", .{i}),
+            .artist = try std.fmt.bufPrint(&buf[2], "pending artist {d}", .{i}),
+            .lyricist = try std.fmt.bufPrint(&buf[3], "pending lyricist {d}", .{i}),
+            .genre = try std.fmt.bufPrint(&buf[4], "pending genre {d}", .{i}),
+            .album = try std.fmt.bufPrint(&buf[5], "pending album {d}", .{i}),
+        });
+        try testing.expect(outcome.is_new);
+    }
+
+    var seen: usize = 0;
+    var it = try ex.tracks();
+    defer it.deinit();
+    while (try it.next()) |view| {
+        if (!std.mem.startsWith(u8, view.title, "pending ")) continue;
+        const n = view.title["pending ".len..];
+        var buf: [32]u8 = undefined;
+        try testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "pending artist {s}", .{n}), view.artist);
+        try testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "pending lyricist {s}", .{n}), view.lyricist);
+        try testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "pending genre {s}", .{n}), view.genre);
+        try testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "pending album {s}", .{n}), view.album);
+        try testing.expectEqualStrings("", view.composer);
+        try testing.expectEqualStrings("", view.label);
+        seen += 1;
+    }
+    try testing.expectEqual(@as(usize, count), seen);
+}
+
 test "OL-only roots update, rename, and remove tracks" {
     if (onelibrary.mode == .off) return;
     const alloc = testing.allocator;

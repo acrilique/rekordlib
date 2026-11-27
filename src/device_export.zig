@@ -6340,7 +6340,8 @@ fn olEnumValue(comptime E: type, default: E, v: ?i64) E {
 /// A dimension name resolved through the library's id-keyed rows, then
 /// the store's pending rows of `pending_field`; a NULL foreign key (or
 /// one naming no row) is the empty name, and the result is owned by the
-/// view's arena.
+/// view's arena. The pending rows are searched by id, which relies on
+/// the order `OlStore` documents for an OL-only session.
 fn olDimName(
     lib: *const onelibrary.Library,
     store: ?*const OlStore,
@@ -6351,12 +6352,15 @@ fn olDimName(
 ) std.mem.Allocator.Error![]const u8 {
     const key = id orelse 0;
     if (lib.byId(T, key)) |row| return a.dupe(u8, row.name orelse "");
+    if (id == null) return "";
     const s = store orelse return "";
-    for (@field(s, pending_field).items) |row| {
-        if (@field(row, bin.fieldsOf(T)[0].name) == key)
-            return a.dupe(u8, row.name orelse "");
-    }
-    return "";
+    const rows = @field(s, pending_field).items;
+    const i = std.sort.binarySearch(T, rows, key, struct {
+        fn order(want: i64, row: T) std.math.Order {
+            return std.math.order(want, @field(row, bin.fieldsOf(T)[0].name));
+        }
+    }.order) orelse return "";
+    return a.dupe(u8, rows[i].name orelse "");
 }
 
 /// The OL content row a view joins by `path`, when the export carries an
@@ -6779,7 +6783,10 @@ const OlStore = struct {
     /// when the export already carries the db.
     fresh: bool = false,
 
-    /// Rows pending their first insert, in mirroring order.
+    /// Rows pending their first insert, in mirroring order. On an
+    /// OL-only export each of the five dimension lists below is fed by
+    /// one id counter and only ever appended to, so it stays ascending
+    /// by id; `olDimName` searches them on that basis.
     artists: std.ArrayListUnmanaged(onelibrary.Artist) = .empty,
     albums: std.ArrayListUnmanaged(onelibrary.Album) = .empty,
     genres: std.ArrayListUnmanaged(onelibrary.Genre) = .empty,
@@ -9210,4 +9217,36 @@ test "writer state scans history playlists and entries" {
     try testing.expectEqual(@as(u32, 2), state.next_history_id.next);
     const counts = state.history_entry_counts.get(1).?;
     try testing.expectEqual(@as(u32, 74), counts.next);
+}
+
+test "OL-only minting keeps each pending dimension list ascending by id" {
+    var store: OlStore = .{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer store.deinit();
+
+    // Roles interleave the way one track after another resolves them.
+    for ([_][]const u8{ "a", "b", "c" }) |tag| {
+        var buf: [5][16]u8 = undefined;
+        const artist = try std.fmt.bufPrint(&buf[0], "artist {s}", .{tag});
+        const lyricist = try std.fmt.bufPrint(&buf[1], "lyricist {s}", .{tag});
+        const composer = try std.fmt.bufPrint(&buf[2], "composer {s}", .{tag});
+        const named = try std.fmt.bufPrint(&buf[3], "name {s}", .{tag});
+        const key = try std.fmt.bufPrint(&buf[4], "{d}A", .{tag[0] - 'a' + 1});
+
+        const artist_id = try olMintedRow(&store, &store.artists_by_name, &store.artists, olArtistRow, &store.next_minted_artist_id, artist);
+        _ = try olLyricistId(&store, lyricist);
+        _ = try olMintedRow(&store, &store.artists_by_name, &store.artists, olArtistRow, &store.next_minted_artist_id, composer);
+        _ = try olMintedRow(&store, &store.genres_by_name, &store.genres, olGenreRow, &store.next_genre_id, named);
+        _ = try olMintedRow(&store, &store.labels_by_name, &store.labels, olLabelRow, &store.next_label_id, named);
+        _ = try olMintedKeyId(&store, key);
+        _ = try olMintedAlbumId(&store, named, artist_id);
+    }
+
+    try testing.expectEqual(@as(usize, 9), store.artists.items.len);
+    inline for (.{ "artists", "albums", "genres", "labels", "keys" }) |field| {
+        const rows = @field(store, field).items;
+        try testing.expect(rows.len >= 3);
+        const id_field = bin.fieldsOf(@TypeOf(rows[0]))[0].name;
+        for (rows[0 .. rows.len - 1], rows[1..]) |prev, next|
+            try testing.expect(@field(prev, id_field) < @field(next, id_field));
+    }
 }
