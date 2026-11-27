@@ -177,7 +177,7 @@ for (list.sessions) |s| {
 
 `trackById` turns each returned id into a track record, the same shape `trackByPath` returns; `playlistTrackIds` ids resolve the same way.
 
-`removeHistoryPlaylist` removes a session with its entries; the tracks stay in the export.
+`renameHistoryPlaylist` renames a session, keeping its id and entries. `removeHistoryPlaylist` removes a session with its entries; the tracks stay in the export.
 
 `addTrackToHistory` validates both keys (`UnknownForeignKey` for a session or track the export does not carry) and does not deduplicate: recording the same track twice stacks two entries, like a real play log.
 

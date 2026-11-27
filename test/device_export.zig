@@ -3568,6 +3568,104 @@ test "history sessions can be removed" {
     try testing.expectEqual(@as(i64, second.int()), lib.history_contents[0].history_id.?);
 }
 
+test "history sessions can be renamed" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var track: device_export.TrackId = undefined;
+    var first: device_export.HistoryId = undefined;
+    var second: device_export.HistoryId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        defer ex.deinit();
+        track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
+        first = try ex.createHistoryPlaylist("HISTORY 001");
+        second = try ex.createHistoryPlaylist("HISTORY 002");
+        try ex.addTrackToHistory(first, track);
+
+        // A session that never saved renames in place; the list keeps
+        // its order.
+        try ex.renameHistoryPlaylist(first, "Friday");
+        try expectHistoryNames(&ex, &.{ "Friday", "HISTORY 002" });
+        try testing.expectError(error.UnknownForeignKey, ex.renameHistoryPlaylist(.fromInt(999), "x"));
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        defer ex.deinit();
+        try expectHistoryNames(&ex, &.{ "Friday", "HISTORY 002" });
+
+        // A saved session renames too, and a rename queued for a session
+        // removed before the save goes with it.
+        try ex.renameHistoryPlaylist(first, "A much longer session name");
+        try ex.renameHistoryPlaylist(second, "Doomed");
+        try expectHistoryNames(&ex, &.{ "A much longer session name", "Doomed" });
+        try ex.removeHistoryPlaylist(second);
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        defer ex.deinit();
+        try expectHistoryNames(&ex, &.{"A much longer session name"});
+        try expectHistoryTracks(&ex, first, &.{track});
+    }
+
+    if (onelibrary.mode == .off) return;
+    const db_path = try tmpOlDbPath(&tmp, alloc);
+    defer alloc.free(db_path);
+    var db = try onelibrary.Db.open(io, db_path);
+    defer db.close();
+    var lib = try onelibrary.Library.load(alloc, db);
+    defer lib.deinit();
+    try testing.expectEqual(@as(usize, 1), lib.histories.len);
+    try testing.expectEqualStrings("A much longer session name", lib.histories[0].name.?);
+    try testing.expectEqual(@as(usize, 1), lib.history_contents.len);
+}
+
+test "OL-only roots rename history sessions" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    const track = device_export.TrackId.fromInt(1);
+    var first: device_export.HistoryId = undefined;
+    var second: device_export.HistoryId = undefined;
+    {
+        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        defer ex.deinit();
+        first = try ex.createHistoryPlaylist("HISTORY 001");
+        second = try ex.createHistoryPlaylist("HISTORY 002");
+        try ex.addTrackToHistory(first, track);
+        try ex.renameHistoryPlaylist(second, "Unsaved rename");
+        try expectHistoryNames(&ex, &.{ "HISTORY 001", "Unsaved rename" });
+        try ex.save();
+    }
+    {
+        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        defer ex.deinit();
+        try ex.renameHistoryPlaylist(first, "Friday");
+        try ex.renameHistoryPlaylist(first, "Saturday");
+        try expectHistoryNames(&ex, &.{ "Saturday", "Unsaved rename" });
+        try testing.expectError(error.UnknownForeignKey, ex.renameHistoryPlaylist(.fromInt(999), "x"));
+        try ex.save();
+    }
+    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    defer ex.deinit();
+    try expectHistoryNames(&ex, &.{ "Saturday", "Unsaved rename" });
+    try expectHistoryTracks(&ex, first, &.{track});
+}
+
 test "OL-only roots remove history sessions" {
     if (onelibrary.mode == .off) return;
     const alloc = testing.allocator;

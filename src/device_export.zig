@@ -1835,7 +1835,9 @@ pub const DeviceExport = struct {
     }
 
     /// The export's play-history sessions (the `HISTORY 001`-style rows a
-    /// player records per mount), in store order. The caller owns the list.
+    /// player records per mount), in id order — the order they were
+    /// created in — or, on an OL-only export, in the `sequenceNo` order
+    /// of its `history` rows. The caller owns the list.
     /// Entries come through [historyTrackIds](#rekordlib.device_export.DeviceExport.historyTrackIds).
     pub fn historyPlaylists(
         e: *DeviceExport,
@@ -4609,6 +4611,55 @@ pub const DeviceExport = struct {
         });
     }
 
+    /// Renames a play-history session; its id and entries stay.
+    /// `history` must name an existing session, else
+    /// `UnknownForeignKey`. Names are not checked against each other.
+    /// The OneLibrary `history` row follows: mirrored when the export
+    /// carries both databases, renamed outright on an OL-only export.
+    pub fn renameHistoryPlaylist(
+        e: *DeviceExport,
+        history: HistoryId,
+        name: []const u8,
+    ) HistoryEditError!void {
+        const id = history.int();
+        switch (try e.mutationStore()) {
+            .pdb => |db| {
+                const state = try e.writerState();
+                try e.primeOlStore();
+                if (!state.history_ids.contains(id)) return error.UnknownForeignKey;
+                var it = try db.rowsOf(pdb.HistoryPlaylist);
+                const old = while (try it.next()) |row| {
+                    if (row.id == id) break row;
+                } else return error.UnknownForeignKey;
+                const a = db.arena.allocator();
+                const boxed = try a.create(pdb.HistoryPlaylist);
+                boxed.* = .{ .id = id, .name = try pdb.DeviceSQLString.fromUtf8(a, name) };
+                // Add before remove: a failure past the add cannot lose
+                // the session.
+                var row = pdb.Row{ .history_playlist = boxed };
+                _ = try db.addRow(&row);
+                try db.removeRow(pdb.HistoryPlaylist, old);
+
+                if (try e.olStore()) |store| {
+                    if (try e.olHistoryRowMut(store, id)) |ol_row|
+                        ol_row.name = try store.arena.allocator().dupe(u8, name);
+                }
+            },
+            .ol => |store| {
+                if (!store.history_ids.contains(id)) return error.UnknownForeignKey;
+                const ol_row = (try e.olHistoryRowMut(store, id)) orelse
+                    return error.UnknownForeignKey;
+                ol_row.name = try store.arena.allocator().dupe(u8, name);
+            },
+        }
+    }
+
+    /// `olTreeRowMut` for the `history` row of `id`.
+    fn olHistoryRowMut(e: *DeviceExport, store: *OlStore, id: i64) OlMirrorError!?*onelibrary.History {
+        const lib = if (onelibrary.mode == .off) null else try e.openOneLibrary();
+        return olTreeRowMut(onelibrary.History, store, lib, &store.histories, &store.history_updates, id);
+    }
+
     /// Removes a play-history session with its entries; the tracks
     /// themselves stay. `history` must name an existing session, else
     /// `UnknownForeignKey`. The id is not reused within the session.
@@ -5338,6 +5389,7 @@ pub const DeviceExport = struct {
         try olDrain(w, &store.playlists);
         try olDrainTreeUpdates(onelibrary.Playlist, w, &store.playlist_updates);
         try olDrain(w, &store.histories);
+        try olDrainTreeUpdates(onelibrary.History, w, &store.history_updates);
         try olDrainContents(w, store);
         try olDrainPlaylistPairs(w, &store.playlist_pairs);
         try olDrainPlaylistRewrites(e.alloc, w, store);
@@ -5546,7 +5598,9 @@ pub const HistorySession = struct {
 /// The export's play-history sessions, owned by one arena.
 pub const HistoryList = struct {
     arena: *std.heap.ArenaAllocator,
-    /// The sessions, in store order.
+    /// The sessions, in the order
+    /// [DeviceExport.historyPlaylists](#rekordlib.device_export.DeviceExport.historyPlaylists)
+    /// documents.
     sessions: []HistorySession,
 
     pub fn deinit(list: *HistoryList) void {
@@ -5831,22 +5885,21 @@ fn getHistoryPlaylistsDb(
             .name = try decodeOrEmpty(row.name, a),
         });
     }
+    // Id order, not row order: a renamed session's row re-enters at the
+    // end of the table.
+    std.mem.sort(HistorySession, sessions.items, {}, struct {
+        fn before(_: void, lhs: HistorySession, rhs: HistorySession) bool {
+            return lhs.id.int() < rhs.id.int();
+        }
+    }.before);
     return .{ .arena = arena, .sessions = try sessions.toOwnedSlice(a) };
 }
 
 /// The OL-only body of [historyPlaylists](#rekordlib.device_export.DeviceExport.historyPlaylists):
-/// `history` rows in `sequenceNo` order, NULLs last. Rows whose id sits
-/// outside the u32 id space are skipped.
-fn getHistoryPlaylistsOl(
-    alloc: std.mem.Allocator,
-    lib: *const onelibrary.Library,
-) std.mem.Allocator.Error!HistoryList {
-    return olHistoryList(alloc, lib.histories, null);
-}
-
-/// `getHistoryPlaylistsOl`
-/// over the disk rows — minus the ones the store queued for deletion —
-/// plus the store's pending ones.
+/// `history` rows in `sequenceNo` order, NULLs last — the disk rows,
+/// minus the ones the store queued for deletion, a queued update
+/// standing in for its row, plus the store's pending ones. Rows whose
+/// id sits outside the u32 id space are skipped.
 fn olHistoryList(
     alloc: std.mem.Allocator,
     disk: []const onelibrary.History,
@@ -5862,8 +5915,15 @@ fn olHistoryList(
     errdefer rows.deinit(a);
     const pending: []const onelibrary.History = if (store) |st| st.histories.items else &.{};
     const deletes: []const i64 = if (store) |st| st.history_deletes.items else &.{};
-    for ([_][]const onelibrary.History{ disk, pending }, 0..) |list, source| for (list) |*row| {
-        if (source == 0 and olIdQueued(deletes, row.history_id)) continue;
+    const updates: []const onelibrary.History = if (store) |st| st.history_updates.items else &.{};
+    for ([_][]const onelibrary.History{ disk, pending }, 0..) |list, source| for (list) |*disk_row| {
+        var row = disk_row;
+        if (source == 0) {
+            if (olIdQueued(deletes, row.history_id)) continue;
+            for (updates) |*update| {
+                if (update.history_id == row.history_id) row = update;
+            }
+        }
         if (std.math.cast(u32, row.history_id) != null)
             try rows.append(a, row);
     };
@@ -6849,6 +6909,9 @@ const OlStore = struct {
     playlist_deletes: std.ArrayListUnmanaged(i64) = .empty,
     playlist_pairs: std.ArrayListUnmanaged(OlPlaylistPair) = .empty,
     histories: std.ArrayListUnmanaged(onelibrary.History) = .empty,
+    /// Whole-row replacements of `history` rows already on disk, at
+    /// most one per session.
+    history_updates: std.ArrayListUnmanaged(onelibrary.History) = .empty,
     history_pairs: std.ArrayListUnmanaged(OlHistoryPair) = .empty,
     /// Ids of `history` rows already on disk that the next
     /// [save](#rekordlib.device_export.DeviceExport.save) deletes with
@@ -6984,6 +7047,7 @@ const OlStore = struct {
             store.playlist_deletes.items.len > 0 or
             store.playlist_pairs.items.len > 0 or
             store.histories.items.len > 0 or
+            store.history_updates.items.len > 0 or
             store.history_pairs.items.len > 0 or
             store.history_deletes.items.len > 0 or
             store.playlist_rewrites.items.len > 0 or
@@ -7088,7 +7152,7 @@ fn dropOlPlaylist(store: *OlStore, id: i64) std.mem.Allocator.Error!void {
 
 /// Drops history session `id` from the OL side: a pending insert never
 /// lands, a row on disk is queued for deletion with its entries, and
-/// its pending entries go.
+/// its queued update and pending entries go.
 fn dropOlHistory(store: *OlStore, id: i64) std.mem.Allocator.Error!void {
     try store.history_deletes.ensureUnusedCapacity(store.arena.allocator(), 1);
     var was_pending = false;
@@ -7096,6 +7160,11 @@ fn dropOlHistory(store: *OlStore, id: i64) std.mem.Allocator.Error!void {
         if (row.history_id != id) continue;
         _ = store.histories.orderedRemove(i);
         was_pending = true;
+        break;
+    }
+    for (store.history_updates.items, 0..) |row, i| {
+        if (row.history_id != id) continue;
+        _ = store.history_updates.swapRemove(i);
         break;
     }
     if (!was_pending and store.history_ids.contains(id) and
