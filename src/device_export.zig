@@ -344,7 +344,7 @@ pub const Settings = struct {
 };
 
 /// Field patches for one `*SETTING.DAT` payload — the write shape
-/// [DeviceExport.writeSettings](#rekordlib.device_export.DeviceExport.writeSettings)
+/// [DeviceExport.updateSettings](#rekordlib.device_export.DeviceExport.updateSettings)
 /// applies field by field, like [TrackPatch](#rekordlib.device_export.TrackPatch)
 /// does for [DeviceExport.updateTrack](#rekordlib.device_export.DeviceExport.updateTrack):
 /// `null` leaves the field as it is, a value replaces it. Generated from
@@ -374,7 +374,7 @@ pub fn SettingPatch(comptime kind: SettingKind) type {
 }
 
 /// Field patches for
-/// [DeviceExport.writeSettings](#rekordlib.device_export.DeviceExport.writeSettings).
+/// [DeviceExport.updateSettings](#rekordlib.device_export.DeviceExport.updateSettings).
 /// If a field is `null`, that `*SETTING.DAT` file stays untouched. If a
 /// field is a patch, it applies onto the file's current value — the
 /// payload a previous patch left pending, else the file on disk when it
@@ -395,7 +395,7 @@ pub const SettingsPatch = struct {
 /// handing a fully-built payload (say,
 /// [DeviceExport.loadSettings](#rekordlib.device_export.DeviceExport.loadSettings)
 /// output, edited or not) to
-/// [DeviceExport.writeSettings](#rekordlib.device_export.DeviceExport.writeSettings)
+/// [DeviceExport.updateSettings](#rekordlib.device_export.DeviceExport.updateSettings)
 /// in one piece. This is the load-modify-write route; it is also the only
 /// way to set the verbatim `unknown*` bytes to anything but their
 /// defaults.
@@ -430,12 +430,12 @@ const dat_limit = std.Io.Limit.limited(1 << 16);
 pub const LoadSettingsError = std.Io.Dir.ReadFileAllocError || std.Io.Dir.OpenError;
 
 /// Error of
-/// [DeviceExport.writeSettings](#rekordlib.device_export.DeviceExport.writeSettings):
+/// [DeviceExport.updateSettings](#rekordlib.device_export.DeviceExport.updateSettings):
 /// reading the `*SETTING.DAT` file a patch's first overlay loads as its
 /// base (unreadable, over the read cap, or memory ran out). Serialization
 /// is [DeviceExport.save](#rekordlib.device_export.DeviceExport.save)'s
 /// to fail.
-pub const WriteSettingsError = std.Io.Dir.ReadFileAllocError;
+pub const UpdateSettingsError = std.Io.Dir.ReadFileAllocError;
 
 /// Reads and parses one `*SETTING.DAT` file. A missing or unparseable
 /// file yields null — old exports genuinely lack files — while errors
@@ -642,7 +642,7 @@ pub const TrackId = enum(u32) {
 /// A node of the playlist tree — a folder or a playlist. Folders and
 /// playlists draw from one id space (`playlist_tree_node` rows), so which
 /// one an id names stays a runtime fact
-/// ([DeviceExport.getPlaylists](#rekordlib.device_export.DeviceExport.getPlaylists),
+/// ([DeviceExport.playlists](#rekordlib.device_export.DeviceExport.playlists),
 /// `UnknownForeignKey`); the wrapper only keeps it apart from
 /// [TrackId](#rekordlib.device_export.TrackId).
 pub const PlaylistNodeId = enum(u32) {
@@ -1218,7 +1218,7 @@ pub const DeviceExport = struct {
     /// defaults on a
     /// [create](#rekordlib.device_export.DeviceExport.create)d export,
     /// or exactly the files a
-    /// [writeSettings](#rekordlib.device_export.DeviceExport.writeSettings)
+    /// [updateSettings](#rekordlib.device_export.DeviceExport.updateSettings)
     /// patch named on any export, each overlaid onto its base (a
     /// previous patch, else the disk copy, else the default). Null
     /// fields stay untouched on disk; the queue drops once fully
@@ -1379,7 +1379,7 @@ pub const DeviceExport = struct {
     /// directory tree appears that
     /// [create](#rekordlib.device_export.DeviceExport.create) did not
     /// build, a
-    /// [writeSettings](#rekordlib.device_export.DeviceExport.writeSettings)
+    /// [updateSettings](#rekordlib.device_export.DeviceExport.updateSettings)
     /// patch did not name, and
     /// [save](#rekordlib.device_export.DeviceExport.save) did not land.
     /// The root path is copied.
@@ -1538,7 +1538,7 @@ pub const DeviceExport = struct {
     /// explicit exception to
     /// [open](#rekordlib.device_export.DeviceExport.open) never gaining
     /// files it did not carry.
-    pub fn writeSettings(e: *DeviceExport, patch: SettingsPatch) WriteSettingsError!void {
+    pub fn updateSettings(e: *DeviceExport, patch: SettingsPatch) UpdateSettingsError!void {
         if (e.pending_settings == null) e.pending_settings = .{};
         const pending = &e.pending_settings.?;
         inline for (dat_files) |dat| {
@@ -1550,7 +1550,7 @@ pub const DeviceExport = struct {
 
     /// Applies one file's field patch onto its pending value — the value
     /// a previous
-    /// [writeSettings](#rekordlib.device_export.DeviceExport.writeSettings)
+    /// [updateSettings](#rekordlib.device_export.DeviceExport.updateSettings)
     /// left, else the file on disk when it parses, else the payload
     /// default.
     fn mergeSettingPatch(
@@ -1559,7 +1559,7 @@ pub const DeviceExport = struct {
         filename: []const u8,
         pending: ?SettingPayload(kind),
         patch: SettingPatch(kind),
-    ) WriteSettingsError!SettingPayload(kind) {
+    ) UpdateSettingsError!SettingPayload(kind) {
         const Payload = SettingPayload(kind);
         var merged: Payload = pending orelse
             (try loadSettingFile(Payload, e.io, e.dir, e.alloc, e.layout, filename)) orelse
@@ -1676,7 +1676,7 @@ pub const DeviceExport = struct {
     /// shape and ownership rules); on an OL-only export, built from the
     /// OL `playlist` rows (see
     /// [DeviceExport](#rekordlib.device_export.DeviceExport)).
-    pub fn getPlaylists(
+    pub fn playlists(
         e: *DeviceExport,
     ) (OpenPdbError || PlaylistTreeError || OpenOLError || error{DatabaseNotFound})!PlaylistTree {
         return switch (try e.readStore()) {
@@ -1726,7 +1726,7 @@ pub const DeviceExport = struct {
     /// slice. An OL-only export reads its `playlist_content` rows
     /// instead, ordered by their own dense 1-based `sequenceNo` (see
     /// [DeviceExport](#rekordlib.device_export.DeviceExport)).
-    pub fn getPlaylistTrackIds(
+    pub fn playlistTrackIds(
         e: *DeviceExport,
         alloc: std.mem.Allocator,
         playlist: PlaylistNodeId,
@@ -1805,8 +1805,8 @@ pub const DeviceExport = struct {
 
     /// The export's play-history sessions (the `HISTORY 001`-style rows a
     /// player records per mount), in store order. The caller owns the list.
-    /// Entries come through [getHistoryTrackIds](#rekordlib.device_export.DeviceExport.getHistoryTrackIds).
-    pub fn getHistoryPlaylists(
+    /// Entries come through [historyTrackIds](#rekordlib.device_export.DeviceExport.historyTrackIds).
+    pub fn historyPlaylists(
         e: *DeviceExport,
     ) (OpenPdbError || PlaylistTreeError || OpenOLError || error{DatabaseNotFound})!HistoryList {
         return switch (try e.readStore()) {
@@ -1818,7 +1818,7 @@ pub const DeviceExport = struct {
     /// The track ids of `history`'s entries, in play order. A session the
     /// export does not carry yields an empty slice; the caller owns the
     /// slice.
-    pub fn getHistoryTrackIds(
+    pub fn historyTrackIds(
         e: *DeviceExport,
         alloc: std.mem.Allocator,
         history: HistoryId,
@@ -1887,7 +1887,7 @@ pub const DeviceExport = struct {
     /// [addTagsToTrack](#rekordlib.device_export.DeviceExport.addTagsToTrack));
     /// an export without tags yields an empty tree. Call `deinit` when
     /// done.
-    pub fn getTags(e: *DeviceExport) TagReadError!TagTree {
+    pub fn tags(e: *DeviceExport) TagReadError!TagTree {
         try e.ensureExtLoaded();
 
         const arena = try e.alloc.create(std.heap.ArenaAllocator);
@@ -1928,26 +1928,26 @@ pub const DeviceExport = struct {
 
         const categories = try a.alloc(TagCategory, category_rows.items.len);
         for (categories, category_rows.items) |*category, row| {
-            var tags = std.ArrayList(Tag).empty;
+            var leaves = std.ArrayList(Tag).empty;
             for (leaf_rows.items) |leaf| {
                 if (leaf.parent_id != row.id) continue;
-                try tags.append(a, .{ .id = @fromBackingInt(@intCast(leaf.id)), .label = leaf.name });
+                try leaves.append(a, .{ .id = @fromBackingInt(@intCast(leaf.id)), .label = leaf.name });
             }
             category.* = .{
                 .id = @fromBackingInt(@intCast(row.id)),
                 .name = row.name,
-                .tags = tags.items,
+                .tags = leaves.items,
             };
         }
         return .{ .arena = arena, .categories = categories };
     }
 
     /// The ids of the tags `track` carries, each once, unsaved ones
-    /// included; [getTags](#rekordlib.device_export.DeviceExport.getTags)
+    /// included; [tags](#rekordlib.device_export.DeviceExport.tags)
     /// names them. Read from the tag database's junction rows, or on an
     /// OL-only export from the `myTag_content` rows. A track the export
     /// does not carry yields an empty slice; the caller owns the slice.
-    pub fn getTrackTagIds(
+    pub fn trackTagIds(
         e: *DeviceExport,
         alloc: std.mem.Allocator,
         track: TrackId,
@@ -2036,9 +2036,9 @@ pub const DeviceExport = struct {
 
     /// The track view of `id`, or null when no track carries it — the
     /// lookup for the ids
-    /// [getPlaylistTrackIds](#rekordlib.device_export.DeviceExport.getPlaylistTrackIds)
+    /// [playlistTrackIds](#rekordlib.device_export.DeviceExport.playlistTrackIds)
     /// and
-    /// [getHistoryTrackIds](#rekordlib.device_export.DeviceExport.getHistoryTrackIds)
+    /// [historyTrackIds](#rekordlib.device_export.DeviceExport.historyTrackIds)
     /// return. Like
     /// [trackByPath](#rekordlib.device_export.DeviceExport.trackByPath)'s,
     /// the record owns its strings — call `deinit` when done.
@@ -4385,7 +4385,7 @@ pub const DeviceExport = struct {
                 try e.primeOlStore();
                 if (state.playlist_nodes.get(playlist_id) orelse true)
                     return error.UnknownForeignKey;
-                const current = try e.getPlaylistTrackIds(e.alloc, playlist);
+                const current = try e.playlistTrackIds(e.alloc, playlist);
                 defer e.alloc.free(current);
                 var kept = std.ArrayList(u32).empty;
                 defer kept.deinit(e.alloc);
@@ -4672,7 +4672,7 @@ pub const DeviceExport = struct {
     /// [createTagCategory](#rekordlib.device_export.DeviceExport.createTagCategory),
     /// or one recovered from the opened `exportExt.pdb` or the
     /// OneLibrary db's `myTag` tree, which
-    /// [getTags](#rekordlib.device_export.DeviceExport.getTags) lists —
+    /// [tags](#rekordlib.device_export.DeviceExport.tags) lists —
     /// else `UnknownForeignKey`. A
     /// failure between leaf rows leaves the earlier ones inserted:
     /// unreachable junctions are ignored by players, not recovered
@@ -4738,7 +4738,7 @@ pub const DeviceExport = struct {
         }
     }
 
-    /// Takes `tags` off `track`: every junction joining the track to one
+    /// Takes `tag_ids` off `track`: every junction joining the track to one
     /// of them goes, duplicates included; the tags themselves stay. A
     /// tag the track does not carry, or an id the export does not know,
     /// removes nothing. The OneLibrary side follows: a junction that
@@ -4747,7 +4747,7 @@ pub const DeviceExport = struct {
     pub fn removeTagsFromTrack(
         e: *DeviceExport,
         track: TrackId,
-        tags: []const TagId,
+        tag_ids: []const TagId,
     ) TagEditError!void {
         const track_id = track.int();
         _ = try e.tagStateMut();
@@ -4762,7 +4762,7 @@ pub const DeviceExport = struct {
                 var it = rows;
                 while (try it.next()) |junction| {
                     if (junction.track_id != track_id) continue;
-                    for (tags) |tag| {
+                    for (tag_ids) |tag| {
                         if (junction.tag_id != tag.int()) continue;
                         try payloads.append(e.alloc, junction);
                         break;
@@ -4775,7 +4775,7 @@ pub const DeviceExport = struct {
         }
 
         const store = (try e.olStore()) orelse return;
-        for (tags) |tag| try e.dropOlMyTagPair(store, .{
+        for (tag_ids) |tag| try e.dropOlMyTagPair(store, .{
             .myTag_id = tag.int(),
             .content_id = track_id,
         });
@@ -5509,8 +5509,8 @@ pub const TagTree = struct {
 };
 
 /// Error of the tag reads
-/// ([DeviceExport.getTags](#rekordlib.device_export.DeviceExport.getTags),
-/// [DeviceExport.getTrackTagIds](#rekordlib.device_export.DeviceExport.getTrackTagIds)):
+/// ([DeviceExport.tags](#rekordlib.device_export.DeviceExport.tags),
+/// [DeviceExport.trackTagIds](#rekordlib.device_export.DeviceExport.trackTagIds)):
 /// loading the tag database — `exportExt.pdb`, the export's main
 /// database, and the OneLibrary `myTag` tree bridged into it — or
 /// walking its rows.
@@ -5672,7 +5672,7 @@ fn siblingBefore(_: void, a: *const pdb.PlaylistTreeNode, b: *const pdb.Playlist
     return a.sort_order < b.sort_order;
 }
 
-/// The OL-only [getPlaylists](#rekordlib.device_export.DeviceExport.getPlaylists)
+/// The OL-only [playlists](#rekordlib.device_export.DeviceExport.playlists)
 /// body (see
 /// `getPlaylistsDb` for the
 /// shape and ownership rules): the same tree over the OL `playlist`
@@ -5751,7 +5751,7 @@ fn olSiblingBefore(_: void, a: *const onelibrary.Playlist, b: *const onelibrary.
     return a.sequenceNo.? < b.sequenceNo.?;
 }
 
-/// The pdb body of [getHistoryPlaylists](#rekordlib.device_export.DeviceExport.getHistoryPlaylists). A name
+/// The pdb body of [historyPlaylists](#rekordlib.device_export.DeviceExport.historyPlaylists). A name
 /// with an invalid encoding reads as empty.
 fn getHistoryPlaylistsDb(
     alloc: std.mem.Allocator,
@@ -5779,7 +5779,7 @@ fn getHistoryPlaylistsDb(
     return .{ .arena = arena, .sessions = try sessions.toOwnedSlice(a) };
 }
 
-/// The OL-only body of [getHistoryPlaylists](#rekordlib.device_export.DeviceExport.getHistoryPlaylists):
+/// The OL-only body of [historyPlaylists](#rekordlib.device_export.DeviceExport.historyPlaylists):
 /// `history` rows in `sequenceNo` order, NULLs last. Rows whose id sits
 /// outside the u32 id space are skipped.
 fn getHistoryPlaylistsOl(

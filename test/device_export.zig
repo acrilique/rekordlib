@@ -347,7 +347,7 @@ test "loadSettings propagates a file that is not absence-shaped" {
     try testing.expectError(error.StreamTooLong, ex.loadSettings());
 }
 
-test "writeSettings lands exactly the patched files at save" {
+test "updateSettings lands exactly the patched files at save" {
     const alloc = testing.allocator;
     const io = testing.io;
 
@@ -371,7 +371,7 @@ test "writeSettings lands exactly the patched files at save" {
     defer ex.deinit();
     var my_setting = (try ex.loadSettings()).my_setting.?;
     my_setting.quantize = .off;
-    try ex.writeSettings(.{ .my_setting = device_export.wholeSetting(my_setting) });
+    try ex.updateSettings(.{ .my_setting = device_export.wholeSetting(my_setting) });
     try ex.save();
 
     // The patched file changed; the unpatched absences stayed absent.
@@ -384,7 +384,7 @@ test "writeSettings lands exactly the patched files at save" {
     try testing.expect(reread.my_setting2 == null);
 }
 
-test "writeSettings patches fields without resetting the file" {
+test "updateSettings patches fields without resetting the file" {
     const alloc = testing.allocator;
     const io = testing.io;
 
@@ -412,7 +412,7 @@ test "writeSettings patches fields without resetting the file" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, root);
     defer ex.deinit();
-    try ex.writeSettings(.{ .my_setting = .{ .quantize = .off } });
+    try ex.updateSettings(.{ .my_setting = .{ .quantize = .off } });
     // The queued patch reads back before it lands.
     try testing.expect((try ex.loadSettings()).my_setting.?.quantize == .off);
     try ex.save();
@@ -428,7 +428,7 @@ test "writeSettings patches fields without resetting the file" {
     try testing.expectEqualSlices(u8, &orig.unknown1, &reread.my_setting.?.unknown1);
 }
 
-test "successive writeSettings patches to one file overlay" {
+test "successive updateSettings patches to one file overlay" {
     const alloc = testing.allocator;
     const io = testing.io;
 
@@ -439,8 +439,8 @@ test "successive writeSettings patches to one file overlay" {
 
     var ex = try device_export.DeviceExport.create(alloc, io, root);
     defer ex.deinit();
-    try ex.writeSettings(.{ .my_setting = .{ .quantize = .off } });
-    try ex.writeSettings(.{ .my_setting = .{ .jog_mode = .cdj } });
+    try ex.updateSettings(.{ .my_setting = .{ .quantize = .off } });
+    try ex.updateSettings(.{ .my_setting = .{ .jog_mode = .cdj } });
     try ex.save();
 
     var reopened = try device_export.DeviceExport.open(alloc, io, root);
@@ -451,7 +451,7 @@ test "successive writeSettings patches to one file overlay" {
     try testing.expect(settings.my_setting.?.jog_mode == .cdj);
 }
 
-test "writeSettings patches a missing file onto its default" {
+test "updateSettings patches a missing file onto its default" {
     const alloc = testing.allocator;
     const io = testing.io;
 
@@ -465,7 +465,7 @@ test "writeSettings patches a missing file onto its default" {
     defer ex.deinit();
     // No loadSettings round-trip needed on a file the export does not
     // carry — the patch seeds from the default.
-    try ex.writeSettings(.{ .my_setting = .{ .quantize = .off } });
+    try ex.updateSettings(.{ .my_setting = .{ .quantize = .off } });
     try ex.save();
 
     var reopened = try device_export.DeviceExport.open(alloc, io, root);
@@ -476,7 +476,7 @@ test "writeSettings patches a missing file onto its default" {
     try testing.expect(settings.dev_setting == null);
 }
 
-test "writeSettings overrides a created export's default" {
+test "updateSettings overrides a created export's default" {
     const alloc = testing.allocator;
     const io = testing.io;
 
@@ -487,7 +487,7 @@ test "writeSettings overrides a created export's default" {
 
     var ex = try device_export.DeviceExport.create(alloc, io, root);
     defer ex.deinit();
-    try ex.writeSettings(.{ .my_setting = .{ .quantize = .off } });
+    try ex.updateSettings(.{ .my_setting = .{ .quantize = .off } });
     try ex.save();
 
     var reopened = try device_export.DeviceExport.open(alloc, io, root);
@@ -526,7 +526,7 @@ test "playlist trees match the fixtures" {
         var ex = try device_export.DeviceExport.open(alloc, io, path);
         defer ex.deinit();
 
-        var playlists = try ex.getPlaylists();
+        var playlists = try ex.playlists();
         defer playlists.deinit();
         try testing.expectEqual(fixture.playlists.len, playlists.roots.len);
         for (fixture.playlists, playlists.roots) |want, *node| switch (node.*) {
@@ -1550,7 +1550,7 @@ test "open and create copy the root path" {
     defer ex.deinit();
     @memset(&path_buf, 'x');
     try testing.expectEqualStrings(fixture, ex.root());
-    var tree = try ex.getPlaylists();
+    var tree = try ex.playlists();
     tree.deinit();
 
     var tmp = testing.tmpDir(.{});
@@ -1571,7 +1571,7 @@ test "writer state is built by the first mutation and pre-built by create" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, "testdata/complete_export/with_anlz");
     defer ex.deinit();
-    var tree = try ex.getPlaylists();
+    var tree = try ex.playlists();
     tree.deinit();
     try testing.expect(ex.writer_state == null);
     // Unsaved, so the fixture on disk stays untouched.
@@ -2075,7 +2075,7 @@ test "playlist tree enforces folder vs playlist roles" {
     try ex.save();
     var check = try device_export.DeviceExport.open(alloc, io, tmp_path);
     defer check.deinit();
-    var playlists = try check.getPlaylists();
+    var playlists = try check.playlists();
     defer playlists.deinit();
     try testing.expectEqual(@as(usize, 1), playlists.roots.len);
     const saved_folder = &playlists.roots[0].folder;
@@ -2314,7 +2314,7 @@ test "tag reads list categories, tags, and a track's tags" {
         id1 = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
         const id2 = (try ex.addTrack(.{ .title = "b", .file_path = "/Contents/b.mp3" })).id;
 
-        var empty = try ex.getTags();
+        var empty = try ex.tags();
         try testing.expectEqual(@as(usize, 0), empty.categories.len);
         empty.deinit();
 
@@ -2328,7 +2328,7 @@ test "tag reads list categories, tags, and a track's tags" {
 
         // Before and after the save, the reads agree.
         for (0..2) |pass| {
-            var tree = try ex.getTags();
+            var tree = try ex.tags();
             defer tree.deinit();
             try testing.expectEqual(@as(usize, 2), tree.categories.len);
             try testing.expectEqual(genre, tree.categories[0].id);
@@ -2339,17 +2339,17 @@ test "tag reads list categories, tags, and a track's tags" {
             try testing.expectEqual(mood, tree.categories[1].id);
             try testing.expectEqualStrings("Dark", tree.categories[1].tags[0].label);
 
-            const tags1 = try ex.getTrackTagIds(alloc, id1);
+            const tags1 = try ex.trackTagIds(alloc, id1);
             defer alloc.free(tags1);
             try testing.expectEqualSlices(device_export.TagId, &.{
                 tree.categories[0].tags[0].id,
                 tree.categories[0].tags[1].id,
                 tree.categories[1].tags[0].id,
             }, tags1);
-            const tags2 = try ex.getTrackTagIds(alloc, id2);
+            const tags2 = try ex.trackTagIds(alloc, id2);
             defer alloc.free(tags2);
             try testing.expectEqualSlices(device_export.TagId, &.{tree.categories[0].tags[1].id}, tags2);
-            const none = try ex.getTrackTagIds(alloc, @fromBackingInt(@intCast(999)));
+            const none = try ex.trackTagIds(alloc, @fromBackingInt(@intCast(999)));
             defer alloc.free(none);
             try testing.expectEqual(@as(usize, 0), none.len);
 
@@ -2360,12 +2360,12 @@ test "tag reads list categories, tags, and a track's tags" {
     // A reopened export finds its categories by name and tags under them.
     var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
     defer ex.deinit();
-    var tree = try ex.getTags();
+    var tree = try ex.tags();
     defer tree.deinit();
     try testing.expectEqualStrings("Mood", tree.categories[1].name);
     try testing.expectEqual(mood, tree.categories[1].id);
     try ex.addTagsToTrack(id1, tree.categories[1].id, &.{"Warm"});
-    var after = try ex.getTags();
+    var after = try ex.tags();
     defer after.deinit();
     try testing.expectEqual(@as(usize, 2), after.categories.len);
     try testing.expectEqualStrings("Warm", after.categories[1].tags[1].label);
@@ -2384,9 +2384,9 @@ test "tag reads leave exportExt.pdb unwritten" {
         var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
         defer ex.deinit();
         const id = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
-        var tree = try ex.getTags();
+        var tree = try ex.tags();
         tree.deinit();
-        alloc.free(try ex.getTrackTagIds(alloc, id));
+        alloc.free(try ex.trackTagIds(alloc, id));
         try ex.save();
         try testing.expectError(
             error.FileNotFound,
@@ -2409,7 +2409,7 @@ test "tag reads leave exportExt.pdb unwritten" {
     var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
     defer ex.deinit();
 
-    var tree = try ex.getTags();
+    var tree = try ex.tags();
     defer tree.deinit();
     var rows: usize = tree.categories.len;
     var genre: ?device_export.TagCategory = null;
@@ -2436,7 +2436,7 @@ test "tag reads leave exportExt.pdb unwritten" {
 }
 
 fn tagIdByLabel(ex: *device_export.DeviceExport, label: []const u8) !device_export.TagId {
-    var tree = try ex.getTags();
+    var tree = try ex.tags();
     defer tree.deinit();
     for (tree.categories) |category| {
         for (category.tags) |tag| {
@@ -2451,7 +2451,7 @@ fn expectTrackTags(
     track: device_export.TrackId,
     want: []const device_export.TagId,
 ) !void {
-    const got = try ex.getTrackTagIds(testing.allocator, track);
+    const got = try ex.trackTagIds(testing.allocator, track);
     defer testing.allocator.free(got);
     try testing.expectEqualSlices(device_export.TagId, want, got);
 }
@@ -2586,7 +2586,7 @@ fn expectTagLabels(
     want_name: []const u8,
     want: []const []const u8,
 ) !void {
-    var tree = try ex.getTags();
+    var tree = try ex.tags();
     defer tree.deinit();
     for (tree.categories) |c| {
         if (c.id != category) continue;
@@ -2778,7 +2778,7 @@ test "tags and categories can be removed" {
         // Nothing comes back on reopen.
         var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
         defer ex.deinit();
-        var tree = try ex.getTags();
+        var tree = try ex.tags();
         defer tree.deinit();
         try testing.expectEqual(@as(usize, 1), tree.categories.len);
         try expectTagLabels(&ex, mood, "Mood", &.{ "Dark", "Warm" });
@@ -2851,7 +2851,7 @@ test "OL-only roots remove tags" {
     try expectTrackTags(&ex, track, &.{trap});
     try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "Techno"));
     try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "Piano"));
-    var tree = try ex.getTags();
+    var tree = try ex.tags();
     defer tree.deinit();
     try testing.expectEqual(@as(usize, 3), tree.categories.len);
     const lib = (try ex.openOneLibrary()).?;
@@ -3315,16 +3315,16 @@ test "history operations mirror into the OL db and continue on reopen" {
     var ex2 = try device_export.DeviceExport.open(alloc, io, tmp_path);
     defer ex2.deinit();
     {
-        var list = try ex2.getHistoryPlaylists();
+        var list = try ex2.historyPlaylists();
         defer list.deinit();
         try testing.expectEqual(@as(usize, 1), list.sessions.len);
         try testing.expectEqual(session, list.sessions[0].id);
         try testing.expectEqualStrings("HISTORY 001", list.sessions[0].name);
     }
-    const played = try ex2.getHistoryTrackIds(alloc, session);
+    const played = try ex2.historyTrackIds(alloc, session);
     defer alloc.free(played);
     try testing.expectEqualSlices(device_export.TrackId, &.{ t1, t2 }, played);
-    const none = try ex2.getHistoryTrackIds(alloc, @fromBackingInt(@intCast(999)));
+    const none = try ex2.historyTrackIds(alloc, @fromBackingInt(@intCast(999)));
     defer alloc.free(none);
     try testing.expectEqual(@as(usize, 0), none.len);
 
@@ -3337,7 +3337,7 @@ test "history operations mirror into the OL db and continue on reopen" {
 
     var ex3 = try device_export.DeviceExport.open(alloc, io, tmp_path);
     defer ex3.deinit();
-    const played2 = try ex3.getHistoryTrackIds(alloc, session);
+    const played2 = try ex3.historyTrackIds(alloc, session);
     defer alloc.free(played2);
     try testing.expectEqualSlices(device_export.TrackId, &.{ t1, t2, t3 }, played2);
 
@@ -3374,7 +3374,7 @@ test "removeTrack drops the track's history entries" {
     // An entry that never saved goes with its track.
     try ex.removeTrack(t3, .{});
     {
-        const played = try ex.getHistoryTrackIds(alloc, session);
+        const played = try ex.historyTrackIds(alloc, session);
         defer alloc.free(played);
         try testing.expectEqualSlices(device_export.TrackId, &.{ t1, t2 }, played);
     }
@@ -3385,7 +3385,7 @@ test "removeTrack drops the track's history entries" {
     defer ex2.deinit();
     try ex2.removeTrack(t1, .{});
     {
-        const played = try ex2.getHistoryTrackIds(alloc, session);
+        const played = try ex2.historyTrackIds(alloc, session);
         defer alloc.free(played);
         try testing.expectEqualSlices(device_export.TrackId, &.{t2}, played);
     }
@@ -3403,7 +3403,7 @@ test "removeTrack drops the track's history entries" {
 }
 
 fn expectHistoryNames(ex: *device_export.DeviceExport, want: []const []const u8) !void {
-    var list = try ex.getHistoryPlaylists();
+    var list = try ex.historyPlaylists();
     defer list.deinit();
     try testing.expectEqual(want.len, list.sessions.len);
     for (want, list.sessions) |name, session| try testing.expectEqualStrings(name, session.name);
@@ -3414,7 +3414,7 @@ fn expectHistoryTracks(
     session: device_export.HistoryId,
     want: []const device_export.TrackId,
 ) !void {
-    const got = try ex.getHistoryTrackIds(testing.allocator, session);
+    const got = try ex.historyTrackIds(testing.allocator, session);
     defer testing.allocator.free(got);
     try testing.expectEqualSlices(device_export.TrackId, want, got);
 }
@@ -3557,7 +3557,7 @@ test "OL-only roots round-trip history" {
     // The fixture db carries no history rows: the reads start empty and
     // the first session id mints at 1.
     {
-        var list = try ex.getHistoryPlaylists();
+        var list = try ex.historyPlaylists();
         defer list.deinit();
         try testing.expectEqual(@as(usize, 0), list.sessions.len);
     }
@@ -3575,13 +3575,13 @@ test "OL-only roots round-trip history" {
     var ex2 = try device_export.DeviceExport.open(alloc, io, root);
     defer ex2.deinit();
     {
-        var list = try ex2.getHistoryPlaylists();
+        var list = try ex2.historyPlaylists();
         defer list.deinit();
         try testing.expectEqual(@as(usize, 1), list.sessions.len);
         try testing.expectEqual(session, list.sessions[0].id);
         try testing.expectEqualStrings("HISTORY 001", list.sessions[0].name);
     }
-    const played = try ex2.getHistoryTrackIds(alloc, session);
+    const played = try ex2.historyTrackIds(alloc, session);
     defer alloc.free(played);
     try testing.expectEqualSlices(device_export.TrackId, &.{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)) }, played);
 
@@ -3595,12 +3595,12 @@ test "OL-only roots round-trip history" {
     var ex3 = try device_export.DeviceExport.open(alloc, io, root);
     defer ex3.deinit();
     {
-        var list = try ex3.getHistoryPlaylists();
+        var list = try ex3.historyPlaylists();
         defer list.deinit();
         try testing.expectEqual(@as(usize, 2), list.sessions.len);
         try testing.expectEqualStrings("HISTORY 002", list.sessions[1].name);
     }
-    const played2 = try ex3.getHistoryTrackIds(alloc, second);
+    const played2 = try ex3.historyTrackIds(alloc, second);
     defer alloc.free(played2);
     try testing.expectEqualSlices(device_export.TrackId, &.{@fromBackingInt(@intCast(2))}, played2);
 }
@@ -3836,9 +3836,9 @@ test "trackById resolves and misses" {
     var ex = try device_export.DeviceExport.open(alloc, io, "testdata/complete_export/with_anlz");
     defer ex.deinit();
 
-    var tree = try ex.getPlaylists();
+    var tree = try ex.playlists();
     defer tree.deinit();
-    const ids = try ex.getPlaylistTrackIds(alloc, tree.roots[0].playlist.id);
+    const ids = try ex.playlistTrackIds(alloc, tree.roots[0].playlist.id);
     defer alloc.free(ids);
     for (ids) |id| {
         var record = (try ex.trackById(id)).?;
@@ -3942,17 +3942,17 @@ test "a PIONEER-only root carries no database" {
         // The OL fallback is compiled out; the pdb's absence is the
         // verdict.
         try testing.expectError(error.FileNotFound, ex.tracks());
-        try testing.expectError(error.FileNotFound, ex.getPlaylists());
+        try testing.expectError(error.FileNotFound, ex.playlists());
         try testing.expectError(error.FileNotFound, ex.createPlaylist("p", .root));
         // Nothing database-side can be pending, so a no-op save lands
         // exactly what it has: nothing.
         try ex.save();
     } else {
         try testing.expectError(error.DatabaseNotFound, ex.tracks());
-        try testing.expectError(error.DatabaseNotFound, ex.getPlaylists());
+        try testing.expectError(error.DatabaseNotFound, ex.playlists());
         try testing.expectError(
             error.DatabaseNotFound,
-            ex.getPlaylistTrackIds(alloc, @fromBackingInt(@intCast(1))),
+            ex.playlistTrackIds(alloc, @fromBackingInt(@intCast(1))),
         );
         try testing.expectError(error.DatabaseNotFound, ex.addTrack(.{ .title = "t" }));
         try testing.expectError(error.DatabaseNotFound, ex.updateTrack(@fromBackingInt(@intCast(1)), .{ .title = "t" }));
@@ -4055,7 +4055,7 @@ test "off builds read OL-only roots as FileNotFound" {
     // The fallback is not compiled in; the pdb's absence propagates.
     try testing.expectError(error.FileNotFound, ex.tracks());
     try testing.expectError(error.FileNotFound, ex.trackByPath("/Contents/a.mp3"));
-    try testing.expectError(error.FileNotFound, ex.getPlaylists());
+    try testing.expectError(error.FileNotFound, ex.playlists());
     try testing.expectError(error.FileNotFound, ex.createPlaylist("p", .root));
     // Nothing database-side can be pending in an off build on this
     // root; a no-op save succeeds.
@@ -4277,17 +4277,17 @@ test "OL-only roots round-trip playlists" {
 
     // The db's own node reads back: one root-level leaf playlist.
     {
-        var tree = try ex.getPlaylists();
+        var tree = try ex.playlists();
         defer tree.deinit();
         try testing.expectEqual(@as(usize, 1), tree.roots.len);
         const saved = &tree.roots[0].playlist;
         try testing.expectEqual(@as(device_export.PlaylistNodeId, @fromBackingInt(@intCast(1))), saved.id);
         try testing.expectEqualStrings("aaaaa", saved.name);
     }
-    const fixture_entries = try ex.getPlaylistTrackIds(alloc, @fromBackingInt(@intCast(1)));
+    const fixture_entries = try ex.playlistTrackIds(alloc, @fromBackingInt(@intCast(1)));
     defer alloc.free(fixture_entries);
     try testing.expectEqualSlices(device_export.TrackId, &.{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)) }, fixture_entries);
-    const none = try ex.getPlaylistTrackIds(alloc, @fromBackingInt(@intCast(999)));
+    const none = try ex.playlistTrackIds(alloc, @fromBackingInt(@intCast(999)));
     defer alloc.free(none);
     try testing.expectEqual(@as(usize, 0), none.len);
 
@@ -4317,7 +4317,7 @@ test "OL-only roots round-trip playlists" {
     var ex2 = try device_export.DeviceExport.open(alloc, io, root);
     defer ex2.deinit();
     {
-        var tree = try ex2.getPlaylists();
+        var tree = try ex2.playlists();
         defer tree.deinit();
         try testing.expectEqual(@as(usize, 2), tree.roots.len);
         const saved_folder = &tree.roots[1].folder;
@@ -4328,23 +4328,23 @@ test "OL-only roots round-trip playlists" {
         try testing.expectEqual(playlist, saved_playlist.id);
         try testing.expectEqualStrings("Playlist", saved_playlist.name);
     }
-    const entries = try ex2.getPlaylistTrackIds(alloc, playlist);
+    const entries = try ex2.playlistTrackIds(alloc, playlist);
     defer alloc.free(entries);
     try testing.expectEqualSlices(device_export.TrackId, &.{ @fromBackingInt(@intCast(1)), added.id }, entries);
-    const fixture_entries2 = try ex2.getPlaylistTrackIds(alloc, @fromBackingInt(@intCast(1)));
+    const fixture_entries2 = try ex2.playlistTrackIds(alloc, @fromBackingInt(@intCast(1)));
     defer alloc.free(fixture_entries2);
     try testing.expectEqualSlices(device_export.TrackId, &.{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)) }, fixture_entries2);
 
     // A removal tombstones its entries before the save lands the
     // cascade, and the cascade carries them away.
     try ex2.removeTrack(@fromBackingInt(@intCast(1)), .{});
-    const tombstoned = try ex2.getPlaylistTrackIds(alloc, @fromBackingInt(@intCast(1)));
+    const tombstoned = try ex2.playlistTrackIds(alloc, @fromBackingInt(@intCast(1)));
     defer alloc.free(tombstoned);
     try testing.expectEqualSlices(device_export.TrackId, &.{@fromBackingInt(@intCast(2))}, tombstoned);
     try ex2.save();
     var ex3 = try device_export.DeviceExport.open(alloc, io, root);
     defer ex3.deinit();
-    const cascaded = try ex3.getPlaylistTrackIds(alloc, @fromBackingInt(@intCast(1)));
+    const cascaded = try ex3.playlistTrackIds(alloc, @fromBackingInt(@intCast(1)));
     defer alloc.free(cascaded);
     try testing.expectEqualSlices(device_export.TrackId, &.{@fromBackingInt(@intCast(2))}, cascaded);
 }
@@ -4354,7 +4354,7 @@ fn expectPlaylistTracks(
     playlist: device_export.PlaylistNodeId,
     want: []const device_export.TrackId,
 ) !void {
-    const got = try ex.getPlaylistTrackIds(testing.allocator, playlist);
+    const got = try ex.playlistTrackIds(testing.allocator, playlist);
     defer testing.allocator.free(got);
     try testing.expectEqualSlices(device_export.TrackId, want, got);
 }
@@ -4517,7 +4517,7 @@ test "playlist nodes can be renamed" {
 
         // An unsaved node renames and reads back at once.
         try ex.renamePlaylistNode(second, "Bee");
-        var tree = try ex.getPlaylists();
+        var tree = try ex.playlists();
         defer tree.deinit();
         try expectChildNames(tree.roots[0].folder.children.items, &.{ "A", "Bee" });
         try ex.save();
@@ -4541,7 +4541,7 @@ test "playlist nodes can be renamed" {
         try testing.expectError(error.UnknownForeignKey, ex.renamePlaylistNode(.root, "x"));
         try testing.expectError(error.UnknownForeignKey, ex.renamePlaylistNode(@fromBackingInt(@intCast(999)), "x"));
         {
-            var tree = try ex.getPlaylists();
+            var tree = try ex.playlists();
             defer tree.deinit();
             try expectChildNames(tree.roots, &.{"Folder"});
             try expectChildNames(tree.roots[0].folder.children.items, &.{ "Ay", "Bee" });
@@ -4551,7 +4551,7 @@ test "playlist nodes can be renamed" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
     defer ex.deinit();
-    var tree = try ex.getPlaylists();
+    var tree = try ex.playlists();
     defer tree.deinit();
     try expectChildNames(tree.roots, &.{"Folder"});
     try testing.expectEqual(folder, tree.roots[0].folder.id);
@@ -4560,7 +4560,7 @@ test "playlist nodes can be renamed" {
     try expectPlaylistTracks(&ex, second, &.{track});
     // A node created next still lands after its renamed siblings.
     _ = try ex.createPlaylist("C", folder);
-    var tree2 = try ex.getPlaylists();
+    var tree2 = try ex.playlists();
     defer tree2.deinit();
     try expectChildNames(tree2.roots[0].folder.children.items, &.{ "Ay", "Bee", "C" });
 
@@ -4598,14 +4598,14 @@ test "OL-only roots rename playlist nodes" {
         try ex.renamePlaylistNode(saved, "renamed twice");
         try ex.renamePlaylistNode(fresh, "Fresher");
         try testing.expectError(error.UnknownForeignKey, ex.renamePlaylistNode(@fromBackingInt(@intCast(999)), "x"));
-        var tree = try ex.getPlaylists();
+        var tree = try ex.playlists();
         defer tree.deinit();
         try expectChildNames(tree.roots, &.{ "renamed twice", "Fresher" });
         try ex.save();
     }
     var ex = try device_export.DeviceExport.open(alloc, io, root);
     defer ex.deinit();
-    var tree = try ex.getPlaylists();
+    var tree = try ex.playlists();
     defer tree.deinit();
     try expectChildNames(tree.roots, &.{ "renamed twice", "Fresher" });
     try testing.expectEqual(saved, tree.roots[0].playlist.id);
@@ -4646,7 +4646,7 @@ test "playlist nodes can be removed with their subtree" {
 
         try ex.removePlaylistNode(folder);
         {
-            var tree = try ex.getPlaylists();
+            var tree = try ex.playlists();
             defer tree.deinit();
             try expectChildNames(tree.roots, &.{"Top"});
         }
@@ -4736,7 +4736,7 @@ test "OL-only roots remove playlist nodes" {
         try ex.addTrackToPlaylist(kept, one);
         try ex.removePlaylistNode(saved);
 
-        var tree = try ex.getPlaylists();
+        var tree = try ex.playlists();
         defer tree.deinit();
         try expectChildNames(tree.roots, &.{"Kept"});
         try expectPlaylistTracks(&ex, saved, &.{});
@@ -4744,7 +4744,7 @@ test "OL-only roots remove playlist nodes" {
     }
     var ex = try device_export.DeviceExport.open(alloc, io, root);
     defer ex.deinit();
-    var tree = try ex.getPlaylists();
+    var tree = try ex.playlists();
     defer tree.deinit();
     try expectChildNames(tree.roots, &.{"Kept"});
     try expectPlaylistTracks(&ex, tree.roots[0].playlist.id, &.{one});
@@ -4801,7 +4801,7 @@ test "playlist nodes can be moved and reordered" {
         try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(z, @fromBackingInt(@intCast(999)), 0));
         try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(@fromBackingInt(@intCast(999)), .root, 0));
 
-        var tree = try ex.getPlaylists();
+        var tree = try ex.playlists();
         defer tree.deinit();
         try expectChildNames(tree.roots, &.{ "Z", "F" });
         try expectChildNames(tree.roots[1].folder.children.items, &.{ "X", "G", "C", "Y" });
@@ -4834,7 +4834,7 @@ test "playlist nodes can be moved and reordered" {
         try ex.movePlaylistNode(inner, .root, 0);
         try ex.movePlaylistNode(folder, inner, 0);
         _ = try ex.createPlaylist("Last", inner);
-        var tree = try ex.getPlaylists();
+        var tree = try ex.playlists();
         defer tree.deinit();
         try expectChildNames(tree.roots, &.{ "G", "Z" });
         try expectChildNames(tree.roots[0].folder.children.items, &.{ "F", "Last" });
@@ -4848,7 +4848,7 @@ test "playlist nodes can be moved and reordered" {
     try tmp.dir.deleteFile(io, "PIONEER/rekordbox/export.pdb");
     var ol_only = try device_export.DeviceExport.open(alloc, io, tmp_path);
     defer ol_only.deinit();
-    var tree = try ol_only.getPlaylists();
+    var tree = try ol_only.playlists();
     defer tree.deinit();
     try expectChildNames(tree.roots, &.{ "G", "Z" });
     try expectChildNames(tree.roots[0].folder.children.items, &.{ "F", "Last" });
@@ -4886,7 +4886,7 @@ test "OL-only roots move playlist nodes" {
         try ex.movePlaylistNode(inner, folder, 0);
         try testing.expectError(error.CyclicMove, ex.movePlaylistNode(folder, inner, 0));
         try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(q, saved, 0));
-        var tree = try ex.getPlaylists();
+        var tree = try ex.playlists();
         defer tree.deinit();
         try expectChildNames(tree.roots, &.{ "Q", "F", "P" });
         try expectChildNames(tree.roots[1].folder.children.items, &.{ "G", "aaaaa" });
@@ -4894,25 +4894,25 @@ test "OL-only roots move playlist nodes" {
     }
     var ex = try device_export.DeviceExport.open(alloc, io, root);
     defer ex.deinit();
-    var tree = try ex.getPlaylists();
+    var tree = try ex.playlists();
     defer tree.deinit();
     try expectChildNames(tree.roots, &.{ "Q", "F", "P" });
     try expectChildNames(tree.roots[1].folder.children.items, &.{ "G", "aaaaa" });
     try expectPlaylistTracks(&ex, saved, &.{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)) });
 }
 
-test "getPlaylistTrackIds returns entries in order" {
+test "playlistTrackIds returns entries in order" {
     const alloc = testing.allocator;
     const io = testing.io;
 
     var ex = try device_export.DeviceExport.open(alloc, io, "testdata/complete_export/with_anlz");
     defer ex.deinit();
 
-    const entries = try ex.getPlaylistTrackIds(alloc, @fromBackingInt(@intCast(1)));
+    const entries = try ex.playlistTrackIds(alloc, @fromBackingInt(@intCast(1)));
     defer alloc.free(entries);
     try testing.expectEqualSlices(device_export.TrackId, &.{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)) }, entries);
 
-    const none = try ex.getPlaylistTrackIds(alloc, @fromBackingInt(@intCast(999)));
+    const none = try ex.playlistTrackIds(alloc, @fromBackingInt(@intCast(999)));
     defer alloc.free(none);
     try testing.expectEqual(@as(usize, 0), none.len);
 }
@@ -5303,7 +5303,7 @@ test "removeTrack cascades across both databases and deletes analysis on request
     try testing.expectEqual(@as(usize, 1), count);
 
     // The playlist entry went with the track.
-    const entries = try reopened.getPlaylistTrackIds(alloc, @fromBackingInt(@intCast(1)));
+    const entries = try reopened.playlistTrackIds(alloc, @fromBackingInt(@intCast(1)));
     defer alloc.free(entries);
     try testing.expectEqualSlices(device_export.TrackId, &.{@fromBackingInt(@intCast(1))}, entries);
 
@@ -5365,7 +5365,7 @@ test "OL-only roots write tags through the OL db" {
 
     // Before and after the save, the tag reads agree.
     for (0..2) |pass| {
-        var tree = try ex.getTags();
+        var tree = try ex.tags();
         defer tree.deinit();
         const mood = for (tree.categories) |category| {
             if (category.id == cat) break category;
@@ -5374,10 +5374,10 @@ test "OL-only roots write tags through the OL db" {
         try testing.expectEqual(@as(usize, 1), mood.tags.len);
         try testing.expectEqualStrings("Warm", mood.tags[0].label);
 
-        const tags = try ex.getTrackTagIds(alloc, track);
+        const tags = try ex.trackTagIds(alloc, track);
         defer alloc.free(tags);
         try testing.expect(std.mem.indexOfScalar(device_export.TagId, tags, mood.tags[0].id) != null);
-        const none = try ex.getTrackTagIds(alloc, @fromBackingInt(@intCast(999_999)));
+        const none = try ex.trackTagIds(alloc, @fromBackingInt(@intCast(999_999)));
         defer alloc.free(none);
         try testing.expectEqual(@as(usize, 0), none.len);
 
@@ -5474,7 +5474,7 @@ test "OL-only roots read unsaved writes back" {
         try testing.expectEqual(disk_count + 1, seen);
         try testing.expectEqual(@as(usize, 1), fresh);
 
-        var tree = try ex.getPlaylists();
+        var tree = try ex.playlists();
         defer tree.deinit();
         var found = false;
         for (tree.roots) |node| switch (node) {
@@ -5487,18 +5487,18 @@ test "OL-only roots read unsaved writes back" {
         };
         try testing.expect(found);
 
-        const entries = try ex.getPlaylistTrackIds(alloc, playlist);
+        const entries = try ex.playlistTrackIds(alloc, playlist);
         defer alloc.free(entries);
         try testing.expectEqualSlices(device_export.TrackId, &.{added.id}, entries);
 
-        var sessions = try ex.getHistoryPlaylists();
+        var sessions = try ex.historyPlaylists();
         defer sessions.deinit();
         var has_session = false;
         for (sessions.sessions) |s| {
             if (s.id == session) has_session = true;
         }
         try testing.expect(has_session);
-        const played = try ex.getHistoryTrackIds(alloc, session);
+        const played = try ex.historyTrackIds(alloc, session);
         defer alloc.free(played);
         try testing.expectEqualSlices(device_export.TrackId, &.{added.id}, played);
 

@@ -99,12 +99,12 @@ pub const Header = struct {
 
     /// Bytes between the fixed 12-byte header prefix and the start of the
     /// content: the length of the per-section header preamble.
-    pub fn remaining_size(h: Header) u32 {
+    pub fn remainingSize(h: Header) u32 {
         return h.size - 12;
     }
 
     /// Bytes of payload that follow the header.
-    pub fn content_size(h: Header) u32 {
+    pub fn contentSize(h: Header) u32 {
         return h.total_size - h.size;
     }
 };
@@ -140,7 +140,7 @@ pub const BeatGrid = struct {
         const unknown1 = try c.takeInt(u32, .big);
         const unknown2 = try c.takeInt(u32, .big);
         const len_beats = try c.takeInt(u32, .big);
-        if (@as(u64, len_beats) * bin.serializedLen(Beat) != header.content_size()) return error.InvalidFormat;
+        if (@as(u64, len_beats) * bin.serializedLen(Beat) != header.contentSize()) return error.InvalidFormat;
         const beats = try bin.takeStructSlice(alloc, c, Beat, .big, len_beats);
         return .{ .unknown1 = unknown1, .unknown2 = unknown2, .beats = beats };
     }
@@ -308,7 +308,7 @@ pub const LenPrefixedWideString = struct {
 
     /// Number of payload bytes this string occupies beyond its length
     /// prefix (zero when empty).
-    pub fn byte_len(s: *const LenPrefixedWideString) u32 {
+    pub fn byteLen(s: *const LenPrefixedWideString) u32 {
         return @intCast(s.raw.len);
     }
 
@@ -352,7 +352,7 @@ pub const LenPrefixedWideString = struct {
     /// Custom codec hook for [takeStruct](#rekordlib.bin.takeStruct)/
     /// [putStruct](#rekordlib.bin.putStruct).
     pub fn encode(s: LenPrefixedWideString, e: *bin.Emitter) bin.WriteError!void {
-        try e.putInt(u32, s.byte_len(), .big);
+        try e.putInt(u32, s.byteLen(), .big);
         try e.putBytes(s.raw);
     }
 };
@@ -470,7 +470,7 @@ pub const ExtendedCue = struct {
     unknown9: u32 = 0,
     unknown10: u32 = 0,
     /// Trailing unknown bytes after `unknown10` to the end of the entry:
-    /// `total_size - 68 - comment byte_len` bytes.
+    /// `total_size - 68 - comment byteLen` bytes.
     trailing: []const u8 = &.{},
 
     /// Fixed size of a serialized entry: the 12-byte nested `PCP2` header
@@ -556,7 +556,7 @@ pub const ExtendedCueList = struct {
 /// Path of the audio file that this analysis belongs to.
 pub const Path = struct {
     /// Path of the audio file. The length prefix in the section preamble
-    /// must equal the section's [content_size](#rekordlib.anlz.Header.content_size).
+    /// must equal the section's [contentSize](#rekordlib.anlz.Header.contentSize).
     path: LenPrefixedWideString = .{},
 
     const kind: Kind = .path;
@@ -566,12 +566,12 @@ pub const Path = struct {
         _ = alloc;
         if (header.size != header_size) return error.UnexpectedValue;
         const p = try bin.takeStruct(c, Path, .big);
-        if (p.path.raw.len != header.content_size()) return error.InvalidFormat;
+        if (p.path.raw.len != header.contentSize()) return error.InvalidFormat;
         return p;
     }
 
     fn contentLen(p: *const Path) usize {
-        return p.path.byte_len();
+        return p.path.byteLen();
     }
 
     fn writeTo(p: *const Path, e: *bin.Emitter) WriteError!void {
@@ -591,7 +591,7 @@ pub const Vbr = struct {
     fn parse(c: *bin.Cursor, alloc: std.mem.Allocator, header: Header) ParseError!Vbr {
         if (header.size != header_size) return error.UnexpectedValue;
         const unknown1 = try c.takeInt(u32, .big);
-        const data = try alloc.dupe(u8, try c.takeBytes(header.content_size()));
+        const data = try alloc.dupe(u8, try c.takeBytes(header.contentSize()));
         return .{ .unknown1 = unknown1, .data = data };
     }
 
@@ -745,7 +745,7 @@ fn WaveformSection(comptime spec: WaveformSpec) type {
             }
             const len_entries = try c.takeInt(u32, .big);
             const column_bytes: u64 = spec.entry_bytes orelse 1;
-            if (column_bytes * len_entries != header.content_size()) return error.InvalidFormat;
+            if (column_bytes * len_entries != header.contentSize()) return error.InvalidFormat;
             const unknown: u32 = if (spec.unknown != null) try c.takeInt(u32, .big) else 0;
             if (spec.unknown) |default| {
                 if (spec.constant_unknown and unknown != default) return error.UnexpectedValue;
@@ -792,7 +792,7 @@ pub const TinyWaveformPreview = WaveformSection(.{
 
 /// Variable-width large monochrome version of the track waveform (the
 /// classic blue scrolling display), in `.EXT` files, at
-/// [DETAIL_HZ](#rekordlib.anlz.DETAIL_HZ) columns per second. `height` is
+/// [detail_hz](#rekordlib.anlz.detail_hz) columns per second. `height` is
 /// the column's peak power relative to the track's loudest column;
 /// `whiteness` is brightness — how much of that peak survives a 150 Hz
 /// low-pass, 0 for all-bass columns to 7 for no lows (or silence).
@@ -816,7 +816,7 @@ pub const WaveformColorPreview = WaveformSection(.{
 
 /// Variable-width large colored version of the track waveform (the
 /// scrolling RGB display), in `.EXT` files, at
-/// [DETAIL_HZ](#rekordlib.anlz.DETAIL_HZ) columns per second.
+/// [detail_hz](#rekordlib.anlz.detail_hz) columns per second.
 /// Red/green/blue carry the bass/mid/high balance (silence renders
 /// white), while `height` matches
 /// [WaveformDetail](#rekordlib.anlz.WaveformDetail)'s track-relative
@@ -840,7 +840,7 @@ pub const Waveform3BandPreview = WaveformSection(.{
 
 /// Variable-width large 3-band version of the track waveform (the scrolling
 /// 3-band display), in `.2EX` files, at
-/// [DETAIL_HZ](#rekordlib.anlz.DETAIL_HZ) columns per second. Each band is
+/// [detail_hz](#rekordlib.anlz.detail_hz) columns per second. Each band is
 /// an attack-decay envelope with its own release time (perceptual curve on
 /// the high band), on the auto-gain scales stored ×100 in the
 /// [Waveform3BandScales](#rekordlib.anlz.Waveform3BandScales) section.
@@ -1052,7 +1052,7 @@ pub const SongStructure = struct {
         const len_entry_bytes = try c.takeInt(u32, .big);
         if (len_entry_bytes != bin.serializedLen(Phrase)) return error.UnexpectedValue;
         const len_entries = try c.takeInt(u16, .big);
-        if (@as(u64, len_entry_bytes) * len_entries != header.content_size()) return error.InvalidFormat;
+        if (@as(u64, len_entry_bytes) * len_entries != header.contentSize()) return error.InvalidFormat;
         // The data span starts at `mood`, inside the section preamble, and
         // extends to the end of the section.
         const span: []u8 = try alloc.dupe(u8, try c.takeBytes(c.remaining()));
@@ -1096,8 +1096,8 @@ pub const Unknown = struct {
     content_data: []const u8 = &.{},
 
     fn parse(c: *bin.Cursor, alloc: std.mem.Allocator, header: Header) ParseError!Unknown {
-        const header_data = try alloc.dupe(u8, try c.takeBytes(header.remaining_size()));
-        const content_data = try alloc.dupe(u8, try c.takeBytes(header.content_size()));
+        const header_data = try alloc.dupe(u8, try c.takeBytes(header.remainingSize()));
+        const content_data = try alloc.dupe(u8, try c.takeBytes(header.contentSize()));
         return .{ .kind = header.kind, .header_data = header_data, .content_data = content_data };
     }
 
@@ -1277,8 +1277,8 @@ pub const Anlz = struct {
         const header = try bin.takeStruct(&c, Header, .big);
         if (header.kind != .file) return error.InvalidFormat;
         if (header.size < 12 or header.total_size < header.size) return error.InvalidFormat;
-        const header_data = try a.dupe(u8, try c.takeBytes(header.remaining_size()));
-        const sections_region = try c.takeBytes(header.content_size());
+        const header_data = try a.dupe(u8, try c.takeBytes(header.remainingSize()));
+        const sections_region = try c.takeBytes(header.contentSize());
         if (!c.atEnd()) return error.InvalidFormat;
 
         var sections = std.ArrayList(Content).empty;
@@ -1340,20 +1340,20 @@ pub const BuildError = error{ OutOfMemory, InvalidUtf8 };
 
 /// Detail section columns per second (PWV3/PWV5/PWV7). Pinned by the
 /// format: 75 frames/sec × 2.
-pub const DETAIL_HZ: f64 = 150.0;
+pub const detail_hz: f64 = 150.0;
 
 /// Columns of the mono preview (`PWAV`), fixed by the format whatever the
 /// track length.
-pub const MONO_PREVIEW_COLUMNS: usize = 400;
+pub const mono_preview_columns: usize = 400;
 
 /// Columns of the tiny mono preview (`PWV2`). Fixed by the format, like
-/// [MONO_PREVIEW_COLUMNS](#rekordlib.anlz.MONO_PREVIEW_COLUMNS).
-pub const TINY_PREVIEW_COLUMNS: usize = 100;
+/// [mono_preview_columns](#rekordlib.anlz.mono_preview_columns).
+pub const tiny_preview_columns: usize = 100;
 
 /// Columns of the color (`PWV4`) and 3-band (`PWV6`) previews, which share
 /// one width. Fixed by the format, like
-/// [MONO_PREVIEW_COLUMNS](#rekordlib.anlz.MONO_PREVIEW_COLUMNS).
-pub const COLOR_PREVIEW_COLUMNS: usize = 1200;
+/// [mono_preview_columns](#rekordlib.anlz.mono_preview_columns).
+pub const color_preview_columns: usize = 1200;
 
 /// The size of a waveform in libdjinterop's terms: how many columns it has,
 /// and how many audio samples each column spans.
@@ -1366,12 +1366,12 @@ const WaveformExtents = struct {
 
 /// The extents of the 150 Hz band vector
 /// [buildColumnsFromBands](#rekordlib.anlz.buildColumnsFromBands) wants for
-/// a track, at [DETAIL_HZ](#rekordlib.anlz.DETAIL_HZ) columns per second:
-/// `size = ceil(sample_count / (sample_rate / DETAIL_HZ))` columns of
-/// `sample_rate / DETAIL_HZ` samples each. Null when `sample_rate` is 0.
+/// a track, at [detail_hz](#rekordlib.anlz.detail_hz) columns per second:
+/// `size = ceil(sample_count / (sample_rate / detail_hz))` columns of
+/// `sample_rate / detail_hz` samples each. Null when `sample_rate` is 0.
 fn detailExtents(sample_count: u64, sample_rate: u32) ?WaveformExtents {
     if (sample_rate == 0) return null;
-    const samples_per_entry = @as(f64, @floatFromInt(sample_rate)) / DETAIL_HZ;
+    const samples_per_entry = @as(f64, @floatFromInt(sample_rate)) / detail_hz;
     const columns = @as(f64, @floatFromInt(sample_count)) / samples_per_entry;
     return .{
         .size = @intFromFloat(@ceil(columns)),
@@ -1381,8 +1381,8 @@ fn detailExtents(sample_count: u64, sample_rate: u32) ?WaveformExtents {
 
 /// The preview companion of `detailExtents`:
 /// previews are fixed-width, so the size is
-/// [COLOR_PREVIEW_COLUMNS](#rekordlib.anlz.COLOR_PREVIEW_COLUMNS) whatever
-/// the track, and each column spans `sample_count / COLOR_PREVIEW_COLUMNS`
+/// [color_preview_columns](#rekordlib.anlz.color_preview_columns) whatever
+/// the track, and each column spans `sample_count / color_preview_columns`
 /// samples. The color tier is the one reported because libdjinterop's
 /// rekordbox adapter maps its own fixed-size 3-band overview onto `PWV6`.
 /// Null when `sample_rate` is 0, mirroring
@@ -1390,9 +1390,9 @@ fn detailExtents(sample_count: u64, sample_rate: u32) ?WaveformExtents {
 fn previewExtents(sample_count: u64, sample_rate: u32) ?WaveformExtents {
     if (sample_rate == 0) return null;
     return .{
-        .size = COLOR_PREVIEW_COLUMNS,
+        .size = color_preview_columns,
         .samples_per_entry = @as(f64, @floatFromInt(sample_count)) /
-            @as(f64, @floatFromInt(COLOR_PREVIEW_COLUMNS)),
+            @as(f64, @floatFromInt(color_preview_columns)),
     };
 }
 
@@ -1628,7 +1628,7 @@ pub const BeatMarker = struct {
 /// shape foreign waveform data maps onto — libdjinterop's `waveform_entry`
 /// (low/mid/high values; its per-band opacity fields are render alphas,
 /// not levels, and do not qualify) resampled to
-/// [DETAIL_HZ](#rekordlib.anlz.DETAIL_HZ).
+/// [detail_hz](#rekordlib.anlz.detail_hz).
 pub const Band = struct {
     /// Sound energy of the low frequency band (0-255).
     low: u8 = 0,
@@ -1906,10 +1906,10 @@ fn statsEnvelopeAt(vals: []const [3]u16, band: usize, col: usize, win: usize, al
 /// Builds the seven waveform column groups from a single 150 Hz 3-band
 /// detail vector. This is the route for callers holding foreign waveform
 /// data (e.g. an Engine overview resampled to
-/// [DETAIL_HZ](#rekordlib.anlz.DETAIL_HZ)), not decoded audio;
+/// [detail_hz](#rekordlib.anlz.detail_hz)), not decoded audio;
 /// [buildColumnsFromPcm](#rekordlib.anlz.buildColumnsFromPcm) is that
 /// route, byte-exact. The input must be sampled at exactly
-/// [DETAIL_HZ](#rekordlib.anlz.DETAIL_HZ): the detail sections track the
+/// [detail_hz](#rekordlib.anlz.detail_hz): the detail sections track the
 /// input columns one-to-one, so if the rate differs, every output
 /// waveform silently stretches or squashes;
 /// `detailExtents` and
@@ -1948,13 +1948,13 @@ pub fn buildColumnsFromBands(
 
     var out: WaveformColumns = .{ .band3_scales = scales.scale_u16 };
     errdefer out.deinit(alloc);
-    out.color_preview = try alloc.alloc(WaveformColorPreviewColumn, COLOR_PREVIEW_COLUMNS);
+    out.color_preview = try alloc.alloc(WaveformColorPreviewColumn, color_preview_columns);
     for (out.color_preview) |*col| col.* = .{}; // empty spans keep zeros
     out.color_detail = try alloc.alloc(WaveformColorDetailColumn, n);
-    out.band3_preview = try alloc.alloc(Waveform3BandColumn, COLOR_PREVIEW_COLUMNS);
+    out.band3_preview = try alloc.alloc(Waveform3BandColumn, color_preview_columns);
     out.band3_detail = try alloc.alloc(Waveform3BandColumn, n);
-    out.preview_mono = try alloc.alloc(WaveformPreviewColumn, MONO_PREVIEW_COLUMNS);
-    out.tiny_preview = try alloc.alloc(TinyWaveformPreviewColumn, TINY_PREVIEW_COLUMNS);
+    out.preview_mono = try alloc.alloc(WaveformPreviewColumn, mono_preview_columns);
+    out.tiny_preview = try alloc.alloc(TinyWaveformPreviewColumn, tiny_preview_columns);
     out.detail_mono = try alloc.alloc(WaveformPreviewColumn, n);
 
     // The analyzer's PWV7 constants converted to the column grid.
@@ -2014,7 +2014,7 @@ pub fn buildColumnsFromBands(
     }
 
     // PWV6 from the shared scale derivation; wire order low/mid/high.
-    for (0..COLOR_PREVIEW_COLUMNS) |j| {
+    for (0..color_preview_columns) |j| {
         out.band3_preview[j] = .{
             .energy_low = scales.pwv6[j][0],
             .energy_mid = scales.pwv6[j][1],
@@ -2032,9 +2032,9 @@ pub fn buildColumnsFromBands(
             const sum: u32 = @as(u32, band.low) + band.mid + band.high;
             for (energies, 0..) |e, b| share[i][b] = if (sum == 0) 0 else @intCast(@as(u64, e) * e * 128 / sum);
         }
-        for (0..COLOR_PREVIEW_COLUMNS) |j| {
-            const rs = spanStartOf(n, j, COLOR_PREVIEW_COLUMNS);
-            const re = spanEndOf(n, j, COLOR_PREVIEW_COLUMNS);
+        for (0..color_preview_columns) |j| {
+            const rs = spanStartOf(n, j, color_preview_columns);
+            const re = spanEndOf(n, j, color_preview_columns);
             if (re < rs) continue; // empty span: zeros, as the analyzer leaves them
             var mono_max: u16 = 0;
             var low_max: u16 = 0;
@@ -2069,11 +2069,11 @@ pub fn buildColumnsFromBands(
     {
         // Between pwav_ladder[20] and [21], clear of both boundaries.
         const pwav_target: f32 = 35000;
-        var levels: [MONO_PREVIEW_COLUMNS]f32 = @splat(0);
+        var levels: [mono_preview_columns]f32 = @splat(0);
         var max_level: f32 = 0;
-        for (0..MONO_PREVIEW_COLUMNS) |j| {
-            const rs = spanStartOf(n, j, MONO_PREVIEW_COLUMNS);
-            const re = spanEndOf(n, j, MONO_PREVIEW_COLUMNS);
+        for (0..mono_preview_columns) |j| {
+            const rs = spanStartOf(n, j, mono_preview_columns);
+            const re = spanEndOf(n, j, mono_preview_columns);
             if (re < rs) continue;
             var sum: f64 = 0;
             for (rs..re + 1) |c| sum += @floatFromInt(peaks[c]);
@@ -2081,9 +2081,9 @@ pub fn buildColumnsFromBands(
             max_level = @max(max_level, levels[j]);
         }
         const cal: f32 = if (max_level > 0) pwav_target / max_level else 0;
-        for (0..MONO_PREVIEW_COLUMNS) |j| {
-            const rs = spanStartOf(n, j, MONO_PREVIEW_COLUMNS);
-            const re = spanEndOf(n, j, MONO_PREVIEW_COLUMNS);
+        for (0..mono_preview_columns) |j| {
+            const rs = spanStartOf(n, j, mono_preview_columns);
+            const re = spanEndOf(n, j, mono_preview_columns);
             var band_max = [3]u16{ 0, 0, 0 };
             if (re >= rs) {
                 for (rs..re + 1) |c| {
@@ -2105,14 +2105,14 @@ pub fn buildColumnsFromBands(
     // at the loudest span; a zero accumulator encodes 1 (2 when the mid
     // band is nonzero), the analyzer's band-2 tiebreak.
     {
-        const acc = try a.alloc(u16, TINY_PREVIEW_COLUMNS);
-        const mid_max = try a.alloc(u16, TINY_PREVIEW_COLUMNS);
+        const acc = try a.alloc(u16, tiny_preview_columns);
+        const mid_max = try a.alloc(u16, tiny_preview_columns);
         @memset(acc, 0);
         @memset(mid_max, 0);
         var max_acc: u16 = 0;
-        for (0..TINY_PREVIEW_COLUMNS) |j| {
-            const rs = spanStartOf(n, j, TINY_PREVIEW_COLUMNS);
-            const re = spanEndOf(n, j, TINY_PREVIEW_COLUMNS);
+        for (0..tiny_preview_columns) |j| {
+            const rs = spanStartOf(n, j, tiny_preview_columns);
+            const re = spanEndOf(n, j, tiny_preview_columns);
             if (re < rs) continue;
             for (rs..re + 1) |c| {
                 acc[j] = @max(acc[j], vals[c][0]);
@@ -2121,7 +2121,7 @@ pub fn buildColumnsFromBands(
             max_acc = @max(max_acc, acc[j]);
         }
         const cal: f64 = if (max_acc > 0) 15000.0 / @as(f64, @floatFromInt(max_acc)) else 0;
-        for (0..TINY_PREVIEW_COLUMNS) |j| {
+        for (0..tiny_preview_columns) |j| {
             const v: i64 = @intFromFloat(@trunc(@as(f64, @floatFromInt(acc[j])) * cal));
             const code: i64 = if (v == 0) (if (mid_max[j] != 0) 2 else 1) else pwv2LadderVal(v);
             out.tiny_preview[j] = .{ .height = @intCast(code) };

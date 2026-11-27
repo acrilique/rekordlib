@@ -134,19 +134,19 @@ const category = try ex.createTagCategory("Mood");
 try ex.addTagsToTrack(track.id, category, &.{ "Warm-up", "Vocal" });
 ```
 
-`getTags` reads the tree back — every category with its tags, unsaved ones included — and `getTrackTagIds` lists the tags a track carries. On a reopened export, `getTags` is how you find an existing category's id: `createTagCategory` always creates a new category, even under a name already in use.
+`tags` reads the tree back — every category with its tags, unsaved ones included — and `trackTagIds` lists the tags a track carries. On a reopened export, `tags` is how you find an existing category's id: `createTagCategory` always creates a new category, even under a name already in use.
 
 ```zig
-var tree = try ex.getTags();
+var tree = try ex.tags();
 defer tree.deinit();
 for (tree.categories) |c| {
     std.debug.print("{s}: {d} tags\n", .{ c.name, c.tags.len });
 }
-const tag_ids = try ex.getTrackTagIds(alloc, track.id);
+const tag_ids = try ex.trackTagIds(alloc, track.id);
 defer alloc.free(tag_ids);
 ```
 
-`renameTag` renames a tag or a category, keeping its id and the tracks that carry it; a tag cannot take a name already used in its category (`DuplicateName`). `removeTagsFromTrack` takes tags off a track again, by the ids `getTrackTagIds` returns; the tags themselves stay in the tree. `removeTag` removes a tag from the tree and from every track, or a category with all of its tags.
+`renameTag` renames a tag or a category, keeping its id and the tracks that carry it; a tag cannot take a name already used in its category (`DuplicateName`). `removeTagsFromTrack` takes tags off a track again, by the ids `trackTagIds` returns; the tags themselves stay in the tree. `removeTag` removes a tag from the tree and from every track, or a category with all of its tags.
 
 Reading tags never makes `save` write `exportExt.pdb`.
 
@@ -164,16 +164,16 @@ const session = try ex.createHistoryPlaylist("HISTORY 001");
 try ex.addTrackToHistory(session, track.id);
 
 // Read it back: the sessions, then each one's tracks in play order.
-var list = try ex.getHistoryPlaylists();
+var list = try ex.historyPlaylists();
 defer list.deinit();
 for (list.sessions) |s| {
-    const played = try ex.getHistoryTrackIds(alloc, s.id);
+    const played = try ex.historyTrackIds(alloc, s.id);
     defer alloc.free(played);
     std.debug.print("{s}: {d} tracks\n", .{ s.name, played.len });
 }
 ```
 
-`trackById` turns each returned id into a track record, the same shape `trackByPath` returns; `getPlaylistTrackIds` ids resolve the same way.
+`trackById` turns each returned id into a track record, the same shape `trackByPath` returns; `playlistTrackIds` ids resolve the same way.
 
 `removeHistoryPlaylist` removes a session with its entries; the tracks stay in the export.
 
@@ -220,10 +220,10 @@ if (settings.my_setting) |s| {
 }
 ```
 
-Every preference is a typed enum (`Quantize`, `JogMode`, `Language`, `LcdBrightness`, ...). Writes go through `writeSettings`, the write side of `loadSettings`; it takes the same patch shape as `updateTrack`. A null field leaves that file untouched. A patch names only the values that change, and each one is merged onto the file's current value: a previous patch if there is one, else the disk copy, else the Rekordbox default. Brand/software/version strings and the checksum are the library's. The write lands at `save`.
+Every preference is a typed enum (`Quantize`, `JogMode`, `Language`, `LcdBrightness`, ...). Writes go through `updateSettings`, the write side of `loadSettings`; it takes the same patch shape as `updateTrack`. A null field leaves that file untouched. A patch names only the values that change, and each one is merged onto the file's current value: a previous patch if there is one, else the disk copy, else the Rekordbox default. Brand/software/version strings and the checksum are the library's. The write lands at `save`.
 
 ```zig
-try ex.writeSettings(.{ .my_setting = .{ .jog_mode = .cdj } });
+try ex.updateSettings(.{ .my_setting = .{ .jog_mode = .cdj } });
 ```
 
 `wholeSetting(payload)` covers the load-modify-write form — every field set, from a payload you built or edited yourself. A `create`d export writes the four defaults at `save()`.

@@ -102,15 +102,15 @@ test "derived headers roundtrip through content size" {
     } });
     try testing.expectEqual(@as(u32, 12), plain.size);
     try testing.expectEqual(@as(u32, 112), plain.total_size);
-    try testing.expectEqual(@as(u32, 100), plain.content_size());
-    try testing.expectEqual(@as(u32, 0), plain.remaining_size());
+    try testing.expectEqual(@as(u32, 100), plain.contentSize());
+    try testing.expectEqual(@as(u32, 0), plain.remainingSize());
 
-    // A section with a 4-byte preamble keeps it in `remaining_size`.
+    // A section with a 4-byte preamble keeps it in `remainingSize`.
     const vbr = try anlz.sectionHeader(.{ .vbr = .{ .data = &content } });
     try testing.expectEqual(@as(u32, 16), vbr.size);
     try testing.expectEqual(@as(u32, 116), vbr.total_size);
-    try testing.expectEqual(@as(u32, 100), vbr.content_size());
-    try testing.expectEqual(@as(u32, 4), vbr.remaining_size());
+    try testing.expectEqual(@as(u32, 100), vbr.contentSize());
+    try testing.expectEqual(@as(u32, 4), vbr.remainingSize());
 }
 
 test "unknown section kinds roundtrip verbatim" {
@@ -766,10 +766,10 @@ test "mutating fixture path re-parses" {
     const original = try section.path.utf8(alloc);
     defer alloc.free(original);
     try testing.expectEqualStrings("/Contents/Loopmasters/UnknownAlbum/Demo Track 2.mp3", original);
-    const old_len = section.path.byte_len();
+    const old_len = section.path.byteLen();
 
     section.path = try anlz.LenPrefixedWideString.fromUtf8(parsed.arena.allocator(), "/Contents/mutated.mp3");
-    const new_len = section.path.byte_len();
+    const new_len = section.path.byteLen();
     try testing.expect(new_len < old_len);
 
     const modified = try parsed.serialize(alloc);
@@ -848,7 +848,7 @@ test "length-prefixed wide strings roundtrip" {
         0x00, 0xC4, 0x00, 'r',
         0x00, 'a',  0x00, 0x00,
     }, e.written());
-    try testing.expectEqual(@as(u32, 8), ws.byte_len());
+    try testing.expectEqual(@as(u32, 8), ws.byteLen());
 
     var c = bin.Cursor.initAlloc(alloc, e.written());
     const empty = try anlz.LenPrefixedWideString.decode(&c);
@@ -983,12 +983,12 @@ test "column stats build drives the analyzer laws" {
 
     const columns = try anlz.buildColumnsFromBands(alloc, &bands);
     defer columns.deinit(alloc);
-    try testing.expectEqual(anlz.COLOR_PREVIEW_COLUMNS, columns.color_preview.len);
-    try testing.expectEqual(anlz.COLOR_PREVIEW_COLUMNS, columns.band3_preview.len);
+    try testing.expectEqual(anlz.color_preview_columns, columns.color_preview.len);
+    try testing.expectEqual(anlz.color_preview_columns, columns.band3_preview.len);
     try testing.expectEqual(@as(usize, 150), columns.color_detail.len);
     try testing.expectEqual(@as(usize, 150), columns.band3_detail.len);
-    try testing.expectEqual(anlz.MONO_PREVIEW_COLUMNS, columns.preview_mono.len);
-    try testing.expectEqual(anlz.TINY_PREVIEW_COLUMNS, columns.tiny_preview.len);
+    try testing.expectEqual(anlz.mono_preview_columns, columns.preview_mono.len);
+    try testing.expectEqual(anlz.tiny_preview_columns, columns.tiny_preview.len);
     try testing.expectEqual(@as(usize, 150), columns.detail_mono.len);
 
     // PWV3: constant bands make every column the track peak — height 31
@@ -1221,10 +1221,10 @@ test "built anlz input assembles consistently" {
     try testing.expectEqual(@as(usize, 150), input.detail_mono.?.len);
     try testing.expectEqual(@as(usize, 150), input.color_detail.?.len);
     try testing.expectEqual(@as(usize, 150), input.band3_detail.?.len);
-    try testing.expectEqual(anlz.MONO_PREVIEW_COLUMNS, input.preview_mono.len);
-    try testing.expectEqual(anlz.TINY_PREVIEW_COLUMNS, input.tiny_preview.len);
-    try testing.expectEqual(anlz.COLOR_PREVIEW_COLUMNS, input.color_preview.?.len);
-    try testing.expectEqual(anlz.COLOR_PREVIEW_COLUMNS, input.band3_preview.?.len);
+    try testing.expectEqual(anlz.mono_preview_columns, input.preview_mono.len);
+    try testing.expectEqual(anlz.tiny_preview_columns, input.tiny_preview.len);
+    try testing.expectEqual(anlz.color_preview_columns, input.color_preview.?.len);
+    try testing.expectEqual(anlz.color_preview_columns, input.band3_preview.?.len);
 }
 
 test "built anlz input serializes and re-parses" {
@@ -1278,12 +1278,12 @@ test "built anlz input serializes and re-parses" {
     try testing.expectEqual(@as(u32, 0xFFFF_FFFF), dat_list.memory_count);
     try testing.expectEqualSlices(anlz.Cue, input.cues, dat_list.cues);
     const preview = dat_parsed.findSection(.waveform_preview).?;
-    try testing.expectEqual(anlz.MONO_PREVIEW_COLUMNS, preview.data.len);
+    try testing.expectEqual(anlz.mono_preview_columns, preview.data.len);
     // Constant bands: every span calibrates to the AGC ceiling 23, class
     // pwavClass(dbcode(3200), dbcode(3200), dbcode(19200)) = 5.
     try testing.expectEqual(@as(u5, 23), preview.data[0].height);
     try testing.expectEqual(@as(u3, 5), preview.data[0].whiteness);
-    try testing.expectEqual(anlz.TINY_PREVIEW_COLUMNS, dat_parsed.findSection(.tiny_waveform_preview).?.data.len);
+    try testing.expectEqual(anlz.tiny_preview_columns, dat_parsed.findSection(.tiny_waveform_preview).?.data.len);
 
     // .EXT: extended cues, mono detail, color preview/detail.
     const ext_sections = [_]anlz.Content{
@@ -1313,7 +1313,7 @@ test "built anlz input serializes and re-parses" {
     // Constant bands: every column is the track peak → 31.
     try testing.expectEqual(@as(u5, 31), detail.data[0].height);
     const color_preview = ext_parsed.findSection(.waveform_color_preview).?;
-    try testing.expectEqual(anlz.COLOR_PREVIEW_COLUMNS, color_preview.data.len);
+    try testing.expectEqual(anlz.color_preview_columns, color_preview.data.len);
     // Span maxima: mono 150·128/256 = 75 (mirror 181), low 50·128/256 = 25,
     // shares 50²/300·128/256 = 4, 100²/300·128/256 = 16, 150²/300·128/256
     // = 37.
@@ -1344,7 +1344,7 @@ test "built anlz input serializes and re-parses" {
     defer ex2_parsed.deinit();
     try testing.expectEqual(@as(usize, 3), ex2_parsed.sections.len);
     const band3_preview = ex2_parsed.findSection(.waveform_3band_preview).?;
-    try testing.expectEqual(anlz.COLOR_PREVIEW_COLUMNS, band3_preview.data.len);
+    try testing.expectEqual(anlz.color_preview_columns, band3_preview.data.len);
     const band3_detail = ex2_parsed.findSection(.waveform_3band_detail).?;
     try testing.expectEqual(@as(usize, 150), band3_detail.data.len);
     // Constant input through the scale derivation (unit scales): PWV6's
