@@ -1796,7 +1796,7 @@ pub const DeviceExport = struct {
 
     /// The content ids of an OL-only playlist's entries, in order, as
     /// the session sees them: a queued re-list
-    /// ([setOlPlaylistMembers](#rekordlib.device_export.setOlPlaylistMembers))
+    /// (`setOlPlaylistMembers`)
     /// is the whole membership; otherwise the cached disk snapshot,
     /// minus the cascade-delete tombstones, then the pending appends.
     /// The caller owns the slice.
@@ -2534,7 +2534,7 @@ pub const DeviceExport = struct {
     /// mapping machinery is reused by synthesis: dimensions pre-resolve
     /// through the store's name-keyed maps — each new row minting its id
     /// — and the content row lands through
-    /// [mirrorAddedTrack](#rekordlib.device_export.DeviceExport.mirrorAddedTrack),
+    /// `mirrorAddedTrack`,
     /// fed a transient [pdb.Track](#rekordlib.pdb.Track) built as a
     /// value bag. Pre-resolving makes every bridge the mirror looks up a
     /// map hit. The bag's own dimension ids are dead by construction —
@@ -2888,7 +2888,7 @@ pub const DeviceExport = struct {
     /// [TrackId](#rekordlib.device_export.TrackId)). The checks mirror
     /// the pdb path's — the path index they run against is the OL rows
     /// themselves. The patch applies through
-    /// [applyTrackPatchToContentOl](#rekordlib.device_export.applyTrackPatchToContentOl),
+    /// `applyTrackPatchToContentOl`,
     /// the sibling without a pdb row behind it.
     fn updateTrackOl(
         e: *DeviceExport,
@@ -3111,7 +3111,7 @@ pub const DeviceExport = struct {
     /// The row resolves by content id (a
     /// [TrackId](#rekordlib.device_export.TrackId)) and drops through
     /// the same cascade
-    /// ([dropOlContentRef](#rekordlib.device_export.dropOlContentRef)).
+    /// (`dropOlContentRef`).
     /// `old_path` borrows store-arena or snapshot memory that outlives
     /// the list removal, for the analysis-side cleanup below.
     fn removeTrackOl(
@@ -3380,7 +3380,7 @@ pub const DeviceExport = struct {
     /// Locates the OL `content` row joined to pdb track `track_id` whose
     /// pdb file path is `path`: the recorded bridge first (a rename has
     /// already moved the path on), then by path (see
-    /// [olContentRefByPath](#rekordlib.device_export.DeviceExport.olContentRefByPath)).
+    /// `olContentRefByPath`).
     /// Every path hit records the bridge, so the next resolution survives
     /// a later path change. An export without an OL db resolves nothing.
     fn olContentRefForTrack(
@@ -3666,7 +3666,7 @@ pub const DeviceExport = struct {
         try e.queueDirDeleteIfUnused(state, except_id, dir);
     }
 
-    /// [queueAnlzDirDelete](#rekordlib.device_export.DeviceExport.queueAnlzDirDelete)
+    /// `queueAnlzDirDelete`
     /// over an OL-only export's rows.
     fn queueAnlzDirDeleteOl(
         e: *DeviceExport,
@@ -3698,7 +3698,7 @@ pub const DeviceExport = struct {
         try e.queueDirDeleteIfNoPendingWrite(dir);
     }
 
-    /// [queueDirDeleteIfUnused](#rekordlib.device_export.DeviceExport.queueDirDeleteIfUnused)
+    /// `queueDirDeleteIfUnused`
     /// over an OL-only export's rows: the surviving tracks are the
     /// store's pending and queued rows plus the disk snapshot's, each
     /// skipping the id being removed.
@@ -3758,7 +3758,7 @@ pub const DeviceExport = struct {
         return std.mem.eql(u8, other, dir);
     }
 
-    /// [getOrCreateStringRow](#rekordlib.device_export.DeviceExport.getOrCreateStringRow)
+    /// `getOrCreateStringRow`
     /// for [Artist](#rekordlib.pdb.Artist) rows.
     fn getOrCreateArtist(
         state: *WriterState,
@@ -3775,19 +3775,19 @@ pub const DeviceExport = struct {
         );
     }
 
-    /// [getOrCreateStringRow](#rekordlib.device_export.DeviceExport.getOrCreateStringRow)
+    /// `getOrCreateStringRow`
     /// for [Genre](#rekordlib.pdb.Genre) rows.
     fn getOrCreateGenre(state: *WriterState, db: *pdb.Database, name: []const u8) AddTrackError!u32 {
         return getOrCreateStringRow(state, db, &state.genres_by_name, &state.next_genre_id, buildGenreRow, name);
     }
 
-    /// [getOrCreateStringRow](#rekordlib.device_export.DeviceExport.getOrCreateStringRow)
+    /// `getOrCreateStringRow`
     /// for [Label](#rekordlib.pdb.Label) rows.
     fn getOrCreateLabel(state: *WriterState, db: *pdb.Database, name: []const u8) AddTrackError!u32 {
         return getOrCreateStringRow(state, db, &state.labels_by_name, &state.next_label_id, buildLabelRow, name);
     }
 
-    /// [getOrCreateStringRow](#rekordlib.device_export.DeviceExport.getOrCreateStringRow)
+    /// `getOrCreateStringRow`
     /// for [Artwork](#rekordlib.pdb.Artwork) rows.
     fn getOrCreateArtwork(state: *WriterState, db: *pdb.Database, path: []const u8) AddTrackError!u32 {
         return getOrCreateStringRow(state, db, &state.artwork_by_path, &state.next_artwork_id, buildArtworkRow, path);
@@ -3800,7 +3800,7 @@ pub const DeviceExport = struct {
     /// capacity reserved before the insert, so the bookkeeping after it
     /// cannot fail half-applied — the same discipline as
     /// [addTrack](#rekordlib.device_export.DeviceExport.addTrack) and
-    /// [getOrCreateTag](#rekordlib.device_export.DeviceExport.getOrCreateTag):
+    /// `getOrCreateTag`:
     /// a failure can orphan a row, never leave the map missing one.
     fn getOrCreateStringRow(
         state: *WriterState,
@@ -3945,7 +3945,7 @@ pub const DeviceExport = struct {
     }
 
     /// The pdb-backed node insert; see
-    /// [createPlaylistNode](#rekordlib.device_export.DeviceExport.createPlaylistNode).
+    /// `createPlaylistNode`.
     fn createPlaylistNodePdb(
         e: *DeviceExport,
         db: *pdb.Database,
@@ -4315,7 +4315,7 @@ pub const DeviceExport = struct {
         gop.value_ptr.* = .{ .next = if (gop.found_existing) @max(gop.value_ptr.next, next) else next };
     }
 
-    /// [olTreeRowMut](#rekordlib.device_export.olTreeRowMut) for the
+    /// `olTreeRowMut` for the
     /// `playlist` row of `id`.
     fn olPlaylistRowMut(e: *DeviceExport, store: *OlStore, id: i64) OlMirrorError!?*onelibrary.Playlist {
         const lib = if (onelibrary.mode == .off) null else try e.openOneLibrary();
@@ -4709,7 +4709,7 @@ pub const DeviceExport = struct {
     /// leaf tags mirror into its `myTag` tree under their ext ids, and
     /// every junction lands as a `myTag_content` row. A leaf that
     /// already lives only there (the
-    /// [recoverOlMyTags](#rekordlib.device_export.recoverOlMyTags)
+    /// `recoverOlMyTags`
     /// bridge) resolves to its own id — its ext row materialized at the
     /// tag database's load — so no side gains a duplicate.
     pub fn addTagsToTrack(
@@ -4948,7 +4948,7 @@ pub const DeviceExport = struct {
         }
     }
 
-    /// [olTreeRowMut](#rekordlib.device_export.olTreeRowMut) for the
+    /// `olTreeRowMut` for the
     /// `myTag` row of `id`.
     fn olMyTagRowMut(e: *DeviceExport, store: *OlStore, id: i64) OlMirrorError!?*onelibrary.MyTag {
         const lib = if (onelibrary.mode == .off) null else try e.openOneLibrary();
@@ -5046,7 +5046,7 @@ pub const DeviceExport = struct {
     /// carries an `exportExt.pdb` (prior tags preserved through the
     /// `scanExtTags` recovery, the
     /// OL tree bridged over whatever it lacks by
-    /// [recoverOlMyTags](#rekordlib.device_export.recoverOlMyTags)),
+    /// `recoverOlMyTags`),
     /// else built fresh in memory — pre-populated from the OL tree when
     /// the export carries one. Only the tag-writing methods call this,
     /// so an export whose tags were never touched never gains an
@@ -5070,7 +5070,7 @@ pub const DeviceExport = struct {
     /// and its tag rows extend the writer state; absent, the state is
     /// only marked. A parse failure leaves the state `unloaded` — a
     /// retry re-reads the file. The OneLibrary bridge then runs
-    /// ([recoverOlMyTags](#rekordlib.device_export.recoverOlMyTags)):
+    /// (`recoverOlMyTags`):
     /// when the export carries an OL db, its myTag rows fold into the
     /// writer state and materialize into the tag database — building one
     /// first when the export carries no ext pdb — so tags that live only
@@ -5742,7 +5742,7 @@ fn olEffectivePlaylists(
 }
 
 /// `getPlaylistsOl` over
-/// [olEffectivePlaylists](#rekordlib.device_export.olEffectivePlaylists).
+/// `olEffectivePlaylists`.
 fn olPlaylistTree(
     alloc: std.mem.Allocator,
     disk: []const onelibrary.Playlist,
@@ -5863,7 +5863,7 @@ fn historySiblingBefore(_: void, a: *const onelibrary.History, b: *const onelibr
 const OlPlaylistGroups = std.AutoHashMap(i64, std.ArrayList(*const onelibrary.Playlist));
 
 /// One level of the iterative OL tree build; see
-/// [PlaylistLevel](#rekordlib.device_export.PlaylistLevel).
+/// `PlaylistLevel`.
 const OlPlaylistLevel = struct {
     rows: []const *const onelibrary.Playlist,
     next: usize = 0,
@@ -5872,7 +5872,7 @@ const OlPlaylistLevel = struct {
     folder: ?struct { id: u32, name: []u8 } = null,
 };
 
-/// [buildTree](#rekordlib.device_export.buildTree) over the OL rows: the
+/// `buildTree` over the OL rows: the
 /// same visitation order (rows in order, a folder expanded at first
 /// encounter, the visited skip) so nesting of any depth costs heap,
 /// never call-stack frames. A row whose id sits outside the u32 node-id
@@ -6060,7 +6060,7 @@ fn olContentById(
 }
 
 /// Whether `id` appears in a borrowed cascade-delete queue (the store's
-/// [contentDeleteQueued](#rekordlib.device_export.OlStore.contentDeleteQueued)
+/// `contentDeleteQueued`
 /// over a slice, for the read side that holds no store pointer).
 fn olIdQueued(deletes: []const i64, id: i64) bool {
     for (deletes) |queued| {
@@ -6090,10 +6090,10 @@ pub const TrackRecord = struct {
 /// Where a joined OL content row lives, when one joined at all.
 const OlContentRef = union(enum) {
     /// A row pending its first insert — an
-    /// [OlStore](#rekordlib.device_export.OlStore) `contents` index.
+    /// `OlStore` `contents` index.
     pending: usize,
     /// A queued whole-row update — an
-    /// [OlStore](#rekordlib.device_export.OlStore) `content_updates`
+    /// `OlStore` `content_updates`
     /// index.
     queued_update: usize,
     /// A row already on disk, borrowed from the cached library.
@@ -6528,10 +6528,10 @@ fn moveContentRow(
     if (has_analysis) c.analysisDataFilePath = try anlzDevicePath(a, new_path);
 }
 
-/// [moveContentRow](#rekordlib.device_export.moveContentRow) over a
+/// `moveContentRow` over a
 /// pending-or-queued row, keeping the store's path index in step with
 /// the rename (see
-/// [reindexContentPath](#rekordlib.device_export.reindexContentPath)).
+/// `reindexContentPath`).
 fn renameListedContent(
     store: *OlStore,
     row: *onelibrary.Content,
@@ -6546,7 +6546,7 @@ fn renameListedContent(
 
 /// Applies a [TrackPatch](#rekordlib.device_export.TrackPatch) to one
 /// OL content row on an OL-only export — the sibling of
-/// [applyTrackPatchToContent](#rekordlib.device_export.applyTrackPatchToContent)
+/// `applyTrackPatchToContent`
 /// with no pdb row behind it: scalars come from the patch itself (the
 /// pdb variant reads them off the already-patched row), dimensions
 /// resolve through the store's minting get-or-creates, the lyricist
@@ -6760,7 +6760,7 @@ const OlHistoryPair = struct {
     content_id: i64,
 };
 
-/// One `myTag` row as [scanOlStore](#rekordlib.device_export.scanOlStore)
+/// One `myTag` row as `scanOlStore`
 /// snapshotted it — the tag recovery's OL-side input. `id` and
 /// `parent_id` are the row's own values narrowed to the u32 tag-id
 /// space (rows beyond it are never snapshotted — a u32 mint can never
@@ -6782,7 +6782,7 @@ const OlMyTag = struct {
 /// [save](#rekordlib.device_export.DeviceExport.save), so a discarded
 /// handle leaves no `exportLibrary.db` behind. Every value the store
 /// allocates comes from its arena and is reclaimed whole by
-/// [deinit](#rekordlib.device_export.OlStore.deinit).
+/// `deinit`.
 const OlStore = struct {
     arena: std.heap.ArenaAllocator,
     /// True until this handle's first
@@ -6863,19 +6863,19 @@ const OlStore = struct {
     /// as a set, the list itself staying the drain order. Disk rows
     /// resolve through the cached library, not these. Every mutation of
     /// the three lists maintains them:
-    /// [pushContent](#rekordlib.device_export.pushContent),
-    /// [queueContentUpdate](#rekordlib.device_export.queueContentUpdate),
-    /// [queueContentDelete](#rekordlib.device_export.queueContentDelete),
-    /// [renameListedContent](#rekordlib.device_export.renameListedContent),
-    /// [removeListedContent](#rekordlib.device_export.removeListedContent),
+    /// `pushContent`,
+    /// `queueContentUpdate`,
+    /// `queueContentDelete`,
+    /// `renameListedContent`,
+    /// `removeListedContent`,
     /// and the content drains in
-    /// [writeOl](#rekordlib.device_export.DeviceExport.writeOl).
+    /// `writeOl`.
     content_ref_by_id: std.AutoHashMapUnmanaged(i64, OlContentRef) = .empty,
     content_id_by_path: std.StringHashMapUnmanaged(i64) = .empty,
     content_delete_set: std.AutoHashMapUnmanaged(i64, void) = .empty,
 
     /// Dedup state over the existing db (filled by
-    /// [scanOlStore](#rekordlib.device_export.scanOlStore)) and the
+    /// `scanOlStore`) and the
     /// pending rows; values are OL ids. Name lookups make a reopened db
     /// resolve to its own ids — in lockstep dbs those are exactly the
     /// bridged pdb ids.
@@ -6904,7 +6904,7 @@ const OlStore = struct {
     /// Bridged ext tag ids whose `myTag` row exists or pends.
     my_tag_ids: std.AutoHashMapUnmanaged(i64, void) = .empty,
     /// The OL `myTag` rows as the scan saw them —
-    /// [recoverOlMyTags](#rekordlib.device_export.recoverOlMyTags)'
+    /// `recoverOlMyTags`'
     /// input, snapshotted only for rows the ext paradigm can represent.
     /// Names are duped into the store's arena; the library the scan read
     /// is freed after it.
@@ -6912,7 +6912,7 @@ const OlStore = struct {
 
     /// Next id for a minted artist row — the lyricist resolution, the
     /// one mirrored row with no pdb id to bridge. Seeded at
-    /// [first_minted_artist_id](#rekordlib.device_export.first_minted_artist_id)
+    /// `first_minted_artist_id`
     /// and raised past every artist id an existing db carries.
     next_minted_artist_id: IdMint(i64) = .{ .next = first_minted_artist_id },
 
@@ -6996,7 +6996,7 @@ fn olDrain(w: onelibrary.Writer, list: anytype) onelibrary.SqlError!void {
 /// batch: the dense 1-based `sequenceNo`s are derived inside the
 /// transaction, continuing past rows already on disk. The same
 /// clear-only-after-commit contract as
-/// [olDrain](#rekordlib.device_export.olDrain).
+/// `olDrain`.
 fn olDrainPlaylistPairs(w: onelibrary.Writer, list: anytype) onelibrary.SqlError!void {
     try w.addAllToPlaylist(list.items);
     list.clearRetainingCapacity();
@@ -7169,11 +7169,11 @@ fn olDrainHistoryPairs(w: onelibrary.Writer, list: anytype) onelibrary.SqlError!
 /// Drains pending content inserts through one
 /// [Writer.insertAll](#rekordlib.onelibrary.Writer.insertAll) batch —
 /// the same clear-only-after-commit contract as
-/// [olDrain](#rekordlib.device_export.olDrain) — and re-points the
+/// `olDrain` — and re-points the
 /// content indexes at the queued updates alone: the lists and the
 /// indexes must stay in step, or a later lookup reads a slot that no
 /// longer exists. Runs before the updates drain (the insert-first
-/// order [writeOl](#rekordlib.device_export.DeviceExport.writeOl)
+/// order `writeOl`
 /// already keeps); an id is never both pending and queued (updates
 /// replace disk rows), so the rebuild covers every listed row.
 fn olDrainContents(w: onelibrary.Writer, store: *OlStore) onelibrary.SqlError!void {
@@ -7198,7 +7198,7 @@ fn olDrainContents(w: onelibrary.Writer, store: *OlStore) onelibrary.SqlError!vo
 /// Drains queued whole-row content updates through one
 /// [Writer.updateAllContents](#rekordlib.onelibrary.Writer.updateAllContents)
 /// batch — the same clear-only-after-commit contract as
-/// [olDrain](#rekordlib.device_export.olDrain) — with their index
+/// `olDrain` — with their index
 /// entries (nothing pending remains: the contents drain runs first).
 fn olDrainUpdates(w: onelibrary.Writer, store: *OlStore) onelibrary.SqlError!void {
     try w.updateAllContents(store.content_updates.items);
@@ -7210,7 +7210,7 @@ fn olDrainUpdates(w: onelibrary.Writer, store: *OlStore) onelibrary.SqlError!voi
 /// Drains queued content cascade-deletes through one
 /// [Writer.deleteContentCascadeAll](#rekordlib.onelibrary.Writer.deleteContentCascadeAll)
 /// batch — the same clear-only-after-commit contract as
-/// [olDrain](#rekordlib.device_export.olDrain) — with the delete set.
+/// `olDrain` — with the delete set.
 fn olDrainContentDeletes(w: onelibrary.Writer, store: *OlStore) onelibrary.SqlError!void {
     try w.deleteContentCascadeAll(store.content_deletes.items);
     store.content_deletes.clearRetainingCapacity();
@@ -7526,21 +7526,21 @@ fn scanOlStore(
 }
 
 /// One mirrored `artist` row; see
-/// [olNamedRow](#rekordlib.device_export.olNamedRow).
+/// `olNamedRow`.
 fn olArtistRow(a: std.mem.Allocator, name: []const u8, id: i64) std.mem.Allocator.Error!onelibrary.Artist {
     _ = a;
     return .{ .artist_id = id, .name = name, .nameForSearch = null };
 }
 
 /// One mirrored `genre` row; see
-/// [olNamedRow](#rekordlib.device_export.olNamedRow).
+/// `olNamedRow`.
 fn olGenreRow(a: std.mem.Allocator, name: []const u8, id: i64) std.mem.Allocator.Error!onelibrary.Genre {
     _ = a;
     return .{ .genre_id = id, .name = name };
 }
 
 /// One mirrored `label` row; see
-/// [olNamedRow](#rekordlib.device_export.olNamedRow).
+/// `olNamedRow`.
 fn olLabelRow(a: std.mem.Allocator, name: []const u8, id: i64) std.mem.Allocator.Error!onelibrary.Label {
     _ = a;
     return .{ .label_id = id, .name = name };
@@ -7553,7 +7553,7 @@ fn olLabelRow(a: std.mem.Allocator, name: []const u8, id: i64) std.mem.Allocator
 /// 1), so a lockstep db never sees a collision. The map key is duped
 /// and its capacity reserved before the append, so the bookkeeping
 /// after it cannot fail half-applied (the
-/// [getOrCreateStringRow](#rekordlib.device_export.DeviceExport.getOrCreateStringRow)
+/// `getOrCreateStringRow`
 /// discipline). Empty names resolve to null: no row, no foreign key.
 fn olNamedRow(
     store: *OlStore,
@@ -7574,7 +7574,7 @@ fn olNamedRow(
     return pdb_id;
 }
 
-/// [olNamedRow](#rekordlib.device_export.olNamedRow) with the new row's
+/// `olNamedRow` with the new row's
 /// id minted from `counter` instead of bridged from the pdb side — the
 /// OL-only writer's dimension resolution.
 fn olMintedRow(
@@ -7600,10 +7600,10 @@ const first_minted_artist_id: i64 = 0x1_0000_0000;
 /// Resolves the lyricist name to a mirrored artist row. Unlike the
 /// other artist roles there is no pdb id to bridge — the pdb keeps the
 /// lyricist as a plain string — so a new name is minted an id from
-/// [first_minted_artist_id](#rekordlib.device_export.first_minted_artist_id)
+/// `first_minted_artist_id`
 /// upward; an existing name (bridged or previously minted) resolves to
 /// its own id, exactly like the other roles. The
-/// [olNamedRow](#rekordlib.device_export.olNamedRow) bookkeeping
+/// `olNamedRow` bookkeeping
 /// discipline applies: the map key is duped and capacity reserved
 /// before the append.
 fn olLyricistId(
@@ -7644,7 +7644,7 @@ fn olKeyId(
     return pdb_id;
 }
 
-/// [olKeyId](#rekordlib.device_export.olKeyId) with the new row's id
+/// `olKeyId` with the new row's id
 /// minted — the OL-only resolution (no pdb key id to bridge).
 fn olMintedKeyId(
     store: *OlStore,
@@ -7690,7 +7690,7 @@ fn olAlbumId(
     return pdb_id;
 }
 
-/// [olAlbumId](#rekordlib.device_export.olAlbumId) with the new row's
+/// `olAlbumId` with the new row's
 /// id minted — the OL-only resolution.
 fn olMintedAlbumId(
     store: *OlStore,
@@ -7774,7 +7774,7 @@ fn mirrorPlaylistRow(
 /// The OL-only node mint ([createPlaylist](#rekordlib.device_export.DeviceExport.createPlaylist)'s
 /// fallback body): the id comes from `next_playlist_id` — the lockstep
 /// u32 space, so the returned id is the API's u32 — and the row lands
-/// through [mirrorPlaylistRow](#rekordlib.device_export.mirrorPlaylistRow),
+/// through `mirrorPlaylistRow`,
 /// the same shape a bridged node writes. The parent check runs against
 /// the store's folder map before the mint, so a rejected call burns
 /// nothing.
@@ -8030,7 +8030,7 @@ fn IdMint(comptime Int: type) type {
 /// extended over an ext database's tag rows by
 /// `scanExtTags` and the
 /// OneLibrary myTag tree by
-/// [recoverOlMyTags](#rekordlib.device_export.recoverOlMyTags).
+/// `recoverOlMyTags`.
 const WriterState = struct {
     arena: std.heap.ArenaAllocator,
     /// Next free id per table. Id 0 is the null foreign key, so the
@@ -8087,7 +8087,7 @@ const WriterState = struct {
     tag_categories: std.AutoHashMapUnmanaged(u32, void) = .empty,
     /// Every tag id the tag database carries — ext rows the scan counted
     /// and OL rows the bridge materialized
-    /// ([recoverOlMyTags](#rekordlib.device_export.recoverOlMyTags)) —
+    /// (`recoverOlMyTags`) —
     /// the bridge's lockstep check for which OL myTag rows still need an
     /// ext row.
     tag_ids: std.AutoHashMapUnmanaged(u32, void) = .empty,
@@ -8107,7 +8107,7 @@ const WriterState = struct {
 /// an allocation failed, or a row carried an id that exhausts its space
 /// (see `IdMint`). A table the
 /// database doesn't carry is not an error —
-/// [rowsOfOrEmpty](#rekordlib.device_export.rowsOfOrEmpty) resolves
+/// `rowsOfOrEmpty` resolves
 /// tables up front and scans them as empty; `NoTable` is only in the
 /// set because the row iterators share one.
 pub const ScanError = error{
@@ -8163,7 +8163,7 @@ fn putIfAbsent(
 
 /// Builds an Artist row in `a` — the caller's id, the name encoded.
 /// Nothing is inserted; see
-/// [getOrCreateStringRow](#rekordlib.device_export.DeviceExport.getOrCreateStringRow).
+/// `getOrCreateStringRow`.
 fn buildArtistRow(
     a: std.mem.Allocator,
     id: u32,
@@ -8177,7 +8177,7 @@ fn buildArtistRow(
 }
 
 /// Builds a Genre row in `a`; see
-/// [buildArtistRow](#rekordlib.device_export.buildArtistRow).
+/// `buildArtistRow`.
 fn buildGenreRow(
     a: std.mem.Allocator,
     id: u32,
@@ -8189,7 +8189,7 @@ fn buildGenreRow(
 }
 
 /// Builds a Label row in `a`; see
-/// [buildArtistRow](#rekordlib.device_export.buildArtistRow).
+/// `buildArtistRow`.
 fn buildLabelRow(
     a: std.mem.Allocator,
     id: u32,
@@ -8201,7 +8201,7 @@ fn buildLabelRow(
 }
 
 /// Builds an Artwork row in `a`; see
-/// [buildArtistRow](#rekordlib.device_export.buildArtistRow).
+/// `buildArtistRow`.
 fn buildArtworkRow(
     a: std.mem.Allocator,
     id: u32,
@@ -8213,7 +8213,7 @@ fn buildArtworkRow(
 }
 
 /// The writer-chosen fields of a Tag row; see
-/// [buildTagRow](#rekordlib.device_export.buildTagRow).
+/// `buildTagRow`.
 const TagRowInput = struct {
     parent_id: u32,
     position: u32,
@@ -8254,7 +8254,7 @@ fn buildTagRow(
 /// Walks every row of `db`'s table for row type `T` in row order,
 /// handing each to `visit(ctx, row)`; a table the database doesn't
 /// carry walks nothing (see
-/// [rowsOfOrEmpty](#rekordlib.device_export.rowsOfOrEmpty)).
+/// `rowsOfOrEmpty`).
 fn forEachRow(
     db: *const pdb.Database,
     comptime T: type,
@@ -8312,7 +8312,7 @@ fn scanStringKeyed(
 
 /// The [DeviceSQLString](#rekordlib.pdb.DeviceSQLString) at
 /// `field_path` within `row`, through nested structs (see
-/// [scanStringKeyed](#rekordlib.device_export.scanStringKeyed)).
+/// `scanStringKeyed`).
 fn stringField(value: anytype, comptime field_path: []const []const u8) pdb.DeviceSQLString {
     if (field_path.len == 1) return @field(value, field_path[0]);
     return stringField(@field(value, field_path[0]), field_path[1..]);

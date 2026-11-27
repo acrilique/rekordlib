@@ -136,10 +136,10 @@ pub const Provider = extern struct {
 /// OS entropy source seed for salt/IV generation. SQLCipher passes the
 /// provider ctx to every callback but gives `ctx_init` no input, so
 /// [Db.open](#rekordlib.onelibrary.Db.open) parks its Io here, and
-/// [providerCtxInit](#rekordlib.onelibrary.providerCtxInit) copies it into each provider ctx:
+/// `providerCtxInit` copies it into each provider ctx:
 /// an open db pins its own Io instead of racing on whatever
 /// [Db.open](#rekordlib.onelibrary.Db.open) ran last. The
-/// seed itself is module-global, so [open_gate](#rekordlib.onelibrary.open_gate) serializes the
+/// seed itself is module-global, so `open_gate` serializes the
 /// open-to-key stretch that reads it: a concurrent open cannot swap
 /// another db's entropy source in.
 var io_seed: ?std.Io = null;
@@ -314,10 +314,10 @@ fn providerGetHmacSz(ctx: ?*anyopaque, algorithm: c_int) callconv(.c) c_int {
     };
 }
 
-/// Snapshots the [io_seed](#rekordlib.onelibrary.io_seed) Io into the provider ctx sqlcipher
+/// Snapshots the `io_seed` Io into the provider ctx sqlcipher
 /// hands to every callback. Before the first open the seed is null
 /// (sqlcipher's library init also comes through here) and the ctx stays
-/// null; [providerRandom](#rekordlib.onelibrary.providerRandom) refuses then.
+/// null; `providerRandom` refuses then.
 fn providerCtxInit(ctx: *?*anyopaque) callconv(.c) c_int {
     ctx.* = null;
     if (io_seed) |io| {
@@ -502,7 +502,7 @@ pub const Db = struct {
     pub const OpenError = SqlError;
 
     /// `io` seeds the crypto provider's entropy source
-    /// ([io_seed](#rekordlib.onelibrary.io_seed); salt/IV generation on write); read-only
+    /// (`io_seed`; salt/IV generation on write); read-only
     /// sessions never draw from it.
     pub fn open(io: std.Io, path: [:0]const u8) OpenError!Db {
         return openFlags(io, path, c.SQLITE_OPEN_READWRITE, true);
@@ -1255,7 +1255,7 @@ fn cellEql(comptime F: type, a: F, b: F) bool {
     };
 }
 
-/// Builds one id → row-index map (see [id_tables](#rekordlib.onelibrary.id_tables)); SQLite's
+/// Builds one id → row-index map (see `id_tables`); SQLite's
 /// PK constraint guarantees unique keys.
 fn indexById(
     a: std.mem.Allocator,
@@ -1439,8 +1439,8 @@ const default_sorts = [_]Sort{
     .{ .sort_id = 17, .menuItem_id = 22, .sequenceNo = 0, .isVisible = 0, .isSelectedAsSubColumn = 0 },
 };
 
-/// One explicit transaction: [deinit](#rekordlib.onelibrary.Tx.deinit) rolls back unless
-/// [commit](#rekordlib.onelibrary.Tx.commit) ran, so
+/// One explicit transaction: `deinit` rolls back unless
+/// `commit` ran, so
 /// `var tx = try Tx.begin(db); errdefer tx.deinit();`
 /// is the whole failure protocol of a multi-statement mutation.
 const Tx = struct {
@@ -1465,7 +1465,7 @@ const Tx = struct {
     }
 };
 
-/// The `writable` subset of [tables](#rekordlib.onelibrary.tables): the entity families the
+/// The `writable` subset of `tables`: the entity families the
 /// device writer ([DeviceExport](#rekordlib.device_export.DeviceExport)) mirrors (dimensions, content
 /// through [Writer.insertContent](#rekordlib.onelibrary.Writer.insertContent), playlists,
 /// play-history sessions, my-tags). Cue and hot-cue-bank authoring is
@@ -1511,7 +1511,7 @@ pub const Writer = struct {
         error{LibraryAlreadyExists};
 
     /// Creates a fresh OneLibrary db at `path`: the real schema (see
-    /// [schema_sql](#rekordlib.onelibrary.schema_sql)), the four seeded tables' default rows, and the
+    /// `schema_sql`), the four seeded tables' default rows, and the
     /// property singleton, all in one transaction — a failed create
     /// leaves no file behind. The db is keyed with the OL
     /// [passphrase](#rekordlib.onelibrary.passphrase) unless `plaintext` is set, and starts in WAL
@@ -1581,7 +1581,7 @@ pub const Writer = struct {
         try folded;
     }
 
-    /// Inserts one row of any [write_tables](#rekordlib.onelibrary.write_tables) family, primary key
+    /// Inserts one row of any `write_tables` family, primary key
     /// included: ids are the caller's to mint
     /// ([nextId](#rekordlib.onelibrary.Writer.nextId), or an ext tag's id when mirroring
     /// my-tags). A duplicate key fails with `error.Sqlite` and inserts
@@ -1593,7 +1593,7 @@ pub const Writer = struct {
         return insertRow(self.db, comptime tableOf(T), row);
     }
 
-    /// Inserts many rows of one [write_tables](#rekordlib.onelibrary.write_tables) family atomically —
+    /// Inserts many rows of one `write_tables` family atomically —
     /// the bulk path for mirroring a library-sized batch. `rows` is any
     /// slice, array, or tuple of like-typed rows (`&batch`,
     /// `&.{ row, row }`). A [Content](#rekordlib.onelibrary.Content) batch maintains
@@ -1647,7 +1647,7 @@ pub const Writer = struct {
     }
 
     /// [updateAllContents](#rekordlib.onelibrary.Writer.updateAllContents)
-    /// for any keyed [write_tables](#rekordlib.onelibrary.write_tables)
+    /// for any keyed `write_tables`
     /// family — a renamed or moved playlist node, a renamed my-tag: every
     /// column of each row is rewritten by primary key, atomically.
     pub fn updateAll(self: Writer, comptime T: type, rows: []const T) SqlError!void {
@@ -1908,7 +1908,7 @@ fn pkOf(comptime T: type) []const u8 {
 }
 
 /// One INSERT, built and bound from the row's comptime layout — the
-/// write-side mirror of [decodeRow](#rekordlib.onelibrary.decodeRow): null fields bind NULL, empty
+/// write-side mirror of `decodeRow`: null fields bind NULL, empty
 /// strings bind as themselves, and SQLite reads the text at the step
 /// without copying it.
 fn insertRow(db: Db, comptime table: []const u8, row: anytype) SqlError!void {
@@ -1942,7 +1942,7 @@ fn stepRow(stmt: Stmt, row: anytype) SqlError!void {
 }
 
 /// The row type of an [insertAll](#rekordlib.onelibrary.Writer.insertAll) or
-/// [insertRows](#rekordlib.onelibrary.insertRows) batch argument: a slice, an array or tuple, or a
+/// `insertRows` batch argument: a slice, an array or tuple, or a
 /// pointer to either — the shapes a caller spells naturally (`&batch`,
 /// `&.{ row, row }`). `std.meta.Elem` alone rejects tuple pointers, the
 /// type of an anonymous literal argument.

@@ -57,7 +57,7 @@ const long_flags_isrc_or_ucs2: u8 = 0x90;
 ///     would also read as valid UCS-2LE.
 pub const DeviceSQLString = union(enum) {
     /// Short-form content: raw ASCII bytes, at most
-    /// [max_short_len](#rekordlib.pdb.max_short_len).
+    /// `max_short_len`.
     short_ascii: []const u8,
     /// Long-form body.
     long: LongBody,
@@ -467,7 +467,7 @@ pub fn Offsets(comptime n: usize) type {
 /// `fromOffsetItems([n]OffsetItem) T` (which takes item ownership), and
 /// `eql(a: T, b: T) bool` — declared either wholesale by `T` itself or,
 /// when every field of `T` is an `OffsetItem`, generated from the field
-/// list via [OffsetItemsOf](#rekordlib.pdb.OffsetItemsOf).
+/// list via `OffsetItemsOf`.
 pub fn OffsetArrayContainer(comptime T: type) type {
     const n = T.offset_count;
     const Item = T.OffsetItem;
@@ -488,7 +488,7 @@ pub fn OffsetArrayContainer(comptime T: type) type {
 
         /// Reads the offsets from `c`, then each item from its own
         /// sub-cursor at `base + offset`, `base` being the row start
-        /// (the row walkers pass [fixedLen](#rekordlib.pdb.fixedLen)). The cursor is left
+        /// (the row walkers pass `fixedLen`). The cursor is left
         /// directly after the offsets; items may lie beyond that and
         /// need not fill the buffer they occupy. Items decoded before
         /// a failure are freed.
@@ -865,7 +865,7 @@ pub const IndexPageContent = struct {
     }
 
     /// Writes the header with its verbatim `num_entries`, the entries,
-    /// [totalEntries](#rekordlib.pdb.totalEntries)(page_size) - entries.len
+    /// `totalEntries`(page_size) - entries.len
     /// empty entries, and zero padding to the end of the page.
     pub fn encode(self: *const IndexPageContent, e: *bin.Emitter, page_size: usize) IndexPageEncodeError!void {
         if (self.entries.len > std.math.maxInt(u16) or
@@ -979,7 +979,7 @@ fn isOffsetContainer(comptime T: type) bool {
 }
 
 /// The field kinds the row walkers understand, classified in one place
-/// (see [rowFieldKind](#rekordlib.pdb.rowFieldKind)).
+/// (see `rowFieldKind`).
 const RowFieldKind = enum {
     int,
     @"enum",
@@ -990,7 +990,7 @@ const RowFieldKind = enum {
 };
 
 /// Classifies a row field for the walkers
-/// ([fixedLen](#rekordlib.pdb.fixedLen), [decodeRow](#rekordlib.pdb.decodeRow),
+/// (`fixedLen`, [decodeRow](#rekordlib.pdb.decodeRow),
 /// [encodeRow](#rekordlib.pdb.encodeRow),
 /// [rowHeapBytesRequired](#rekordlib.pdb.rowHeapBytesRequired),
 /// [rowEql](#rekordlib.pdb.rowEql), [rowDeinit](#rekordlib.pdb.rowDeinit)):
@@ -1048,7 +1048,7 @@ fn fixedLen(comptime T: type) usize {
 /// integers, non-exhaustive enums (so unknown values roundtrip verbatim),
 /// inline [DeviceSQLString](#rekordlib.pdb.DeviceSQLString)s, and a trailing offset-array
 /// container whose offsets reach back past the row's fixed fields
-/// ([fixedLen](#rekordlib.pdb.fixedLen)). Fields a failing decode leaves behind are freed,
+/// (`fixedLen`). Fields a failing decode leaves behind are freed,
 /// and a `constant_fields` declaration is validated after the walk, as
 /// for page headers.
 pub fn decodeRow(comptime T: type, c: *bin.Cursor) RowDecodeError!T {
@@ -1424,7 +1424,7 @@ const track_subtype: u16 = 0x24;
 pub const Track = struct {
     /// Selects the trailing offset array's width (see
     /// [OffsetSize.fromSubtype](#rekordlib.pdb.OffsetSize.fromSubtype) and
-    /// [track_subtype](#rekordlib.pdb.track_subtype)).
+    /// `track_subtype`).
     subtype: u16 = track_subtype,
     /// Unknown field; appears to always be `0x20 * row index`.
     index_shift: u16 = 0,
@@ -1614,7 +1614,7 @@ pub const Row = union(enum) {
 
     /// Reads the row for `page_type` from `c`, which starts at the row's
     /// heap offset, dispatching per
-    /// [rowMatchesPageType](#rekordlib.pdb.rowMatchesPageType) and boxing
+    /// `rowMatchesPageType` and boxing
     /// the decoded payload — so `c` must carry an allocator (see
     /// [Cursor.initAlloc](#rekordlib.bin.Cursor.initAlloc)) even for rows whose fields allocate
     /// nothing.
@@ -1811,12 +1811,12 @@ pub const DataPageContent = struct {
     /// end, later groups sit below it.
     row_groups: []RowGroup = &.{},
     /// Capacity of the `row_groups` allocation; see
-    /// [appendElem](#rekordlib.pdb.appendElem).
+    /// `appendElem`.
     row_groups_cap: usize = 0,
     /// Rows in allocation order: row-group order, presence bits ascending.
     rows: []RowAtOffset = &.{},
     /// Capacity of the `rows` allocation; see
-    /// [appendElem](#rekordlib.pdb.appendElem).
+    /// `appendElem`.
     rows_cap: usize = 0,
 
     /// Reads the data page header, the row groups backwards from the end
@@ -2031,7 +2031,7 @@ pub const HeaderDecodeError = bin.ReadError || error{UnexpectedValue};
 
 /// Encoding error of the file header: `UnexpectedValue` is a table count
 /// that does not fit the page, or a page size below
-/// [header_fixed_len](#rekordlib.pdb.header_fixed_len).
+/// `header_fixed_len`.
 pub const HeaderEncodeError = bin.WriteError || error{UnexpectedValue};
 
 /// The shared search behind
@@ -2562,7 +2562,7 @@ pub const Database = struct {
     arena: *std.heap.ArenaAllocator,
     /// The `Budget` the arena draws through: parse
     /// set a ceiling proportional to the input and, on success, raised it
-    /// to the [writer_growth_allowance](#rekordlib.pdb.writer_growth_allowance),
+    /// to the `writer_growth_allowance`,
     /// so mutations stay bounded too.
     budget: *budget.Budget,
     /// The type of database being parsed, which selects the meaning of
@@ -2590,7 +2590,7 @@ pub const Database = struct {
     /// byte; a decode past the limit fails with `DatabaseTooLarge` instead
     /// of exhausting memory. After a successful parse the limit rises to
     /// the input size plus a fixed growth allowance
-    /// ([writer_growth_allowance](#rekordlib.pdb.writer_growth_allowance)),
+    /// (`writer_growth_allowance`),
     /// so later mutations stay bounded.
     pub fn parse(
         alloc: std.mem.Allocator,
