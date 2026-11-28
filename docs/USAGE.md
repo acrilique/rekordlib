@@ -139,7 +139,7 @@ const category = try ex.getOrCreateTagCategory("Mood");
 try ex.addTagsToTrack(track.id, category, &.{ "Warm-up", "Vocal" });
 ```
 
-`tags` reads the tree back — every category with its tags, unsaved ones included — and `trackTagIds` lists the tags a track carries. `getOrCreateTagCategory` returns the existing category when one already carries the name, so it is safe to call on a reopened export. Tagging is idempotent too: adding a tag a track already carries changes nothing.
+`tags` reads the tree back — every category with its tags, unsaved ones included — and `trackTagIds` lists the tags a track carries. `getOrCreateTagCategory` returns the existing category when one already carries the name, so it is safe to call on a reopened export. `getOrCreateTag(category, "Warm-up")` does the same for a single tag and returns its id, so a tag tree can be built before any track carries it. Tagging is idempotent too: adding a tag a track already carries changes nothing.
 
 ```zig
 var tree = try ex.tags();

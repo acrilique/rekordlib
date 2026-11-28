@@ -2863,6 +2863,89 @@ fn expectTagLabels(
     return error.TestUnexpectedResult;
 }
 
+test "tags can be created before any track carries them" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var category: device_export.TagId = undefined;
+    var warm: device_export.TagId = undefined;
+    var dark: device_export.TagId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        defer ex.deinit();
+        category = try ex.getOrCreateTagCategory("Mood");
+        warm = try ex.getOrCreateTag(category, "Warm");
+        dark = try ex.getOrCreateTag(category, "Dark");
+        try testing.expect(warm != dark);
+        try testing.expectEqual(warm, try ex.getOrCreateTag(category, "Warm"));
+        try testing.expectError(error.UnknownForeignKey, ex.getOrCreateTag(.fromInt(999), "x"));
+        // A tag is not a category.
+        try testing.expectError(error.UnknownForeignKey, ex.getOrCreateTag(warm, "x"));
+        try expectTagLabels(&ex, category, "Mood", &.{ "Warm", "Dark" });
+        try ex.save();
+    }
+
+    const ext_before = try tmp.dir.readFileAlloc(io, "PIONEER/rekordbox/exportExt.pdb", alloc, .limited(1 << 22));
+    defer alloc.free(ext_before);
+    {
+        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        defer ex.deinit();
+        try expectTagLabels(&ex, category, "Mood", &.{ "Warm", "Dark" });
+        // Finding an existing tag queues no write.
+        try testing.expectEqual(dark, try ex.getOrCreateTag(category, "Dark"));
+        try ex.save();
+        const ext_after = try tmp.dir.readFileAlloc(io, "PIONEER/rekordbox/exportExt.pdb", alloc, .limited(1 << 22));
+        defer alloc.free(ext_after);
+        try testing.expectEqualSlices(u8, ext_before, ext_after);
+
+        // Tagging by label resolves to the tag created up front.
+        const track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
+        try ex.addTagsToTrack(track, category, &.{"Warm"});
+        try expectTrackTags(&ex, track, &.{warm});
+        try expectTagLabels(&ex, category, "Mood", &.{ "Warm", "Dark" });
+    }
+
+    if (onelibrary.mode == .off) return;
+    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    defer ex.deinit();
+    const lib = (try ex.openOneLibrary()).?;
+    try testing.expectEqual(@as(usize, 3), lib.my_tags.len);
+    try testing.expectEqualStrings("Dark", lib.byId(onelibrary.MyTag, dark.int()).?.name.?);
+    try testing.expectEqual(@as(i64, category.int()), lib.byId(onelibrary.MyTag, dark.int()).?.myTag_id_parent.?);
+    try testing.expectEqual(@as(usize, 0), lib.my_tag_contents.len);
+}
+
+test "OL-only roots create tags before any track carries them" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    defer ex.deinit();
+    const pairs_before = (try ex.openOneLibrary()).?.my_tag_contents.len;
+    const category = try ex.getOrCreateTagCategory("Mood");
+    const warm = try ex.getOrCreateTag(category, "Warm");
+    try testing.expectEqual(warm, try ex.getOrCreateTag(category, "Warm"));
+    try ex.save();
+
+    try expectTagLabels(&ex, category, "Mood", &.{"Warm"});
+    const lib = (try ex.openOneLibrary()).?;
+    try testing.expectEqualStrings("Warm", lib.byId(onelibrary.MyTag, warm.int()).?.name.?);
+    try testing.expectEqual(@as(i64, category.int()), lib.byId(onelibrary.MyTag, warm.int()).?.myTag_id_parent.?);
+    try testing.expectEqual(pairs_before, lib.my_tag_contents.len);
+}
+
 test "tags and categories can be renamed" {
     const alloc = testing.allocator;
     const io = testing.io;

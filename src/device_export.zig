@@ -4826,6 +4826,8 @@ pub const DeviceExport = struct {
     /// that name. Among several categories of one name, the first in
     /// position order answers. Leaf tags attach under a category
     /// through
+    /// [getOrCreateTag](#rekordlib.device_export.DeviceExport.getOrCreateTag)
+    /// or
     /// [addTagsToTrack](#rekordlib.device_export.DeviceExport.addTagsToTrack).
     /// The tag database (`exportExt.pdb`) loads lazily on first use —
     /// recovering the ext rows it carries and the OneLibrary tree it
@@ -4864,6 +4866,26 @@ pub const DeviceExport = struct {
         if (try e.olStore()) |store|
             try mirrorMyTagRow(store, name, id, position, true, 0);
         return @fromBackingInt(@intCast(id));
+    }
+
+    /// The id of the tag labelled `label` under `category`, creating it —
+    /// carried by no track yet, last in the category — when the
+    /// category has none of that label. `category` must name a category
+    /// this handle knows (see
+    /// [addTagsToTrack](#rekordlib.device_export.DeviceExport.addTagsToTrack)),
+    /// else `UnknownForeignKey`. Finding an existing tag queues no
+    /// write. When the export carries a OneLibrary db a new tag mirrors
+    /// into its `myTag` tree under the same id.
+    pub fn getOrCreateTag(e: *DeviceExport, category: TagId, label: []const u8) TagError!TagId {
+        const category_id = category.int();
+        const state = try e.tagStateMut();
+        try e.primeOlStore();
+        try e.ensureExtLoaded();
+        if (!state.tag_categories.contains(category_id)) return error.UnknownForeignKey;
+        if (state.tags_by_key.get(.{ .category_id = category_id, .label = label })) |existing|
+            return .fromInt(existing);
+        e.ext_dirty = true;
+        return .fromInt(try e.getOrCreateTagRow(state, try e.extDb(), category_id, label));
     }
 
     /// The category named `name` with the lowest position, if any.
@@ -4954,7 +4976,7 @@ pub const DeviceExport = struct {
             }
         }
         for (kept.items) |label| {
-            const tag_id = try e.getOrCreateTag(state, ext_db, category_id, label);
+            const tag_id = try e.getOrCreateTagRow(state, ext_db, category_id, label);
             if (carried.contains(tag_id)) continue;
             const a = ext_db.arena.allocator();
             const boxed = try a.create(pdb.TrackTag);
@@ -5249,7 +5271,7 @@ pub const DeviceExport = struct {
     /// Resolves `(category_id, label)` to a leaf tag, inserting one when
     /// no scanned or previously created leaf matches. The id, row index,
     /// and leaf position mint before the insert.
-    fn getOrCreateTag(
+    fn getOrCreateTagRow(
         e: *DeviceExport,
         state: *WriterState,
         db: *pdb.Database,
