@@ -5676,6 +5676,302 @@ test "a pending rename retargets queued analysis before the first save" {
     };
 }
 
+/// The temp-dir sub path of sibling `name` in the analysis directory
+/// `audio_path` hashes onto.
+fn anlzSubPath(alloc: std.mem.Allocator, audio_path: []const u8, name: []const u8) ![]u8 {
+    const h = try device_export.pathHash(audio_path);
+    return std.fmt.allocPrint(
+        alloc,
+        "PIONEER/USBANLZ/P{X:0>3}/{X:0>8}/{s}",
+        .{ h.p_value, h.hash, name },
+    );
+}
+
+/// Expects the saved `.DAT` of `audio_path` to name that path and to
+/// carry a one-beat grid at `tempo` — the marker the re-analysis tests
+/// tell their analyses apart by.
+fn expectDatBeatTempo(
+    tmp: *testing.TmpDir,
+    io: std.Io,
+    alloc: std.mem.Allocator,
+    audio_path: []const u8,
+    tempo: u16,
+) !void {
+    const sub = try anlzSubPath(alloc, audio_path, "ANLZ0000.DAT");
+    defer alloc.free(sub);
+    const dat = try tmp.dir.readFileAlloc(io, sub, alloc, .limited(1 << 24));
+    defer alloc.free(dat);
+    var parsed = try anlz.Anlz.parse(alloc, dat);
+    defer parsed.deinit();
+    const got = try parsed.findSection(.path).?.path.utf8(alloc);
+    defer alloc.free(got);
+    try testing.expectEqualStrings(audio_path, got);
+    const grid = parsed.findSection(.beat_grid).?;
+    try testing.expectEqual(@as(usize, 1), grid.beats.len);
+    try testing.expectEqual(tempo, grid.beats[0].tempo);
+}
+
+fn expectNoAnlzSibling(
+    tmp: *testing.TmpDir,
+    io: std.Io,
+    alloc: std.mem.Allocator,
+    audio_path: []const u8,
+    name: []const u8,
+) !void {
+    const sub = try anlzSubPath(alloc, audio_path, name);
+    defer alloc.free(sub);
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, sub, .{}));
+}
+
+test "an analysis patch replaces the files and keeps the track" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyWithAnlzFixture(&tmp, io, alloc);
+
+    const path = with_anlz_tracks[0].audio_path;
+    var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 14_000, .time = 0 }};
+    const input = anlz.Analysis{ .beats = &beats };
+
+    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    defer ex.deinit();
+    var before = (try ex.trackByPath(path)).?;
+    defer before.deinit();
+    const id = before.view.id;
+    const playlists_before = try ex.playlistTrackIds(alloc, .fromInt(1));
+    defer alloc.free(playlists_before);
+
+    // The fixture track carries all three siblings.
+    const two_ex = try anlzSubPath(alloc, path, "ANLZ0000.2EX");
+    defer alloc.free(two_ex);
+    try tmp.dir.access(io, two_ex, .{});
+
+    try ex.updateTrack(id, .{ .analysis = &input });
+    try ex.save();
+
+    // The new analysis is DAT-only: the DAT is the new one, with nothing
+    // of the old file's sections, and the siblings it lacks are gone.
+    try expectDatBeatTempo(&tmp, io, alloc, path, 14_000);
+    const dat_sub = try anlzSubPath(alloc, path, "ANLZ0000.DAT");
+    defer alloc.free(dat_sub);
+    const dat = try tmp.dir.readFileAlloc(io, dat_sub, alloc, .limited(1 << 24));
+    defer alloc.free(dat);
+    var parsed = try anlz.Anlz.parse(alloc, dat);
+    defer parsed.deinit();
+    try testing.expect(parsed.findSection(.waveform_preview) == null);
+    try expectNoAnlzSibling(&tmp, io, alloc, path, "ANLZ0000.EXT");
+    try expectNoAnlzSibling(&tmp, io, alloc, path, "ANLZ0000.2EX");
+
+    var reopened = try device_export.DeviceExport.open(alloc, io, root);
+    defer reopened.deinit();
+    var after = (try reopened.trackByPath(path)).?;
+    defer after.deinit();
+    try testing.expectEqual(id, after.view.id);
+    try testing.expect(after.view.has_analysis);
+    const playlists_after = try reopened.playlistTrackIds(alloc, .fromInt(1));
+    defer alloc.free(playlists_after);
+    try testing.expectEqualSlices(device_export.TrackId, playlists_before, playlists_after);
+}
+
+test "an analysis patch supersedes a rename's relocation in any order" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    const old_path = with_anlz_tracks[0].audio_path;
+    const new_path = "/Contents/Renamed/reanalysed.mp3";
+    var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 14_000, .time = 0 }};
+    const input = anlz.Analysis{ .beats = &beats };
+
+    const Order = enum { together, analysis_first, rename_first };
+    for ([_]Order{ .together, .analysis_first, .rename_first }) |order| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmpExportPath(&tmp, alloc);
+        defer alloc.free(root);
+        try copyWithAnlzFixture(&tmp, io, alloc);
+
+        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        defer ex.deinit();
+        var rec = (try ex.trackByPath(old_path)).?;
+        defer rec.deinit();
+        const id = rec.view.id;
+        switch (order) {
+            .together => try ex.updateTrack(id, .{ .file_path = new_path, .analysis = &input }),
+            .analysis_first => {
+                try ex.updateTrack(id, .{ .analysis = &input });
+                try ex.updateTrack(id, .{ .file_path = new_path });
+            },
+            .rename_first => {
+                try ex.updateTrack(id, .{ .file_path = new_path });
+                try ex.updateTrack(id, .{ .analysis = &input });
+            },
+        }
+        try ex.save();
+
+        // Only the new analysis reaches the new directory: the old
+        // files are not carried along, and their directory is gone.
+        try expectDatBeatTempo(&tmp, io, alloc, new_path, 14_000);
+        try expectNoAnlzSibling(&tmp, io, alloc, new_path, "ANLZ0000.EXT");
+        try expectNoAnlzSibling(&tmp, io, alloc, new_path, "ANLZ0000.2EX");
+        try expectNoAnlzSibling(&tmp, io, alloc, old_path, "ANLZ0000.DAT");
+    }
+}
+
+test "a second analysis patch before save replaces the first" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyWithAnlzFixture(&tmp, io, alloc);
+
+    const path = with_anlz_tracks[0].audio_path;
+    var first_beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 14_000, .time = 0 }};
+    var second_beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 15_000, .time = 0 }};
+    var color_preview = [1]anlz.WaveformColorPreviewColumn{.{
+        .energy_low_wide = 10,
+        .energy_low = 20,
+        .energy_mid = 30,
+        .energy_high = 40,
+    }};
+
+    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    defer ex.deinit();
+    var rec = (try ex.trackByPath(path)).?;
+    defer rec.deinit();
+    // The first drops the EXT; the second brings one back, and must not
+    // lose it to the deletion the first queued.
+    try ex.updateTrack(rec.view.id, .{ .analysis = &.{ .beats = &first_beats } });
+    try ex.updateTrack(rec.view.id, .{ .analysis = &.{
+        .beats = &second_beats,
+        .color_preview = &color_preview,
+    } });
+    try ex.save();
+
+    try expectDatBeatTempo(&tmp, io, alloc, path, 15_000);
+    const ext_sub = try anlzSubPath(alloc, path, "ANLZ0000.EXT");
+    defer alloc.free(ext_sub);
+    const ext = try tmp.dir.readFileAlloc(io, ext_sub, alloc, .limited(1 << 24));
+    defer alloc.free(ext);
+    var parsed = try anlz.Anlz.parse(alloc, ext);
+    defer parsed.deinit();
+    try testing.expectEqual(@as(usize, 1), parsed.findSection(.waveform_color_preview).?.data.len);
+    try testing.expect(parsed.findSection(.waveform_detail) == null);
+    try expectNoAnlzSibling(&tmp, io, alloc, path, "ANLZ0000.2EX");
+}
+
+test "a later analysis patch drops the siblings an earlier one queued" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyWithAnlzFixture(&tmp, io, alloc);
+
+    const path = with_anlz_tracks[0].audio_path;
+    var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 14_000, .time = 0 }};
+    var color_preview = [1]anlz.WaveformColorPreviewColumn{.{
+        .energy_low_wide = 10,
+        .energy_low = 20,
+        .energy_mid = 30,
+        .energy_high = 40,
+    }};
+
+    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    defer ex.deinit();
+    var rec = (try ex.trackByPath(path)).?;
+    defer rec.deinit();
+    try ex.updateTrack(rec.view.id, .{ .analysis = &.{
+        .beats = &beats,
+        .color_preview = &color_preview,
+    } });
+    try ex.updateTrack(rec.view.id, .{ .analysis = &.{ .beats = &beats } });
+    try ex.save();
+
+    try expectDatBeatTempo(&tmp, io, alloc, path, 14_000);
+    try expectNoAnlzSibling(&tmp, io, alloc, path, "ANLZ0000.EXT");
+}
+
+test "an analysis patch gives an unanalysed track its analysis path" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+
+    const path = "/Contents/test.mp3";
+    var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 14_000, .time = 0 }};
+    const input = anlz.Analysis{ .beats = &beats };
+
+    var id: device_export.TrackId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(alloc, io, root, .{});
+        defer ex.deinit();
+        id = (try ex.addTrack(.{ .title = "test", .file_path = path })).id;
+        try ex.save();
+    }
+
+    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    defer ex.deinit();
+    {
+        var rec = (try ex.trackByPath(path)).?;
+        defer rec.deinit();
+        try testing.expect(!rec.view.has_analysis);
+    }
+    try ex.updateTrack(id, .{ .analysis = &input });
+    try ex.save();
+
+    try expectDatBeatTempo(&tmp, io, alloc, path, 14_000);
+    var rec = (try ex.trackByPath(path)).?;
+    defer rec.deinit();
+    try testing.expect(rec.view.has_analysis);
+    if (onelibrary.mode != .off) {
+        const want = try device_export.anlzDevicePath(alloc, path);
+        defer alloc.free(want);
+        const content = (try ex.openOneLibrary()).?.contentByPath(path).?;
+        try testing.expectEqualStrings(want, content.analysisDataFilePath.?);
+    }
+}
+
+test "OL-only roots replace a track's analysis" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+    try copyFixtureFile(&tmp, io, alloc, "with_anlz", "PIONEER/USBANLZ/P01F/00004BC5/ANLZ0000.DAT");
+    try copyFixtureFile(&tmp, io, alloc, "with_anlz", "PIONEER/USBANLZ/P01F/00004BC5/ANLZ0000.EXT");
+
+    var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 14_000, .time = 0 }};
+    const input = anlz.Analysis{ .beats = &beats };
+
+    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    defer ex.deinit();
+    const path = with_anlz_tracks[0].audio_path;
+    var rec = (try ex.trackByPath(path)).?;
+    defer rec.deinit();
+
+    try ex.updateTrack(rec.view.id, .{ .analysis = &input });
+    try ex.save();
+
+    try expectDatBeatTempo(&tmp, io, alloc, path, 14_000);
+    try expectNoAnlzSibling(&tmp, io, alloc, path, "ANLZ0000.EXT");
+}
+
 test "removeTrack cascades across both databases and deletes analysis on request" {
     const alloc = testing.allocator;
     const io = testing.io;

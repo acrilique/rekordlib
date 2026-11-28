@@ -29,6 +29,8 @@ Reads allocate by what they return. A result with its own `deinit` (a tree, a li
 
 Renaming goes through the same patch: if `updateTrack` gets a non-null `file_path`, the track is renamed. `save` carries the analysis along: the ANLZ siblings are re-serialized into the USBANLZ folder the new path hashes to, and the old folder is deleted.
 
+Re-analysing goes through the patch too: a non-null `analysis` (built like the one `addTrack` takes, shown below) replaces the track's ANLZ files at the next `save`, and the track keeps its id, playlists and tags. The replacement is wholesale. A sibling the new analysis has no data for is deleted, and nothing of the old files is kept, including sections Rekordbox wrote that `Analysis` cannot express (the second cue list, `PVBR`, `PQT2`).
+
 `save` lands everything, in an order a crash cannot corrupt:
 
 1. the default directory tree (created exports)

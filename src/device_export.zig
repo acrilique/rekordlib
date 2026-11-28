@@ -1046,6 +1046,20 @@ pub const TrackPatch = struct {
     /// row's `filename` follows (the new basename), so it has no patch
     /// field of its own.
     file_path: ?[]const u8 = null,
+    /// Replaces the track's analysis, the track keeping its id and
+    /// everything hanging off it. Borrowed for the call only, like
+    /// [TrackInput](#rekordlib.device_export.TrackInput)'s. The
+    /// `ANLZ0000` siblings are replaced wholesale at the next
+    /// [save](#rekordlib.device_export.DeviceExport.save): each one the
+    /// new analysis carries data for is rewritten, each one it does not
+    /// is deleted, and nothing of the old files survives — including
+    /// sections Rekordbox wrote that
+    /// [Analysis](#rekordlib.anlz.Analysis) cannot express (the second
+    /// cue list, `PVBR`, `PQT2`). `analyze_path` is set when the track
+    /// had none. Combined with `file_path`, the new analysis lands at
+    /// the new path. The OL `analysisDataUpdateCount` is the caller's to
+    /// bump through `analysis_data_update_count`.
+    analysis: ?*const anlz.Analysis = null,
     artwork_device_path: ?[]const u8 = null,
     tempo: ?f32 = null,
     bitrate: ?u32 = null,
@@ -1307,6 +1321,18 @@ pub const DeviceExport = struct {
     /// [save](#rekordlib.device_export.DeviceExport.save), after
     /// `export.pdb` lands (best effort).
     pending_dir_deletes: std.ArrayListUnmanaged([]u8) = .empty,
+    /// Tracks whose analysis
+    /// [updateTrack](#rekordlib.device_export.DeviceExport.updateTrack)
+    /// replaced since the last
+    /// [save](#rekordlib.device_export.DeviceExport.save): their queued
+    /// relocation moves nothing — the old files are superseded, not
+    /// carried along.
+    reanalysed: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    /// ANLZ siblings a replaced analysis no longer carries, deleted by
+    /// the next [save](#rekordlib.device_export.DeviceExport.save)
+    /// ahead of the queued writes, so a later write to the same path
+    /// wins.
+    pending_anlz_deletes: std.ArrayListUnmanaged([]u8) = .empty,
 
     const PdbState = union(enum) {
         /// An export opened at `root`; the pdb parses on first touch.
@@ -1517,6 +1543,9 @@ pub const DeviceExport = struct {
         e.relocations.deinit(e.alloc);
         for (e.pending_dir_deletes.items) |dir| e.alloc.free(dir);
         e.pending_dir_deletes.deinit(e.alloc);
+        e.reanalysed.deinit(e.alloc);
+        for (e.pending_anlz_deletes.items) |path| e.alloc.free(path);
+        e.pending_anlz_deletes.deinit(e.alloc);
         if (e.dir_path) |path| e.alloc.free(path);
         e.alloc.free(e.layout.root);
         e.dir.close(e.io);
@@ -2494,7 +2523,7 @@ pub const DeviceExport = struct {
 
         // The caller's data fails here or never: nothing below this point
         // is rolled back.
-        var anlz_files = try e.buildAnlzFiles(track);
+        var anlz_files = try e.buildAnlzFiles(track.file_path, track.analysis);
         errdefer for (&anlz_files) |*slot| {
             if (slot.*) |*file| file.deinit(e.alloc);
         };
@@ -2585,7 +2614,7 @@ pub const DeviceExport = struct {
 
         // The caller's data fails here or never: nothing below this point
         // is rolled back.
-        var anlz_files = try e.buildAnlzFiles(track);
+        var anlz_files = try e.buildAnlzFiles(track.file_path, track.analysis);
         errdefer for (&anlz_files) |*slot| {
             if (slot.*) |*file| file.deinit(e.alloc);
         };
@@ -2778,6 +2807,14 @@ pub const DeviceExport = struct {
 
         // Caller data fails here or never: every changed string encodes
         // before anything is mutated.
+        const new_path: ?[]const u8 = rename orelse old_path;
+        var anlz_files: [3]?PendingAnlz = .{ null, null, null };
+        errdefer for (&anlz_files) |*slot| {
+            if (slot.*) |*file| file.deinit(e.alloc);
+        };
+        if (patch.analysis) |input|
+            anlz_files = try e.buildAnlzFiles(new_path orelse return error.InvalidPath, input);
+
         const ps = try encodePatchedStrings(a, patch);
         const file_path_str: ?pdb.DeviceSQLString = if (rename) |np|
             try pdb.DeviceSQLString.fromUtf8(a, np)
@@ -2787,9 +2824,10 @@ pub const DeviceExport = struct {
             try pdb.DeviceSQLString.fromUtf8(a, std.fs.path.basename(np))
         else
             null;
+        const had_analysis = !strEmpty(old.offsets.inner.analyze_path);
         const analyze_str: ?pdb.DeviceSQLString =
-            if (rename != null and !strEmpty(old.offsets.inner.analyze_path))
-                try pdb.DeviceSQLString.fromUtf8(a, try anlzDevicePath(a, rename.?))
+            if ((rename != null and had_analysis) or (patch.analysis != null and !had_analysis))
+                try pdb.DeviceSQLString.fromUtf8(a, try anlzDevicePath(a, new_path.?))
             else
                 null;
 
@@ -2907,6 +2945,41 @@ pub const DeviceExport = struct {
 
         if (old_path) |p|
             try e.mirrorTrackUpdate(id, p, boxed, patch, ids, rename);
+
+        if (patch.analysis != null) try e.queueReanalysis(id, new_path.?, &anlz_files);
+    }
+
+    /// Hands a replaced analysis to the queues, last in
+    /// [updateTrack](#rekordlib.device_export.DeviceExport.updateTrack)
+    /// so nothing can fail after `files` changed owner: the track's
+    /// earlier queued images go, the new ones take their place, and each
+    /// sibling the new analysis does not carry is queued for deletion.
+    /// Slots moved to the queue are nulled.
+    fn queueReanalysis(
+        e: *DeviceExport,
+        id: u32,
+        path: []const u8,
+        files: *[3]?PendingAnlz,
+    ) PathError!void {
+        var siblings = try e.anlzSiblingHostPaths(path);
+        defer for (&siblings) |*slot| {
+            if (slot.*) |p| e.alloc.free(p);
+        };
+        try e.pending_anlz.ensureUnusedCapacity(e.alloc, files.len);
+        try e.pending_anlz_deletes.ensureUnusedCapacity(e.alloc, files.len);
+        try e.reanalysed.ensureUnusedCapacity(e.alloc, 1);
+        try e.dropPendingAnlzFor(path);
+
+        for (files, &siblings) |*slot, *host| {
+            if (slot.*) |file| {
+                e.pending_anlz.appendAssumeCapacity(file);
+                slot.* = null;
+            } else if (host.*) |stale| {
+                e.pending_anlz_deletes.appendAssumeCapacity(stale);
+                host.* = null;
+            }
+        }
+        e.reanalysed.putAssumeCapacity(id, {});
     }
 
     /// The OL-only body of
@@ -2971,6 +3044,14 @@ pub const DeviceExport = struct {
                 }
             }
         }
+
+        const new_path: ?[]const u8 = rename orelse old_path;
+        var anlz_files: [3]?PendingAnlz = .{ null, null, null };
+        errdefer for (&anlz_files) |*slot| {
+            if (slot.*) |*file| file.deinit(e.alloc);
+        };
+        if (patch.analysis) |input|
+            anlz_files = try e.buildAnlzFiles(new_path orelse return error.InvalidPath, input);
 
         const sa = store.arena.allocator();
         switch (ref) {
@@ -3037,6 +3118,13 @@ pub const DeviceExport = struct {
                     });
                 }
             }
+        }
+
+        if (patch.analysis != null) {
+            // `old_path` may borrow a row the mutations above replaced.
+            const path = try e.alloc.dupe(u8, new_path.?);
+            defer e.alloc.free(path);
+            try e.queueReanalysis(id, path, &anlz_files);
         }
     }
 
@@ -3122,6 +3210,7 @@ pub const DeviceExport = struct {
 
         // A rename that never saved leaves a queued relocation behind;
         // its source directory may hold files an earlier save landed.
+        _ = e.reanalysed.remove(id);
         if (e.relocations.fetchRemove(id)) |kv| {
             var rel = kv.value;
             if (options.delete_analysis_files)
@@ -3160,6 +3249,7 @@ pub const DeviceExport = struct {
 
         // A rename that never saved leaves a queued relocation behind;
         // its source directory may hold files an earlier save landed.
+        _ = e.reanalysed.remove(id);
         if (e.relocations.fetchRemove(id)) |kv| {
             var rel = kv.value;
             if (options.delete_analysis_files)
@@ -3243,20 +3333,25 @@ pub const DeviceExport = struct {
         return boxed;
     }
 
-    /// Serializes the `ANLZ0000` images `track.analysis` asks for:
+    /// Serializes the `ANLZ0000` images `analysis` asks for, for the
+    /// track at `file_path`:
     /// `.DAT` only when it carries a section beyond the leading path,
     /// `.EXT` when the
     /// extended-cue list is non-empty or any of its optional column
     /// groups is present (present-but-empty writes the file; null skips
     /// it), `.2EX` when any 3-band group or the scales section is
     /// present. Tracks without analysis queue nothing.
-    fn buildAnlzFiles(e: *DeviceExport, track: TrackInput) AddTrackError![3]?PendingAnlz {
-        const input = track.analysis orelse return .{ null, null, null };
+    fn buildAnlzFiles(
+        e: *DeviceExport,
+        file_path: []const u8,
+        analysis: ?*const anlz.Analysis,
+    ) AddTrackError![3]?PendingAnlz {
+        const input = analysis orelse return .{ null, null, null };
         const a = e.alloc;
 
         // Every analysis file starts with a PPTH section naming the
         // audio file; the three siblings share it.
-        const path_str = try anlz.LenPrefixedWideString.fromUtf8(a, track.file_path);
+        const path_str = try anlz.LenPrefixedWideString.fromUtf8(a, file_path);
         defer a.free(path_str.raw);
         const path_section = anlz.Content{ .path = .{ .path = path_str } };
 
@@ -3266,7 +3361,7 @@ pub const DeviceExport = struct {
         };
 
         // `.DAT`: beats, plain cues, and the mono previews.
-        files[0] = try e.serializeAnlzGroup(track.file_path, .dat, &.{
+        files[0] = try e.serializeAnlzGroup(file_path, .dat, &.{
             path_section,
             if (input.beats.len > 0)
                 anlz.Content{ .beat_grid = .{ .beats = input.beats } }
@@ -3290,7 +3385,7 @@ pub const DeviceExport = struct {
         });
 
         // `.EXT`: extended cues plus the optional column groups.
-        files[1] = try e.serializeAnlzGroup(track.file_path, .ext, &.{
+        files[1] = try e.serializeAnlzGroup(file_path, .ext, &.{
             path_section,
             if (input.cues_extended.len > 0)
                 anlz.Content{ .extended_cue_list = .{
@@ -3315,7 +3410,7 @@ pub const DeviceExport = struct {
 
         // `.2EX`: the 3-band groups. The writer emits the detail stream
         // before the fixed preview and closes with the scales section.
-        files[2] = try e.serializeAnlzGroup(track.file_path, .two_ex, &.{
+        files[2] = try e.serializeAnlzGroup(file_path, .two_ex, &.{
             path_section,
             if (input.band3_detail) |cols|
                 anlz.Content{ .waveform_3band_detail = .{ .data = cols } }
@@ -5355,6 +5450,7 @@ pub const DeviceExport = struct {
                 // itself stays quiet with nothing mirrored.
                 const dir = e.dir;
                 if (e.pending_settings) |*pending| try e.writePendingSettings(dir, pending);
+                try e.deleteStaleAnlz(dir);
                 if (e.pending_anlz.items.len > 0) try e.writePendingAnlz(dir);
                 try e.writeRelocatedAnlz(dir);
                 try e.writeOl();
@@ -5381,6 +5477,7 @@ pub const DeviceExport = struct {
             if (e.created) try e.writeSkeletonDirs(dir);
             try e.writePendingSettings(dir, pending);
         }
+        try e.deleteStaleAnlz(dir);
         if (e.pending_anlz.items.len > 0) try e.writePendingAnlz(dir);
         try e.writeRelocatedAnlz(dir);
 
@@ -5481,6 +5578,20 @@ pub const DeviceExport = struct {
         try w.close();
     }
 
+    /// Deletes the siblings a replaced analysis no longer carries, then
+    /// releases the queue. A sibling with no file on disk skips: the
+    /// track never had that kind of analysis.
+    fn deleteStaleAnlz(e: *DeviceExport, dir: std.Io.Dir) std.Io.Dir.DeleteFileError!void {
+        for (e.pending_anlz_deletes.items) |path| {
+            dir.deleteFile(e.io, path) catch |err| switch (err) {
+                error.FileNotFound => {},
+                else => return err,
+            };
+        }
+        for (e.pending_anlz_deletes.items) |path| e.alloc.free(path);
+        e.pending_anlz_deletes.clearRetainingCapacity();
+    }
+
     /// Writes every queued ANLZ file — creating its `USBANLZ` folder —
     /// then releases the queue. A failure leaves the not-yet-written
     /// entries queued for the next
@@ -5510,6 +5621,7 @@ pub const DeviceExport = struct {
         const siblings = [_][]const u8{ "ANLZ0000.DAT", "ANLZ0000.EXT", "ANLZ0000.2EX" };
         var it = e.relocations.iterator();
         while (it.next()) |entry| {
+            if (e.reanalysed.contains(entry.key_ptr.*)) continue;
             const rel = entry.value_ptr;
             for (siblings) |name| {
                 const from_path = try std.fs.path.join(e.alloc, &.{ rel.from_dir, name });
@@ -5564,6 +5676,7 @@ pub const DeviceExport = struct {
         e.relocations.clearAndFree(e.alloc);
         for (e.pending_dir_deletes.items) |del| e.alloc.free(del);
         e.pending_dir_deletes.clearAndFree(e.alloc);
+        e.reanalysed.clearAndFree(e.alloc);
 
         switch (e.ol_library) {
             .loaded => |*lib| {
@@ -6647,6 +6760,9 @@ fn applyTrackPatchToContent(
     if (patch.file_size) |v| c.fileSize = v;
     if (patch.file_type) |v| c.fileType = @backingInt(v);
     if (patch.autoload_hotcues) |v| c.isHotCueAutoLoadOn = if (v) 1 else 0;
+    if (patch.analysis != null) {
+        if (c.path) |p| c.analysisDataFilePath = try anlzDevicePath(a, p);
+    }
 
     if (patch.artist) |v|
         c.artist_id_artist = try olNamedRow(store, &store.artists_by_name, &store.artists, olArtistRow, ids.artist, v);
@@ -6740,6 +6856,9 @@ fn applyTrackPatchToContentOl(
     if (patch.file_size) |v| c.fileSize = v;
     if (patch.file_type) |v| c.fileType = @backingInt(v);
     if (patch.autoload_hotcues) |v| c.isHotCueAutoLoadOn = if (v) 1 else 0;
+    if (patch.analysis != null) {
+        if (c.path) |p| c.analysisDataFilePath = try anlzDevicePath(a, p);
+    }
 
     if (patch.artist) |v|
         c.artist_id_artist = try olMintedRow(
