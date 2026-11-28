@@ -3822,7 +3822,7 @@ test "history operations mirror into the OL db and continue on reopen" {
         .title = "two",
         .file_path = "/Contents/two.mp3",
     })).id;
-    const session = try ex.createHistoryPlaylist("HISTORY 001");
+    const session = try ex.createHistorySession("HISTORY 001");
     try ex.addTrackToHistory(session, t1);
     try ex.addTrackToHistory(session, t2);
     // unknown keys are rejected, and nothing burned an id on the rejections
@@ -3857,7 +3857,7 @@ test "history operations mirror into the OL db and continue on reopen" {
     var ex2 = try device_export.DeviceExport.open(alloc, io, tmp_path);
     defer ex2.deinit();
     {
-        var list = try ex2.historyPlaylists();
+        var list = try ex2.historySessions();
         defer list.deinit();
         try testing.expectEqual(@as(usize, 1), list.sessions.len);
         try testing.expectEqual(session, list.sessions[0].id);
@@ -3908,7 +3908,7 @@ test "removeTrack drops the track's history entries" {
     const t1 = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
     const t2 = (try ex.addTrack(.{ .title = "two", .file_path = "/Contents/two.mp3" })).id;
     const t3 = (try ex.addTrack(.{ .title = "three", .file_path = "/Contents/three.mp3" })).id;
-    const session = try ex.createHistoryPlaylist("HISTORY 001");
+    const session = try ex.createHistorySession("HISTORY 001");
     try ex.addTrackToHistory(session, t1);
     try ex.addTrackToHistory(session, t2);
     try ex.addTrackToHistory(session, t3);
@@ -3945,7 +3945,7 @@ test "removeTrack drops the track's history entries" {
 }
 
 fn expectHistoryNames(ex: *device_export.DeviceExport, want: []const []const u8) !void {
-    var list = try ex.historyPlaylists();
+    var list = try ex.historySessions();
     defer list.deinit();
     try testing.expectEqual(want.len, list.sessions.len);
     for (want, list.sessions) |name, session| try testing.expectEqualStrings(name, session.name);
@@ -3977,8 +3977,8 @@ test "history sessions can be removed" {
         var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
-        first = try ex.createHistoryPlaylist("HISTORY 001");
-        second = try ex.createHistoryPlaylist("HISTORY 002");
+        first = try ex.createHistorySession("HISTORY 001");
+        second = try ex.createHistorySession("HISTORY 002");
         try ex.addTrackToHistory(first, track);
         try ex.addTrackToHistory(second, track);
         try ex.save();
@@ -3987,18 +3987,18 @@ test "history sessions can be removed" {
     {
         var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
         defer ex.deinit();
-        try ex.removeHistoryPlaylist(first);
+        try ex.removeHistorySession(first);
         try expectHistoryNames(&ex, &.{"HISTORY 002"});
         try expectHistoryTracks(&ex, first, &.{});
         try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(first, track));
-        try testing.expectError(error.UnknownForeignKey, ex.removeHistoryPlaylist(first));
+        try testing.expectError(error.UnknownForeignKey, ex.removeHistorySession(first));
 
         // The id is not reused, and a session that never saved goes too.
-        third = try ex.createHistoryPlaylist("HISTORY 003");
+        third = try ex.createHistorySession("HISTORY 003");
         try testing.expect(third.int() > second.int());
-        const unsaved = try ex.createHistoryPlaylist("HISTORY 004");
+        const unsaved = try ex.createHistorySession("HISTORY 004");
         try ex.addTrackToHistory(unsaved, track);
-        try ex.removeHistoryPlaylist(unsaved);
+        try ex.removeHistorySession(unsaved);
         try expectHistoryNames(&ex, &.{ "HISTORY 002", "HISTORY 003" });
         try ex.save();
     }
@@ -4050,15 +4050,15 @@ test "history sessions can be renamed" {
         var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
-        first = try ex.createHistoryPlaylist("HISTORY 001");
-        second = try ex.createHistoryPlaylist("HISTORY 002");
+        first = try ex.createHistorySession("HISTORY 001");
+        second = try ex.createHistorySession("HISTORY 002");
         try ex.addTrackToHistory(first, track);
 
         // A session that never saved renames in place; the list keeps
         // its order.
-        try ex.renameHistoryPlaylist(first, "Friday");
+        try ex.renameHistorySession(first, "Friday");
         try expectHistoryNames(&ex, &.{ "Friday", "HISTORY 002" });
-        try testing.expectError(error.UnknownForeignKey, ex.renameHistoryPlaylist(.fromInt(999), "x"));
+        try testing.expectError(error.UnknownForeignKey, ex.renameHistorySession(.fromInt(999), "x"));
         try ex.save();
     }
     {
@@ -4068,10 +4068,10 @@ test "history sessions can be renamed" {
 
         // A saved session renames too, and a rename queued for a session
         // removed before the save goes with it.
-        try ex.renameHistoryPlaylist(first, "A much longer session name");
-        try ex.renameHistoryPlaylist(second, "Doomed");
+        try ex.renameHistorySession(first, "A much longer session name");
+        try ex.renameHistorySession(second, "Doomed");
         try expectHistoryNames(&ex, &.{ "A much longer session name", "Doomed" });
-        try ex.removeHistoryPlaylist(second);
+        try ex.removeHistorySession(second);
         try ex.save();
     }
     {
@@ -4110,20 +4110,20 @@ test "OL-only roots rename history sessions" {
     {
         var ex = try device_export.DeviceExport.open(alloc, io, root);
         defer ex.deinit();
-        first = try ex.createHistoryPlaylist("HISTORY 001");
-        second = try ex.createHistoryPlaylist("HISTORY 002");
+        first = try ex.createHistorySession("HISTORY 001");
+        second = try ex.createHistorySession("HISTORY 002");
         try ex.addTrackToHistory(first, track);
-        try ex.renameHistoryPlaylist(second, "Unsaved rename");
+        try ex.renameHistorySession(second, "Unsaved rename");
         try expectHistoryNames(&ex, &.{ "HISTORY 001", "Unsaved rename" });
         try ex.save();
     }
     {
         var ex = try device_export.DeviceExport.open(alloc, io, root);
         defer ex.deinit();
-        try ex.renameHistoryPlaylist(first, "Friday");
-        try ex.renameHistoryPlaylist(first, "Saturday");
+        try ex.renameHistorySession(first, "Friday");
+        try ex.renameHistorySession(first, "Saturday");
         try expectHistoryNames(&ex, &.{ "Saturday", "Unsaved rename" });
-        try testing.expectError(error.UnknownForeignKey, ex.renameHistoryPlaylist(.fromInt(999), "x"));
+        try testing.expectError(error.UnknownForeignKey, ex.renameHistorySession(.fromInt(999), "x"));
         try ex.save();
     }
     var ex = try device_export.DeviceExport.open(alloc, io, root);
@@ -4149,8 +4149,8 @@ test "OL-only roots remove history sessions" {
     {
         var ex = try device_export.DeviceExport.open(alloc, io, root);
         defer ex.deinit();
-        first = try ex.createHistoryPlaylist("HISTORY 001");
-        second = try ex.createHistoryPlaylist("HISTORY 002");
+        first = try ex.createHistorySession("HISTORY 001");
+        second = try ex.createHistorySession("HISTORY 002");
         try ex.addTrackToHistory(first, track);
         try ex.addTrackToHistory(second, track);
         try ex.save();
@@ -4158,15 +4158,15 @@ test "OL-only roots remove history sessions" {
     {
         var ex = try device_export.DeviceExport.open(alloc, io, root);
         defer ex.deinit();
-        try ex.removeHistoryPlaylist(first);
+        try ex.removeHistorySession(first);
         try expectHistoryNames(&ex, &.{"HISTORY 002"});
         try expectHistoryTracks(&ex, first, &.{});
         try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(first, track));
-        try testing.expectError(error.UnknownForeignKey, ex.removeHistoryPlaylist(first));
+        try testing.expectError(error.UnknownForeignKey, ex.removeHistorySession(first));
 
-        const unsaved = try ex.createHistoryPlaylist("HISTORY 003");
+        const unsaved = try ex.createHistorySession("HISTORY 003");
         try ex.addTrackToHistory(unsaved, track);
-        try ex.removeHistoryPlaylist(unsaved);
+        try ex.removeHistorySession(unsaved);
         try expectHistoryNames(&ex, &.{"HISTORY 002"});
         try expectHistoryTracks(&ex, unsaved, &.{});
         try ex.save();
@@ -4197,14 +4197,14 @@ test "OL-only roots round-trip history" {
     // The fixture db carries no history rows: the reads start empty and
     // the first session id mints at 1.
     {
-        var list = try ex.historyPlaylists();
+        var list = try ex.historySessions();
         defer list.deinit();
         try testing.expectEqual(@as(usize, 0), list.sessions.len);
     }
     // Keys validate against the OL rows: a session that does not exist,
     // a track that does not either.
     try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(.fromInt(1), .fromInt(1)));
-    const session = try ex.createHistoryPlaylist("HISTORY 001");
+    const session = try ex.createHistorySession("HISTORY 001");
     try testing.expectEqual(device_export.HistoryId.fromInt(1), session);
     try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(session, .fromInt(999)));
 
@@ -4215,7 +4215,7 @@ test "OL-only roots round-trip history" {
     var ex2 = try device_export.DeviceExport.open(alloc, io, root);
     defer ex2.deinit();
     {
-        var list = try ex2.historyPlaylists();
+        var list = try ex2.historySessions();
         defer list.deinit();
         try testing.expectEqual(@as(usize, 1), list.sessions.len);
         try testing.expectEqual(session, list.sessions[0].id);
@@ -4227,7 +4227,7 @@ test "OL-only roots round-trip history" {
 
     // A further session appends past the first, numbered by the OL
     // side's sibling ordinal.
-    const second = try ex2.createHistoryPlaylist("HISTORY 002");
+    const second = try ex2.createHistorySession("HISTORY 002");
     try testing.expectEqual(device_export.HistoryId.fromInt(2), second);
     try ex2.addTrackToHistory(second, .fromInt(2));
     try ex2.save();
@@ -4235,7 +4235,7 @@ test "OL-only roots round-trip history" {
     var ex3 = try device_export.DeviceExport.open(alloc, io, root);
     defer ex3.deinit();
     {
-        var list = try ex3.historyPlaylists();
+        var list = try ex3.historySessions();
         defer list.deinit();
         try testing.expectEqual(@as(usize, 2), list.sessions.len);
         try testing.expectEqualStrings("HISTORY 002", list.sessions[1].name);
@@ -4586,13 +4586,13 @@ test "a PIONEER-only root carries no database" {
         error.DatabaseNotFound,
         ex.playlistTrackIds(alloc, .fromInt(1)),
     );
-    try testing.expectError(error.DatabaseNotFound, ex.historyPlaylists());
+    try testing.expectError(error.DatabaseNotFound, ex.historySessions());
     try testing.expectError(error.DatabaseNotFound, ex.addTrack(.{ .title = "t" }));
     try testing.expectError(error.DatabaseNotFound, ex.updateTrack(.fromInt(1), .{ .title = "t" }));
     try testing.expectError(error.DatabaseNotFound, ex.removeTrack(.fromInt(1), .{}));
     try testing.expectError(error.DatabaseNotFound, ex.createPlaylist("p", .root));
     try testing.expectError(error.DatabaseNotFound, ex.addTrackToPlaylist(.fromInt(1), .fromInt(1)));
-    try testing.expectError(error.DatabaseNotFound, ex.createHistoryPlaylist("HISTORY 001"));
+    try testing.expectError(error.DatabaseNotFound, ex.createHistorySession("HISTORY 001"));
     try testing.expectError(error.DatabaseNotFound, ex.addTagsToTrack(.fromInt(1), .fromInt(1), &.{"x"}));
     // Nothing database-side can be pending, so a no-op save lands
     // exactly what it has: nothing.
@@ -6414,7 +6414,7 @@ test "OL-only roots read unsaved writes back" {
     const folder = try ex.createPlaylistFolder("Fresh folder", .root);
     const playlist = try ex.createPlaylist("Fresh list", folder);
     try ex.addTrackToPlaylist(playlist, added.id);
-    const session = try ex.createHistoryPlaylist("HISTORY 900");
+    const session = try ex.createHistorySession("HISTORY 900");
     try ex.addTrackToHistory(session, added.id);
 
     // Before and after the save, the reads agree.
@@ -6468,7 +6468,7 @@ test "OL-only roots read unsaved writes back" {
         defer alloc.free(entries);
         try testing.expectEqualSlices(device_export.TrackId, &.{added.id}, entries);
 
-        var sessions = try ex.historyPlaylists();
+        var sessions = try ex.historySessions();
         defer sessions.deinit();
         var has_session = false;
         for (sessions.sessions) |s| {

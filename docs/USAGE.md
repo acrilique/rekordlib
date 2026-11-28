@@ -165,11 +165,11 @@ Players record what was played: `export.pdb` keeps one history playlist per sess
 // Log a session: create it, then append tracks in play order. Entry
 // positions are assigned for you — dense from 1, continuing across
 // save and reopen.
-const session = try ex.createHistoryPlaylist("HISTORY 001");
+const session = try ex.createHistorySession("HISTORY 001");
 try ex.addTrackToHistory(session, track.id);
 
 // Read it back: the sessions, then each one's tracks in play order.
-var list = try ex.historyPlaylists();
+var list = try ex.historySessions();
 defer list.deinit();
 for (list.sessions) |s| {
     const played = try ex.historyTrackIds(alloc, s.id);
@@ -180,7 +180,7 @@ for (list.sessions) |s| {
 
 `trackById` turns each returned id into a track record, the same shape `trackByPath` returns; `playlistTrackIds` ids resolve the same way.
 
-`renameHistoryPlaylist` renames a session, keeping its id and entries. `removeHistoryPlaylist` removes a session with its entries; the tracks stay in the export.
+`renameHistorySession` renames a session, keeping its id and entries. `removeHistorySession` removes a session with its entries; the tracks stay in the export.
 
 `addTrackToHistory` validates both keys (`UnknownForeignKey` for a session or track the export does not carry) and does not deduplicate: recording the same track twice stacks two entries, like a real play log.
 

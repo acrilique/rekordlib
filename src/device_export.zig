@@ -618,7 +618,9 @@ const track_unknown5: u16 = 41;
 /// A play-history session's identity in the export: the pdb
 /// [HistoryPlaylist](#rekordlib.pdb.HistoryPlaylist) row's id, or the
 /// OneLibrary `history` row's id on an OL-only export. Rekordbox keeps
-/// the two equal where both databases exist.
+/// the two equal where both databases exist. Unrelated to the pdb's
+/// [History](#rekordlib.pdb.History) table, which logs synchronizations
+/// and which this handle does not model.
 pub const HistoryId = enum(u32) {
     _,
 
@@ -917,7 +919,7 @@ pub const MoveTagError = TagEditError || error{DuplicateName};
 pub const HistoryError = PlaylistError;
 
 /// Error of
-/// [DeviceExport.removeHistoryPlaylist](#rekordlib.device_export.DeviceExport.removeHistoryPlaylist):
+/// [DeviceExport.removeHistorySession](#rekordlib.device_export.DeviceExport.removeHistorySession):
 /// the [HistoryError](#rekordlib.device_export.HistoryError) reasons,
 /// plus the row removals.
 pub const HistoryEditError = HistoryError || pdb.Database.RemoveRowError;
@@ -1897,7 +1899,7 @@ pub const DeviceExport = struct {
     /// created in — or, on an OL-only export, in the `sequenceNo` order
     /// of its `history` rows. The caller owns the list.
     /// Entries come through [historyTrackIds](#rekordlib.device_export.DeviceExport.historyTrackIds).
-    pub fn historyPlaylists(
+    pub fn historySessions(
         e: *DeviceExport,
     ) (OpenPdbError || PlaylistTreeError || OpenOLError || error{DatabaseNotFound})!HistoryList {
         return switch (try e.readStore()) {
@@ -4648,19 +4650,19 @@ pub const DeviceExport = struct {
     /// Creates a play-history session and returns its id. The session
     /// mirrors into the OneLibrary `history` table when the export carries
     /// one; an OL-only export creates it there directly.
-    pub fn createHistoryPlaylist(
+    pub fn createHistorySession(
         e: *DeviceExport,
         name: []const u8,
     ) HistoryError!HistoryId {
         return @fromBackingInt(@intCast(switch (try e.mutationStore()) {
-            .pdb => |db| try e.createHistoryPlaylistPdb(db, name),
-            .ol => |store| try createHistoryPlaylistOl(store, name),
+            .pdb => |db| try e.createHistorySessionPdb(db, name),
+            .ol => |store| try createHistorySessionOl(store, name),
         }));
     }
 
-    /// The pdb-backed body of [createHistoryPlaylist](#rekordlib.device_export.DeviceExport.createHistoryPlaylist).
+    /// The pdb-backed body of [createHistorySession](#rekordlib.device_export.DeviceExport.createHistorySession).
     /// A failed call may burn an id but leaves the export untouched.
-    fn createHistoryPlaylistPdb(
+    fn createHistorySessionPdb(
         e: *DeviceExport,
         db: *pdb.Database,
         name: []const u8,
@@ -4767,7 +4769,7 @@ pub const DeviceExport = struct {
     /// `UnknownForeignKey`. Names are not checked against each other.
     /// The OneLibrary `history` row follows: mirrored when the export
     /// carries both databases, renamed outright on an OL-only export.
-    pub fn renameHistoryPlaylist(
+    pub fn renameHistorySession(
         e: *DeviceExport,
         history: HistoryId,
         name: []const u8,
@@ -4816,7 +4818,7 @@ pub const DeviceExport = struct {
     /// `UnknownForeignKey`. The id is not reused within the session.
     /// The OneLibrary `history` rows follow: mirrored when the export
     /// carries both databases, removed outright on an OL-only export.
-    pub fn removeHistoryPlaylist(e: *DeviceExport, history: HistoryId) HistoryEditError!void {
+    pub fn removeHistorySession(e: *DeviceExport, history: HistoryId) HistoryEditError!void {
         const id = history.int();
         switch (try e.mutationStore()) {
             .pdb => |db| {
@@ -5941,7 +5943,7 @@ pub const HistorySession = struct {
 pub const HistoryList = struct {
     arena: *std.heap.ArenaAllocator,
     /// The sessions, in the order
-    /// [DeviceExport.historyPlaylists](#rekordlib.device_export.DeviceExport.historyPlaylists)
+    /// [DeviceExport.historySessions](#rekordlib.device_export.DeviceExport.historySessions)
     /// documents.
     sessions: []HistorySession,
 
@@ -6202,7 +6204,7 @@ fn olSiblingBefore(_: void, a: *const onelibrary.Playlist, b: *const onelibrary.
     return a.sequenceNo.? < b.sequenceNo.?;
 }
 
-/// The pdb body of [historyPlaylists](#rekordlib.device_export.DeviceExport.historyPlaylists). A name
+/// The pdb body of [historySessions](#rekordlib.device_export.DeviceExport.historySessions). A name
 /// with an invalid encoding reads as empty.
 fn getHistoryPlaylistsDb(
     alloc: std.mem.Allocator,
@@ -6237,7 +6239,7 @@ fn getHistoryPlaylistsDb(
     return .{ .arena = arena, .sessions = try sessions.toOwnedSlice(a) };
 }
 
-/// The OL-only body of [historyPlaylists](#rekordlib.device_export.DeviceExport.historyPlaylists):
+/// The OL-only body of [historySessions](#rekordlib.device_export.DeviceExport.historySessions):
 /// `history` rows in `sequenceNo` order, NULLs last — the disk rows,
 /// minus the ones the store queued for deletion, a queued update
 /// standing in for its row, plus the store's pending ones. Rows whose
@@ -8279,9 +8281,9 @@ fn mirrorHistoryRow(
     gop.value_ptr.* = sequence_mint;
 }
 
-/// The OL-only body of [createHistoryPlaylist](#rekordlib.device_export.DeviceExport.createHistoryPlaylist):
+/// The OL-only body of [createHistorySession](#rekordlib.device_export.DeviceExport.createHistorySession):
 /// mints the id in the u32 space.
-fn createHistoryPlaylistOl(store: *OlStore, name: []const u8) PlaylistError!u32 {
+fn createHistorySessionOl(store: *OlStore, name: []const u8) PlaylistError!u32 {
     const id = try store.next_history_id.mint();
     try mirrorHistoryRow(store, name, id);
     return id;
