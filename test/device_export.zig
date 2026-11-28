@@ -2562,6 +2562,121 @@ test "tags and categories can be moved among their siblings" {
     }
 }
 
+/// Expects each category's tag positions to be dense: 0..n-1, none
+/// shared.
+fn expectDenseTagPositions(tags: []const *pdb.TagOrCategory) !void {
+    for (tags) |tag_row| {
+        if (tag_row.raw_is_category != 0) continue;
+        var siblings: u32 = 0;
+        for (tags) |other| {
+            if (other.raw_is_category != 0 or other.parent_id != tag_row.parent_id) continue;
+            siblings += 1;
+            if (other.id != tag_row.id) try testing.expect(other.position != tag_row.position);
+        }
+        try testing.expect(tag_row.position < siblings);
+    }
+}
+
+test "tags can be moved to another category" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var track: device_export.TrackId = undefined;
+    var warm: device_export.TagId = undefined;
+    var high: device_export.TagId = undefined;
+    {
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        defer ex.deinit();
+        track = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
+        const mood = try ex.getOrCreateTagCategory("Mood");
+        const energy = try ex.getOrCreateTagCategory("Energy");
+        try ex.addTagsToTrack(track, mood, &.{ "Dark", "Warm", "Hazy" });
+        try ex.addTagsToTrack(track, energy, &.{ "High", "Low" });
+        _ = try ex.getOrCreateTag(energy, "Hazy");
+        warm = try tagIdOf(&ex, "Warm");
+        high = try tagIdOf(&ex, "High");
+
+        // Rows that never saved move, both categories closing ranks.
+        try ex.moveTagToCategory(warm, energy, 1);
+        try expectTagOrder(&ex, &.{
+            .{ .name = "Mood", .labels = &.{ "Dark", "Hazy" } },
+            .{ .name = "Energy", .labels = &.{ "High", "Warm", "Low", "Hazy" } },
+        });
+        // A new tag lands after the one that moved in.
+        _ = try ex.getOrCreateTag(energy, "Peak");
+
+        try testing.expectError(error.UnknownForeignKey, ex.moveTagToCategory(.fromInt(999), mood, 0));
+        try testing.expectError(error.UnknownForeignKey, ex.moveTagToCategory(warm, .fromInt(999), 0));
+        // A category is not a tag, nor a tag a category.
+        try testing.expectError(error.UnknownForeignKey, ex.moveTagToCategory(mood, energy, 0));
+        try testing.expectError(error.UnknownForeignKey, ex.moveTagToCategory(warm, high, 0));
+        // Energy already has a "Hazy"; the first in tree order is Mood's.
+        const mood_hazy = try tagIdOf(&ex, "Hazy");
+        try testing.expectError(error.DuplicateName, ex.moveTagToCategory(mood_hazy, energy, 0));
+
+        // The label index followed: the old category's name is free
+        // again, the new one's is taken.
+        try testing.expectEqual(warm, try ex.getOrCreateTag(energy, "Warm"));
+        try testing.expect(warm != try ex.getOrCreateTag(mood, "Warm"));
+        try ex.save();
+    }
+    {
+        var ext = try openSavedExtDb(&tmp, io, alloc);
+        defer ext.deinit();
+        var rows = try collectExtRows(alloc, &ext);
+        defer rows.deinit(alloc);
+        try expectDenseTagPositions(rows.tags.items);
+    }
+    {
+        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        defer ex.deinit();
+        try expectTagOrder(&ex, &.{
+            .{ .name = "Mood", .labels = &.{ "Dark", "Hazy", "Warm" } },
+            .{ .name = "Energy", .labels = &.{ "High", "Warm", "Low", "Hazy", "Peak" } },
+        });
+        // The tag kept its id and its track.
+        const carried = try ex.trackTagIds(alloc, track);
+        defer alloc.free(carried);
+        try testing.expect(std.mem.indexOfScalar(device_export.TagId, carried, warm) != null);
+
+        // Saved rows move too; the category it already has is a plain
+        // reorder, and a position past the end appends.
+        const mood = try ex.getOrCreateTagCategory("Mood");
+        try ex.moveTagToCategory(high, mood, 99);
+        try ex.moveTagToCategory(high, mood, 0);
+        // New tags land at the end of either category.
+        try ex.addTagsToTrack(track, mood, &.{"Late"});
+        _ = try ex.getOrCreateTag(try ex.getOrCreateTagCategory("Energy"), "Top");
+        try ex.save();
+    }
+    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    defer ex.deinit();
+    try expectTagOrder(&ex, &.{
+        .{ .name = "Mood", .labels = &.{ "High", "Dark", "Hazy", "Warm", "Late" } },
+        .{ .name = "Energy", .labels = &.{ "Warm", "Low", "Hazy", "Peak", "Top" } },
+    });
+
+    // The OneLibrary tree carries the same parents and positions.
+    var ext = try openSavedExtDb(&tmp, io, alloc);
+    defer ext.deinit();
+    var rows = try collectExtRows(alloc, &ext);
+    defer rows.deinit(alloc);
+    try expectDenseTagPositions(rows.tags.items);
+    if (onelibrary.mode == .off) return;
+    const lib = (try ex.openOneLibrary()).?;
+    try testing.expectEqual(rows.tags.items.len, lib.my_tags.len);
+    for (rows.tags.items) |tag_row| {
+        const mirrored = lib.byId(onelibrary.MyTag, tag_row.id).?;
+        try testing.expectEqual(@as(i64, tag_row.position), mirrored.sequenceNo.?);
+        try testing.expectEqual(@as(i64, tag_row.parent_id), mirrored.myTag_id_parent.?);
+    }
+}
+
 test "tag reads list categories, tags, and a track's tags" {
     const alloc = testing.allocator;
     const io = testing.io;

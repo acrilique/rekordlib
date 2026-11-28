@@ -906,6 +906,13 @@ pub const TagEditError = TagError || pdb.Database.RemoveRowError;
 /// category, already carries the name.
 pub const RenameTagError = TagEditError || error{DuplicateName};
 
+/// Error of
+/// [DeviceExport.moveTagToCategory](#rekordlib.device_export.DeviceExport.moveTagToCategory):
+/// the [TagEditError](#rekordlib.device_export.TagEditError) reasons, or
+/// `DuplicateName` — the destination category already has a tag of that
+/// label.
+pub const MoveTagError = TagEditError || error{DuplicateName};
+
 /// The play-history methods fail for the same reasons as the playlist ones.
 pub const HistoryError = PlaylistError;
 
@@ -5110,7 +5117,9 @@ pub const DeviceExport = struct {
     /// Moves a tag among the tags of its category, or a category among
     /// the categories, to `position` — counted from 0 among the other
     /// siblings; a position past the end appends. A tag stays in its
-    /// category. `tag` must name an existing tag or category, else
+    /// category
+    /// ([moveTagToCategory](#rekordlib.device_export.DeviceExport.moveTagToCategory)
+    /// changes it). `tag` must name an existing tag or category, else
     /// `UnknownForeignKey`. The siblings renumber densely. The
     /// OneLibrary `myTag` rows follow.
     pub fn moveTag(e: *DeviceExport, tag: TagId, position: usize) TagEditError!void {
@@ -5131,18 +5140,115 @@ pub const DeviceExport = struct {
             if (!is_category and row.parent_id != target.parent_id) continue;
             try siblings.append(e.alloc, row);
         }
-        // Stable, so rows sharing a position keep their row order.
-        std.sort.insertion(*pdb.TagOrCategory, siblings.items, {}, struct {
-            fn before(_: void, lhs: *pdb.TagOrCategory, rhs: *pdb.TagOrCategory) bool {
-                return lhs.position < rhs.position;
-            }
-        }.before);
+        sortTagsByPosition(siblings.items);
         try siblings.insert(e.alloc, @min(position, siblings.items.len), target);
         if (!is_category)
             try state.tag_leaf_counts.ensureUnusedCapacity(state.arena.allocator(), 1);
 
+        try e.renumberTags(siblings.items);
+        const next: IdMint(u32) = .{ .next = @intCast(siblings.items.len) };
+        if (is_category) {
+            state.next_category_position = next;
+        } else {
+            state.tag_leaf_counts.putAssumeCapacity(target.parent_id, next);
+        }
+    }
+
+    /// Moves a tag under `category` — which may be the one it already
+    /// has, making this
+    /// [moveTag](#rekordlib.device_export.DeviceExport.moveTag) — at
+    /// `position` among that category's other tags, counted from 0; a
+    /// position past the end appends. The tag keeps its id and the
+    /// tracks carrying it. `tag` must name an existing tag and
+    /// `category` an existing category, else `UnknownForeignKey`; a tag
+    /// cannot move into a category that already has one of its label
+    /// (`DuplicateName`). The tags of both categories renumber densely.
+    /// The OneLibrary `myTag` rows follow.
+    pub fn moveTagToCategory(
+        e: *DeviceExport,
+        tag: TagId,
+        category: TagId,
+        position: usize,
+    ) MoveTagError!void {
+        const id = tag.int();
+        const category_id = category.int();
+        const state = try e.tagStateMut();
+        try e.primeOlStore();
+        try e.ensureExtLoaded();
+        if (e.ext_pdb_state != .loaded) return error.UnknownForeignKey;
+        const db = &e.ext_pdb_state.loaded;
+        const target = (try findTagRow(db, id)) orelse return error.UnknownForeignKey;
+        if (target.raw_is_category != 0) return error.UnknownForeignKey;
+        if (!state.tag_categories.contains(category_id)) return error.UnknownForeignKey;
+        const old_category = target.parent_id;
+        if (old_category == category_id) return e.moveTag(tag, position);
+
+        const label = try decodeOrSkip(target.offsets.inner.name, e.alloc);
+        defer if (label) |l| e.alloc.free(l);
+        if (label) |l| {
+            if (state.tags_by_key.contains(.{ .category_id = category_id, .label = l }))
+                return error.DuplicateName;
+        }
+
+        var left = std.ArrayList(*pdb.TagOrCategory).empty;
+        defer left.deinit(e.alloc);
+        var joined = std.ArrayList(*pdb.TagOrCategory).empty;
+        defer joined.deinit(e.alloc);
+        var it = try db.rowsOf(pdb.TagOrCategory);
+        while (try it.next()) |row| {
+            if (row.id == id or row.raw_is_category != 0) continue;
+            if (row.parent_id == old_category) try left.append(e.alloc, row);
+            if (row.parent_id == category_id) try joined.append(e.alloc, row);
+        }
+        sortTagsByPosition(left.items);
+        sortTagsByPosition(joined.items);
+        try joined.insert(e.alloc, @min(position, joined.items.len), target);
+
+        const sa = state.arena.allocator();
+        const owned_label: ?[]const u8 = if (label) |l| try sa.dupe(u8, l) else null;
+        try state.tags_by_key.ensureUnusedCapacity(sa, 1);
+        try state.tag_leaf_counts.ensureUnusedCapacity(sa, 2);
+
+        target.parent_id = category_id;
+        // Out of range, so the renumbering below always visits the row
+        // and its OneLibrary counterpart.
+        target.position = std.math.maxInt(u32);
+        e.ext_dirty = true;
+        if (try e.olStore()) |store| {
+            if (try e.olMyTagRowMut(store, id)) |ol_row| ol_row.myTag_id_parent = category_id;
+        }
+        try e.renumberTags(left.items);
+        try e.renumberTags(joined.items);
+
+        if (label) |l| {
+            const old_key = TagKey{ .category_id = old_category, .label = l };
+            if (state.tags_by_key.get(old_key)) |mapped| {
+                if (mapped == id) _ = state.tags_by_key.remove(old_key);
+            }
+            state.tags_by_key.putAssumeCapacity(
+                .{ .category_id = category_id, .label = owned_label.? },
+                id,
+            );
+        }
+        state.tag_leaf_counts.putAssumeCapacity(old_category, .{ .next = @intCast(left.items.len) });
+        state.tag_leaf_counts.putAssumeCapacity(category_id, .{ .next = @intCast(joined.items.len) });
+    }
+
+    /// Orders sibling tag rows by position. Stable, so rows sharing a
+    /// position keep their row order.
+    fn sortTagsByPosition(rows: []*pdb.TagOrCategory) void {
+        std.sort.insertion(*pdb.TagOrCategory, rows, {}, struct {
+            fn before(_: void, lhs: *pdb.TagOrCategory, rhs: *pdb.TagOrCategory) bool {
+                return lhs.position < rhs.position;
+            }
+        }.before);
+    }
+
+    /// Gives sibling tag rows the dense positions of their order in
+    /// `rows`, the OneLibrary `myTag` rows following.
+    fn renumberTags(e: *DeviceExport, rows: []const *pdb.TagOrCategory) OlMirrorError!void {
         const store = try e.olStore();
-        for (siblings.items, 0..) |row, i| {
+        for (rows, 0..) |row, i| {
             const ordinal: u32 = @intCast(i);
             if (row.position == ordinal) continue;
             row.position = ordinal;
@@ -5150,12 +5256,6 @@ pub const DeviceExport = struct {
             if (store) |st| {
                 if (try e.olMyTagRowMut(st, row.id)) |ol_row| ol_row.sequenceNo = ordinal;
             }
-        }
-        const next: IdMint(u32) = .{ .next = @intCast(siblings.items.len) };
-        if (is_category) {
-            state.next_category_position = next;
-        } else {
-            state.tag_leaf_counts.putAssumeCapacity(target.parent_id, next);
         }
     }
 

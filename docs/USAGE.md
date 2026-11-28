@@ -151,7 +151,7 @@ const tag_ids = try ex.trackTagIds(alloc, track.id);
 defer alloc.free(tag_ids);
 ```
 
-`renameTag` renames a tag or a category, keeping its id and the tracks that carry it; a tag cannot take a name already used in its category (`DuplicateName`). `removeTagsFromTrack` takes tags off a track again, by the ids `trackTagIds` returns; the tags themselves stay in the tree. `moveTag` reorders a tag within its category, or a category among the categories. `removeTag` removes a tag from the tree and from every track, or a category with all of its tags.
+`renameTag` renames a tag or a category, keeping its id and the tracks that carry it; a tag cannot take a name already used in its category (`DuplicateName`). `removeTagsFromTrack` takes tags off a track again, by the ids `trackTagIds` returns; the tags themselves stay in the tree. `moveTag` reorders a tag within its category, or a category among the categories. `moveTagToCategory` moves a tag under another category at a given position, keeping its id and its tracks; the destination cannot already have a tag of that label (`DuplicateName`). `removeTag` removes a tag from the tree and from every track, or a category with all of its tags.
 
 Reading tags never makes `save` write `exportExt.pdb`.
 
