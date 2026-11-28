@@ -1061,13 +1061,12 @@ pub const TrackPatch = struct {
     /// `ANLZ0000` siblings are replaced wholesale at the next
     /// [save](#rekordlib.device_export.DeviceExport.save): each one the
     /// new analysis carries data for is rewritten, each one it does not
-    /// is deleted, and nothing of the old files survives — including
-    /// sections Rekordbox wrote that
-    /// [Analysis](#rekordlib.anlz.Analysis) cannot express (the second
-    /// cue list, `PVBR`, `PQT2`). `analyze_path` is set when the track
-    /// had none. Combined with `file_path`, the new analysis lands at
-    /// the new path. The OL `analysisDataUpdateCount` is the caller's to
-    /// bump through `analysis_data_update_count`.
+    /// is deleted, and nothing of the old files survives — a section
+    /// the new [Analysis](#rekordlib.anlz.Analysis) leaves null (say
+    /// Rekordbox's `PVBR` or `PQT2`) is gone. `analyze_path` is set when
+    /// the track had none. Combined with `file_path`, the new analysis
+    /// lands at the new path. The OL `analysisDataUpdateCount` is the
+    /// caller's to bump through `analysis_data_update_count`.
     analysis: ?*const anlz.Analysis = null,
     artwork_device_path: ?[]const u8 = null,
     tempo: ?f32 = null,
@@ -3373,13 +3372,9 @@ pub const DeviceExport = struct {
     }
 
     /// Serializes the `ANLZ0000` images `analysis` asks for, for the
-    /// track at `file_path`:
-    /// `.DAT` only when it carries a section beyond the leading path,
-    /// `.EXT` when the
-    /// extended-cue list is non-empty or any of its optional column
-    /// groups is present (present-but-empty writes the file; null skips
-    /// it), `.2EX` when any 3-band group or the scales section is
-    /// present. Tracks without analysis queue nothing.
+    /// track at `file_path`, each paired with the host path it lands at
+    /// (see [serializeAnalysis](#rekordlib.anlz.serializeAnalysis) for
+    /// which siblings come out). Tracks without analysis queue nothing.
     fn buildAnlzFiles(
         e: *DeviceExport,
         file_path: []const u8,
@@ -3388,131 +3383,20 @@ pub const DeviceExport = struct {
         const input = analysis orelse return .{ null, null, null };
         const a = e.alloc;
 
-        // Every analysis file starts with a PPTH section naming the
-        // audio file; the three siblings share it.
-        const path_str = try anlz.LenPrefixedWideString.fromUtf8(a, file_path);
-        defer a.free(path_str.raw);
-        const path_section = anlz.Content{ .path = .{ .path = path_str } };
+        var images = try anlz.serializeAnalysis(a, input, file_path);
+        errdefer images.deinit(a);
 
         var files: [3]?PendingAnlz = .{ null, null, null };
-        errdefer for (&files) |*slot| {
-            if (slot.*) |*file| file.deinit(a);
+        errdefer for (&files) |slot| {
+            if (slot) |file| a.free(file.path);
         };
-
-        // `.DAT`: beats, plain cues, and the mono previews.
-        files[0] = try e.serializeAnlzGroup(file_path, .dat, &.{
-            path_section,
-            if (input.beats.len > 0)
-                anlz.Content{ .beat_grid = .{ .beats = input.beats } }
-            else
-                null,
-            if (input.cues.len > 0)
-                anlz.Content{ .cue_list = .{
-                    .list_type = input.cue_list_type,
-                    .cues = input.cues,
-                } }
-            else
-                null,
-            if (input.preview_mono.len > 0)
-                anlz.Content{ .waveform_preview = .{ .data = input.preview_mono } }
-            else
-                null,
-            if (input.tiny_preview.len > 0)
-                anlz.Content{ .tiny_waveform_preview = .{ .data = input.tiny_preview } }
-            else
-                null,
-        });
-
-        // `.EXT`: extended cues plus the optional column groups.
-        files[1] = try e.serializeAnlzGroup(file_path, .ext, &.{
-            path_section,
-            if (input.cues_extended.len > 0)
-                anlz.Content{ .extended_cue_list = .{
-                    .list_type = input.cue_list_type,
-                    .cues = input.cues_extended,
-                } }
-            else
-                null,
-            if (input.detail_mono) |cols|
-                anlz.Content{ .waveform_detail = .{ .data = cols } }
-            else
-                null,
-            if (input.color_preview) |cols|
-                anlz.Content{ .waveform_color_preview = .{ .data = cols } }
-            else
-                null,
-            if (input.color_detail) |cols|
-                anlz.Content{ .waveform_color_detail = .{ .data = cols } }
-            else
-                null,
-        });
-
-        // `.2EX`: the 3-band groups. The writer emits the detail stream
-        // before the fixed preview and closes with the scales section.
-        files[2] = try e.serializeAnlzGroup(file_path, .two_ex, &.{
-            path_section,
-            if (input.band3_detail) |cols|
-                anlz.Content{ .waveform_3band_detail = .{ .data = cols } }
-            else
-                null,
-            if (input.band3_preview) |cols|
-                anlz.Content{ .waveform_3band_preview = .{ .data = cols } }
-            else
-                null,
-            if (input.band3_scales) |scales|
-                anlz.Content{ .waveform_3band_scales = .{ .scales = scales } }
-            else
-                null,
-        });
-
+        if (images.dat) |image|
+            files[0] = .{ .path = try e.layout.anlzDatFile(a, file_path), .image = image };
+        if (images.ext) |image|
+            files[1] = .{ .path = try e.layout.anlzExtFile(a, file_path), .image = image };
+        if (images.two_ex) |image|
+            files[2] = .{ .path = try e.layout.anlz2exFile(a, file_path), .image = image };
         return files;
-    }
-
-    /// Serializes the non-null `sections` into one sibling's image,
-    /// paired with the host path it lands at. If only the path section
-    /// is present, the sibling carries no data and nothing is queued.
-    fn serializeAnlzGroup(
-        e: *DeviceExport,
-        file_path: []const u8,
-        sibling: AnlzSibling,
-        sections: []const ?anlz.Content,
-    ) AddTrackError!?PendingAnlz {
-        var n: usize = 0;
-        for (sections) |section| {
-            if (section != null) n += 1;
-        }
-        if (n <= 1) return null;
-
-        var compact: [5]anlz.Content = undefined;
-        var i: usize = 0;
-        for (sections) |section| {
-            if (section) |content| {
-                compact[i] = content;
-                i += 1;
-            }
-        }
-        return try e.serializeAnlz(file_path, sibling, compact[0..n]);
-    }
-
-    /// Which `ANLZ0000` sibling a serialized image is.
-    const AnlzSibling = enum { dat, ext, two_ex };
-
-    /// Serializes `sections` into the image for `sibling` of `file_path`,
-    /// paired with the host path it will land at.
-    fn serializeAnlz(
-        e: *DeviceExport,
-        file_path: []const u8,
-        sibling: AnlzSibling,
-        sections: []const anlz.Content,
-    ) AddTrackError!PendingAnlz {
-        const image = try anlz.serializeFile(e.alloc, &anlz.file_header_data, sections);
-        errdefer e.alloc.free(image);
-        const path = switch (sibling) {
-            .dat => try e.layout.anlzDatFile(e.alloc, file_path),
-            .ext => try e.layout.anlzExtFile(e.alloc, file_path),
-            .two_ex => try e.layout.anlz2exFile(e.alloc, file_path),
-        };
-        return .{ .path = path, .image = image };
     }
 
     /// The Track row of `id`, or null when the export carries none. The

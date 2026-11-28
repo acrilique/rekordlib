@@ -2046,7 +2046,6 @@ test "add track with analysis writes anlz files" {
     }};
     const input = anlz.Analysis{
         .beats = &beats,
-        .cue_list_type = .memory_cues,
         .preview_mono = &preview_mono,
         .color_preview = &color_preview,
     };
@@ -2131,7 +2130,6 @@ test "2EX sections follow the writer's order and carry the scales" {
     var band3_preview = [1]anlz.Waveform3BandColumn{.{ .energy_low = 1 }};
     var band3_detail = [1]anlz.Waveform3BandColumn{.{ .energy_high = 2 }};
     const input = anlz.Analysis{
-        .cue_list_type = .memory_cues,
         .preview_mono = &preview_mono,
         .band3_preview = &band3_preview,
         .band3_detail = &band3_detail,
@@ -5910,7 +5908,7 @@ test "a pending rename retargets queued analysis before the first save" {
     defer alloc.free(root);
 
     var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 12_800, .time = 0 }};
-    const input = anlz.Analysis{ .beats = &beats, .cue_list_type = .memory_cues };
+    const input = anlz.Analysis{ .beats = &beats };
 
     const first_path = "/Contents/test.mp3";
     const renamed_path = "/Contents/renamed.mp3";

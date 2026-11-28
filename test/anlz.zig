@@ -48,6 +48,12 @@ fn expectRoundtripBytes(alloc: std.mem.Allocator, input: []const u8) !void {
     try testing.expectEqualSlices(u8, input, output);
 }
 
+/// Checks that `sections` carry exactly `want`, in order.
+fn expectSectionKinds(want: []const anlz.Kind, sections: []const anlz.Content) !void {
+    try testing.expectEqual(want.len, sections.len);
+    for (want, sections) |kind, *section| try testing.expectEqual(kind, anlz.sectionKind(section));
+}
+
 /// Parses `input` and re-serializes it, for `testutil.expectFixturesRoundtrip`.
 fn roundtripAnlz(alloc: std.mem.Allocator, input: []const u8) ![]u8 {
     var parsed = try anlz.Anlz.parse(alloc, input);
@@ -1159,8 +1165,8 @@ test "column stats silence encodes the analyzer floors" {
 
 test "cue building point and loop" {
     // Port of rekordcrate's cue_building_point_and_loop: cues encode point
-    // vs loop, convert sample offsets to milliseconds, and pick the hot-cue
-    // list type when a hot cue is present.
+    // vs loop and convert sample offsets to milliseconds. Ours: hot and
+    // memory cues land in separate lists.
     const alloc = testing.allocator;
     const sr: u32 = 44_100;
     const cues = [_]anlz.CueInput{
@@ -1169,25 +1175,55 @@ test "cue building point and loop" {
     };
     const lists = try anlz.buildCues(alloc, &cues, sr);
     defer lists.deinit(alloc);
-    try testing.expectEqual(anlz.CueListType.hot_cues, lists.list_type);
-    try testing.expectEqual(@as(usize, 2), lists.cues.len);
-    try testing.expectEqual(@as(u32, 1000), lists.cues[0].time);
-    try testing.expectEqual(anlz.CueType.point, lists.cues[0].cue_type);
-    try testing.expectEqual(anlz.CueType.loop, lists.cues[1].cue_type);
-    try testing.expectEqual(@as(u32, 3000), lists.cues[1].loop_time);
+    try testing.expectEqual(@as(usize, 2), lists.hot.len);
+    try testing.expectEqual(@as(usize, 0), lists.memory.len);
+    try testing.expectEqual(@as(u32, 1000), lists.hot[0].time);
+    try testing.expectEqual(anlz.CueType.point, lists.hot[0].cue_type);
+    try testing.expectEqual(anlz.CueType.loop, lists.hot[1].cue_type);
+    try testing.expectEqual(@as(u32, 3000), lists.hot[1].loop_time);
     // A point cue ignores its `loop_end`... (none set here; the sentinel
     // holds).
-    try testing.expectEqual(@as(u32, 0xFFFF_FFFF), lists.cues[0].loop_time);
-    try testing.expectEqual(@as(usize, 2), lists.extended.len);
-    try testing.expectEqual([3]u8{ 255, 0, 0 }, lists.extended[0].hot_cue_color_rgb);
-    const label = try lists.extended[0].comment.utf8(alloc);
+    try testing.expectEqual(@as(u32, 0xFFFF_FFFF), lists.hot[0].loop_time);
+    try testing.expectEqual(@as(usize, 2), lists.hot_extended.len);
+    try testing.expectEqual(@as(usize, 0), lists.memory_extended.len);
+    try testing.expectEqual([3]u8{ 255, 0, 0 }, lists.hot_extended[0].hot_cue_color_rgb);
+    const label = try lists.hot_extended[0].comment.utf8(alloc);
     defer alloc.free(label);
     try testing.expectEqualStrings("Intro", label);
+}
 
-    // Memory-only cue lists keep the memory type.
-    const memory = try anlz.buildCues(alloc, &.{.{ .sample_offset = 44_100.0 }}, sr);
-    defer memory.deinit(alloc);
-    try testing.expectEqual(anlz.CueListType.memory_cues, memory.list_type);
+test "cue building files hot and memory cues apart" {
+    const alloc = testing.allocator;
+    const sr: u32 = 1000;
+    const cues = [_]anlz.CueInput{
+        .{ .sample_offset = 10.0, .label = "m1" },
+        .{ .hot_cue = 2, .sample_offset = 20.0, .label = "h2" },
+        .{ .sample_offset = 30.0, .label = "m2" },
+        .{ .hot_cue = 1, .sample_offset = 40.0, .label = "h1" },
+    };
+    const lists = try anlz.buildCues(alloc, &cues, sr);
+    defer lists.deinit(alloc);
+
+    try testing.expectEqual(@as(usize, 2), lists.hot.len);
+    try testing.expectEqual(@as(usize, 2), lists.memory.len);
+    try testing.expectEqual(@as(usize, 2), lists.hot_extended.len);
+    try testing.expectEqual(@as(usize, 2), lists.memory_extended.len);
+    // Input order holds within each list.
+    for ([_]u32{ 20, 40 }, [_]u32{ 2, 1 }, lists.hot, lists.hot_extended) |time, slot, plain, extended| {
+        try testing.expectEqual(time, plain.time);
+        try testing.expectEqual(slot, plain.hot_cue);
+        try testing.expectEqual(time, extended.time);
+        try testing.expectEqual(slot, extended.hot_cue);
+    }
+    for ([_]u32{ 10, 30 }, lists.memory, lists.memory_extended) |time, plain, extended| {
+        try testing.expectEqual(time, plain.time);
+        try testing.expectEqual(@as(u32, 0), plain.hot_cue);
+        try testing.expectEqual(time, extended.time);
+        try testing.expectEqual(@as(u32, 0), extended.hot_cue);
+    }
+    const label = try lists.memory_extended[1].comment.utf8(alloc);
+    defer alloc.free(label);
+    try testing.expectEqualStrings("m2", label);
 }
 
 test "built anlz input assembles consistently" {
@@ -1215,9 +1251,13 @@ test "built anlz input assembles consistently" {
     }, &columns);
     defer input.deinit(alloc);
     try testing.expect(input.beats.len > 0);
-    try testing.expectEqual(@as(usize, 2), input.cues.len);
-    try testing.expectEqual(@as(usize, 2), input.cues_extended.len);
-    try testing.expectEqual(anlz.CueListType.hot_cues, input.cue_list_type);
+    try testing.expectEqual(@as(usize, 1), input.hot_cues.?.len);
+    try testing.expectEqual(@as(usize, 1), input.memory_cues.?.len);
+    try testing.expectEqual(@as(u32, 0), input.memory_cues.?[0].time);
+    try testing.expectEqual(@as(usize, 1), input.hot_cues_extended.?.len);
+    try testing.expectEqual(@as(usize, 1), input.memory_cues_extended.?.len);
+    try testing.expect(input.hot_cues_in_ext == null);
+    try testing.expect(input.memory_cues_in_ext == null);
     try testing.expectEqual(@as(usize, 150), input.detail_mono.?.len);
     try testing.expectEqual(@as(usize, 150), input.color_detail.?.len);
     try testing.expectEqual(@as(usize, 150), input.band3_detail.?.len);
@@ -1228,9 +1268,9 @@ test "built anlz input assembles consistently" {
 }
 
 test "built anlz input serializes and re-parses" {
-    // Ours (no rekordcrate counterpart): a built Analysis, assembled into the
-    // section sets the device writer will emit (.DAT/.EXT/.2EX, each led
-    // by a PPTH path section), serializes, re-parses with equal data, and
+    // Ours (no rekordcrate counterpart): a built Analysis serializes into
+    // the three siblings (.DAT/.EXT/.2EX, each led by a PPTH path section,
+    // sections in Rekordbox's order), re-parses with equal data, and
     // roundtrips byte-identical — constructed output is valid ANLZ end to
     // end.
     const alloc = testing.allocator;
@@ -1254,29 +1294,33 @@ test "built anlz input serializes and re-parses" {
 
     const track_path = try anlz.LenPrefixedWideString.fromUtf8(alloc, "/Contents/track.mp3");
     defer alloc.free(track_path.raw);
-    const path_section = anlz.Content{ .path = .{ .path = track_path } };
+    const files = try anlz.serializeAnalysis(alloc, &input, "/Contents/track.mp3");
+    defer files.deinit(alloc);
 
-    // .DAT: beats, plain cues, mono previews.
-    const dat_sections = [_]anlz.Content{
-        path_section,
-        .{ .beat_grid = .{ .beats = input.beats } },
-        .{ .cue_list = .{ .list_type = input.cue_list_type, .cues = input.cues } },
-        .{ .waveform_preview = .{ .data = input.preview_mono } },
-        .{ .tiny_waveform_preview = .{ .data = input.tiny_preview } },
-    };
-    const dat = try anlz.serializeFile(alloc, &test_file_header_data, &dat_sections);
-    defer alloc.free(dat);
+    // .DAT: beats, mono previews, then the hot and the memory cue list.
+    const dat = files.dat.?;
     try expectRoundtripBytes(alloc, dat);
 
     var dat_parsed = try anlz.Anlz.parse(alloc, dat);
     defer dat_parsed.deinit();
-    try testing.expectEqual(@as(usize, 5), dat_parsed.sections.len);
+    try expectSectionKinds(&.{
+        .path,
+        .beat_grid,
+        .waveform_preview,
+        .tiny_waveform_preview,
+        .cue_list,
+        .cue_list,
+    }, dat_parsed.sections);
     try testing.expectEqualSlices(u8, track_path.raw, dat_parsed.findSection(.path).?.path.raw);
     try testing.expectEqualSlices(anlz.Beat, input.beats, dat_parsed.findSection(.beat_grid).?.beats);
-    const dat_list = dat_parsed.findSection(.cue_list).?;
-    try testing.expectEqual(anlz.CueListType.hot_cues, dat_list.list_type);
-    try testing.expectEqual(@as(u32, 0xFFFF_FFFF), dat_list.memory_count);
-    try testing.expectEqualSlices(anlz.Cue, input.cues, dat_list.cues);
+    const dat_hot = dat_parsed.sections[4].cue_list;
+    try testing.expectEqual(anlz.CueListType.hot_cues, dat_hot.list_type);
+    try testing.expectEqual(@as(u32, 0xFFFF_FFFF), dat_hot.memory_count);
+    try testing.expectEqualSlices(anlz.Cue, input.hot_cues.?, dat_hot.cues);
+    const dat_memory = dat_parsed.sections[5].cue_list;
+    try testing.expectEqual(anlz.CueListType.memory_cues, dat_memory.list_type);
+    try testing.expectEqual(@as(u32, 1), dat_memory.memory_count);
+    try testing.expectEqualSlices(anlz.Cue, input.memory_cues.?, dat_memory.cues);
     const preview = dat_parsed.findSection(.waveform_preview).?;
     try testing.expectEqual(anlz.mono_preview_columns, preview.data.len);
     // Constant bands: every span calibrates to the AGC ceiling 23, class
@@ -1285,29 +1329,32 @@ test "built anlz input serializes and re-parses" {
     try testing.expectEqual(@as(u3, 5), preview.data[0].whiteness);
     try testing.expectEqual(anlz.tiny_preview_columns, dat_parsed.findSection(.tiny_waveform_preview).?.data.len);
 
-    // .EXT: extended cues, mono detail, color preview/detail.
-    const ext_sections = [_]anlz.Content{
-        path_section,
-        .{ .extended_cue_list = .{ .list_type = input.cue_list_type, .cues = input.cues_extended } },
-        .{ .waveform_detail = .{ .data = input.detail_mono.? } },
-        .{ .waveform_color_preview = .{ .data = input.color_preview.? } },
-        .{ .waveform_color_detail = .{ .data = input.color_detail.? } },
-    };
-    const ext = try anlz.serializeFile(alloc, &test_file_header_data, &ext_sections);
-    defer alloc.free(ext);
+    // .EXT: mono detail, the extended cue lists, color detail/preview.
+    const ext = files.ext.?;
     try expectRoundtripBytes(alloc, ext);
 
     var ext_parsed = try anlz.Anlz.parse(alloc, ext);
     defer ext_parsed.deinit();
-    try testing.expectEqual(@as(usize, 5), ext_parsed.sections.len);
-    const ext_list = ext_parsed.findSection(.extended_cue_list).?;
-    try testing.expectEqual(anlz.CueListType.hot_cues, ext_list.list_type);
-    try testing.expectEqual(@as(usize, 2), ext_list.cues.len);
-    try testing.expectEqual(@as(u32, 0), ext_list.cues[0].hot_cue);
-    const label = try ext_list.cues[1].comment.utf8(alloc);
+    try expectSectionKinds(&.{
+        .path,
+        .waveform_detail,
+        .extended_cue_list,
+        .extended_cue_list,
+        .waveform_color_detail,
+        .waveform_color_preview,
+    }, ext_parsed.sections);
+    const ext_hot = ext_parsed.sections[2].extended_cue_list;
+    try testing.expectEqual(anlz.CueListType.hot_cues, ext_hot.list_type);
+    try testing.expectEqual(@as(usize, 1), ext_hot.cues.len);
+    try testing.expectEqual(@as(u32, 1), ext_hot.cues[0].hot_cue);
+    const label = try ext_hot.cues[0].comment.utf8(alloc);
     defer alloc.free(label);
     try testing.expectEqualStrings("Brëak", label);
-    try testing.expectEqual([3]u8{ 0x4D, 0, 0xFF }, ext_list.cues[1].hot_cue_color_rgb);
+    try testing.expectEqual([3]u8{ 0x4D, 0, 0xFF }, ext_hot.cues[0].hot_cue_color_rgb);
+    const ext_memory = ext_parsed.sections[3].extended_cue_list;
+    try testing.expectEqual(anlz.CueListType.memory_cues, ext_memory.list_type);
+    try testing.expectEqual(@as(usize, 1), ext_memory.cues.len);
+    try testing.expectEqual(@as(u32, 0), ext_memory.cues[0].hot_cue);
     const detail = ext_parsed.findSection(.waveform_detail).?;
     try testing.expectEqual(@as(usize, 150), detail.data.len);
     // Constant bands: every column is the track peak → 31.
@@ -1330,19 +1377,18 @@ test "built anlz input serializes and re-parses" {
     try testing.expectEqual(@as(u3, 7), color_detail.data[0].blue);
     try testing.expectEqual(@as(u5, 31), color_detail.data[0].height);
 
-    // .2EX: 3-band preview/detail.
-    const ex2_sections = [_]anlz.Content{
-        path_section,
-        .{ .waveform_3band_preview = .{ .data = input.band3_preview.? } },
-        .{ .waveform_3band_detail = .{ .data = input.band3_detail.? } },
-    };
-    const ex2 = try anlz.serializeFile(alloc, &test_file_header_data, &ex2_sections);
-    defer alloc.free(ex2);
+    // .2EX: 3-band detail/preview and the scales.
+    const ex2 = files.two_ex.?;
     try expectRoundtripBytes(alloc, ex2);
 
     var ex2_parsed = try anlz.Anlz.parse(alloc, ex2);
     defer ex2_parsed.deinit();
-    try testing.expectEqual(@as(usize, 3), ex2_parsed.sections.len);
+    try expectSectionKinds(&.{
+        .path,
+        .waveform_3band_detail,
+        .waveform_3band_preview,
+        .waveform_3band_scales,
+    }, ex2_parsed.sections);
     const band3_preview = ex2_parsed.findSection(.waveform_3band_preview).?;
     try testing.expectEqual(anlz.color_preview_columns, band3_preview.data.len);
     const band3_detail = ex2_parsed.findSection(.waveform_3band_detail).?;
@@ -1362,6 +1408,147 @@ test "built anlz input serializes and re-parses" {
         .energy_mid = 50,
         .energy_high = 81,
     }, band3_detail.data[0]);
+}
+
+test "serialized analysis carries every slot in Rekordbox's order" {
+    const alloc = testing.allocator;
+    const pqt2: anlz.Kind = .extended_beat_grid;
+    const private: anlz.Kind = @fromBackingInt(@intCast(anlz.fourcc("PXYZ")));
+
+    var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 12_800, .time = 0 }};
+    var hot = [1]anlz.Cue{.{ .hot_cue = 1, .time = 100 }};
+    var memory = [2]anlz.Cue{ .{ .time = 200 }, .{ .time = 300 } };
+    var hot_in_ext = [1]anlz.Cue{.{ .hot_cue = 4, .time = 400 }};
+    var hot_extended = [2]anlz.ExtendedCue{ .{ .hot_cue = 1, .time = 100 }, .{ .hot_cue = 4, .time = 400 } };
+    var preview_mono = [1]anlz.WaveformPreviewColumn{.{ .height = 1 }};
+    var tiny_preview = [1]anlz.TinyWaveformPreviewColumn{.{ .height = 2 }};
+    var detail_mono = [1]anlz.WaveformPreviewColumn{.{ .height = 3 }};
+    var color_preview = [1]anlz.WaveformColorPreviewColumn{.{ .energy_low = 4 }};
+    var color_detail = [1]anlz.WaveformColorDetailColumn{.{ .height = 5 }};
+    var band3_preview = [1]anlz.Waveform3BandColumn{.{ .energy_low = 6 }};
+    var band3_detail = [1]anlz.Waveform3BandColumn{.{ .energy_low = 7 }};
+    var phrases = [1]anlz.Phrase{.{ .index = 1, .beat = 1 }};
+    var dat_other = [1]anlz.Content{.{ .unknown = .{ .kind = private, .content_data = "dat" } }};
+    var ext_other = [1]anlz.Content{.{ .unknown = .{ .kind = private, .content_data = "ext" } }};
+    var two_ex_other = [1]anlz.Content{.{ .unknown = .{ .kind = private, .content_data = "2ex" } }};
+
+    const input = anlz.Analysis{
+        .beats = &beats,
+        .hot_cues = &hot,
+        .memory_cues = &memory,
+        .hot_cues_in_ext = &hot_in_ext,
+        .memory_cues_in_ext = &.{},
+        .hot_cues_extended = &hot_extended,
+        .memory_cues_extended = &.{},
+        .cue_entry_header_size = 28,
+        .vbr = .{ .data = "seek" },
+        .beats_extended = .{ .kind = pqt2, .header_data = "head", .content_data = "grid" },
+        .song_structure = .{ .data = .{ .mood = .mid, .phrases = &phrases } },
+        .preview_mono = &preview_mono,
+        .tiny_preview = &tiny_preview,
+        .detail_mono = &detail_mono,
+        .color_preview = &color_preview,
+        .color_detail = &color_detail,
+        .band3_preview = &band3_preview,
+        .band3_detail = &band3_detail,
+        .band3_scales = .{ 1, 2, 3 },
+        .dat_other = &dat_other,
+        .ext_other = &ext_other,
+        .two_ex_other = &two_ex_other,
+    };
+    const files = try anlz.serializeAnalysis(alloc, &input, "/Contents/track.mp3");
+    defer files.deinit(alloc);
+
+    var dat = try anlz.Anlz.parse(alloc, files.dat.?);
+    defer dat.deinit();
+    try expectSectionKinds(&.{
+        .path,
+        .vbr,
+        .beat_grid,
+        .waveform_preview,
+        .tiny_waveform_preview,
+        .cue_list,
+        .cue_list,
+        private,
+    }, dat.sections);
+    try testing.expectEqualStrings("seek", dat.sections[1].vbr.data);
+    try testing.expectEqualSlices(anlz.Beat, &beats, dat.sections[2].beat_grid.beats);
+    try testing.expectEqual(anlz.CueListType.hot_cues, dat.sections[5].cue_list.list_type);
+    try testing.expectEqualSlices(anlz.Cue, &hot, dat.sections[5].cue_list.cues);
+    try testing.expectEqual(@as(u32, 28), dat.sections[5].cue_list.entry_header_size);
+    try testing.expectEqual(anlz.CueListType.memory_cues, dat.sections[6].cue_list.list_type);
+    try testing.expectEqualSlices(anlz.Cue, &memory, dat.sections[6].cue_list.cues);
+    try testing.expectEqual(@as(u32, 28), dat.sections[6].cue_list.entry_header_size);
+    try testing.expectEqualStrings("dat", dat.sections[7].unknown.content_data);
+
+    var ext = try anlz.Anlz.parse(alloc, files.ext.?);
+    defer ext.deinit();
+    try expectSectionKinds(&.{
+        .path,
+        .waveform_detail,
+        .cue_list,
+        .cue_list,
+        .extended_cue_list,
+        .extended_cue_list,
+        pqt2,
+        .waveform_color_detail,
+        .waveform_color_preview,
+        .song_structure,
+        private,
+    }, ext.sections);
+    try testing.expectEqual(anlz.CueListType.hot_cues, ext.sections[2].cue_list.list_type);
+    try testing.expectEqualSlices(anlz.Cue, &hot_in_ext, ext.sections[2].cue_list.cues);
+    try testing.expectEqual(@as(u32, 28), ext.sections[2].cue_list.entry_header_size);
+    try testing.expectEqual(anlz.CueListType.memory_cues, ext.sections[3].cue_list.list_type);
+    try testing.expectEqual(@as(usize, 0), ext.sections[3].cue_list.cues.len);
+    try testing.expectEqual(anlz.CueListType.hot_cues, ext.sections[4].extended_cue_list.list_type);
+    try testing.expectEqual(@as(usize, 2), ext.sections[4].extended_cue_list.cues.len);
+    try testing.expectEqual(@as(u32, 4), ext.sections[4].extended_cue_list.cues[1].hot_cue);
+    try testing.expectEqual(anlz.CueListType.memory_cues, ext.sections[5].extended_cue_list.list_type);
+    try testing.expectEqual(@as(usize, 0), ext.sections[5].extended_cue_list.cues.len);
+    try testing.expectEqualStrings("head", ext.sections[6].unknown.header_data);
+    try testing.expectEqualStrings("grid", ext.sections[6].unknown.content_data);
+    try testing.expectEqual(anlz.Mood.mid, ext.sections[9].song_structure.data.mood);
+    try testing.expectEqualSlices(anlz.Phrase, &phrases, ext.sections[9].song_structure.data.phrases);
+    try testing.expectEqualStrings("ext", ext.sections[10].unknown.content_data);
+
+    var two_ex = try anlz.Anlz.parse(alloc, files.two_ex.?);
+    defer two_ex.deinit();
+    try expectSectionKinds(&.{
+        .path,
+        .waveform_3band_detail,
+        .waveform_3band_preview,
+        .waveform_3band_scales,
+        private,
+    }, two_ex.sections);
+    try testing.expectEqualStrings("2ex", two_ex.sections[4].unknown.content_data);
+}
+
+test "serialized analysis skips a sibling that carries only its path" {
+    const alloc = testing.allocator;
+
+    const none = try anlz.serializeAnalysis(alloc, &.{}, "/Contents/track.mp3");
+    defer none.deinit(alloc);
+    try testing.expect(none.dat == null);
+    try testing.expect(none.ext == null);
+    try testing.expect(none.two_ex == null);
+
+    // An empty cue list is a section of its own, and a leftover section
+    // alone is enough too.
+    var other = [1]anlz.Content{.{ .vbr = .{} }};
+    const some = try anlz.serializeAnalysis(alloc, &.{
+        .memory_cues = &.{},
+        .two_ex_other = &other,
+    }, "/Contents/track.mp3");
+    defer some.deinit(alloc);
+    var dat = try anlz.Anlz.parse(alloc, some.dat.?);
+    defer dat.deinit();
+    try expectSectionKinds(&.{ .path, .cue_list }, dat.sections);
+    try testing.expectEqual(anlz.CueListType.memory_cues, dat.sections[1].cue_list.list_type);
+    try testing.expect(some.ext == null);
+    var two_ex = try anlz.Anlz.parse(alloc, some.two_ex.?);
+    defer two_ex.deinit();
+    try expectSectionKinds(&.{ .path, .vbr }, two_ex.sections);
 }
 
 /// The four ANLZ fixture tracks (two per rb generation), relative to

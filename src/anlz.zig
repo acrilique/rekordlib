@@ -52,6 +52,9 @@ pub const Kind = enum(u32) {
     cue_list = fourcc("PCOB"),
     /// Extended version of the cue list (since the Nexus 2 series).
     extended_cue_list = fourcc("PCO2"),
+    /// Extended version of the beat grid, in `.EXT` files. Carries no
+    /// payload type: it parses as [Unknown](#rekordlib.anlz.Unknown).
+    extended_beat_grid = fourcc("PQT2"),
     /// Single cue entry inside an extended cue list.
     extended_cue = fourcc("PCP2"),
     /// Single cue entry inside a cue list.
@@ -1692,28 +1695,44 @@ pub const PerformanceData = struct {
     cues: []const CueInput = &.{},
 };
 
-/// Caller-provided analysis content for a track — the ANLZ sections a
-/// player reads — the output of
-/// [buildAnalysis](#rekordlib.anlz.buildAnalysis) and the input of the
-/// device writer
-/// ([TrackInput](#rekordlib.device_export.TrackInput).`analysis`):
-/// beats/cues go to `.DAT` (extended cues mirror to `.EXT`); the optional
-/// column groups select which sibling files are written — null skips that
-/// file, empty means the file is written without that section. All slices
-/// come from one allocator and are freed by
-/// [deinit](#rekordlib.anlz.Analysis.deinit).
+/// The analysis content of one track — the sections of its `ANLZ0000`
+/// siblings — built by [buildAnalysis](#rekordlib.anlz.buildAnalysis) and
+/// written by
+/// [serializeAnalysis](#rekordlib.anlz.serializeAnalysis) and the device
+/// writer ([TrackInput](#rekordlib.device_export.TrackInput).`analysis`).
+/// An optional field is a section: null leaves it out, an empty slice
+/// writes it empty. A sibling is written when it carries any section
+/// beyond its path.
 pub const Analysis = struct {
-    /// Beat grid (caller-provided).
+    /// Beat grid (`PQTZ`), in `.DAT`; empty leaves the section out.
     beats: []Beat = &.{},
-    /// Plain cues for the `.DAT` cue list.
-    cues: []Cue = &.{},
-    /// Extended cues for the `.EXT` cue list.
-    cues_extended: []ExtendedCue = &.{},
-    /// Cue list type shared by `cues` and `cues_extended`.
-    cue_list_type: CueListType = .memory_cues,
-    /// Fixed-width mono preview (`PWAV`).
+    /// Hot cue list (`PCOB`) of `.DAT`.
+    hot_cues: ?[]Cue = null,
+    /// Memory cue list (`PCOB`) of `.DAT`.
+    memory_cues: ?[]Cue = null,
+    /// Hot cue list (`PCOB`) of `.EXT`. Rekordbox writes it next to the
+    /// extended lists, and it is not a copy of the `.DAT` one.
+    hot_cues_in_ext: ?[]Cue = null,
+    /// Memory cue list (`PCOB`) of `.EXT`.
+    memory_cues_in_ext: ?[]Cue = null,
+    /// Extended hot cue list (`PCO2`), in `.EXT`.
+    hot_cues_extended: ?[]ExtendedCue = null,
+    /// Extended memory cue list (`PCO2`), in `.EXT`.
+    memory_cues_extended: ?[]ExtendedCue = null,
+    /// [CueList](#rekordlib.anlz.CueList).`entry_header_size` of the four
+    /// `PCOB` lists.
+    cue_entry_header_size: u32 = 16,
+    /// Seek information for variable bitrate files (`PVBR`), in `.DAT`.
+    vbr: ?Vbr = null,
+    /// Extended beat grid (`PQT2`), in `.EXT`: kept verbatim, since the
+    /// section has no payload type.
+    beats_extended: ?Unknown = null,
+    /// Song structure (`PSSI`), in `.EXT`.
+    song_structure: ?SongStructure = null,
+    /// Fixed-width mono preview (`PWAV`); empty leaves the section out.
     preview_mono: []WaveformPreviewColumn = &.{},
-    /// Fixed-width tiny mono preview (`PWV2`).
+    /// Fixed-width tiny mono preview (`PWV2`); empty leaves the section
+    /// out.
     tiny_preview: []TinyWaveformPreviewColumn = &.{},
     /// Variable-width mono detail (`PWV3`, 150 Hz), in `.EXT`.
     detail_mono: ?[]WaveformPreviewColumn = null,
@@ -1727,13 +1746,33 @@ pub const Analysis = struct {
     band3_detail: ?[]Waveform3BandColumn = null,
     /// 3-band auto-gain scales (`PWVC`), in `.2EX` files.
     band3_scales: ?[3]u16 = null,
+    /// Sections of `.DAT` that the fields above cannot reproduce, written
+    /// verbatim after them: a tag this library does not know, a second
+    /// section of a kind, or one whose unknown fields differ from the
+    /// values the writer emits.
+    dat_other: []Content = &.{},
+    /// The same for `.EXT`.
+    ext_other: []Content = &.{},
+    /// The same for `.2EX`.
+    two_ex_other: []Content = &.{},
 
-    /// Frees every slice reachable from this instance.
+    /// Frees what [buildAnalysis](#rekordlib.anlz.buildAnalysis)
+    /// allocates: the beats, the cue lists and the waveform columns. The
+    /// remaining fields are the caller's.
     pub fn deinit(input: *const Analysis, alloc: std.mem.Allocator) void {
-        freeExtendedCues(alloc, input.cues_extended);
         alloc.free(input.beats);
-        alloc.free(input.cues);
-        alloc.free(input.cues_extended);
+        if (input.hot_cues) |cues| alloc.free(cues);
+        if (input.memory_cues) |cues| alloc.free(cues);
+        if (input.hot_cues_in_ext) |cues| alloc.free(cues);
+        if (input.memory_cues_in_ext) |cues| alloc.free(cues);
+        if (input.hot_cues_extended) |cues| {
+            freeExtendedCues(alloc, cues);
+            alloc.free(cues);
+        }
+        if (input.memory_cues_extended) |cues| {
+            freeExtendedCues(alloc, cues);
+            alloc.free(cues);
+        }
         alloc.free(input.preview_mono);
         alloc.free(input.tiny_preview);
         if (input.detail_mono) |data| alloc.free(data);
@@ -1743,6 +1782,108 @@ pub const Analysis = struct {
         if (input.band3_detail) |data| alloc.free(data);
     }
 };
+
+/// The serialized `ANLZ0000` siblings of one track, as built by
+/// [serializeAnalysis](#rekordlib.anlz.serializeAnalysis); null where the
+/// analysis carries nothing for that sibling.
+pub const AnalysisFiles = struct {
+    dat: ?[]u8 = null,
+    ext: ?[]u8 = null,
+    two_ex: ?[]u8 = null,
+
+    pub fn deinit(files: *const AnalysisFiles, alloc: std.mem.Allocator) void {
+        if (files.dat) |image| alloc.free(image);
+        if (files.ext) |image| alloc.free(image);
+        if (files.two_ex) |image| alloc.free(image);
+    }
+};
+
+pub const SerializeAnalysisError = WriteError || error{InvalidUtf8};
+
+fn cueListSection(list_type: CueListType, cues: ?[]Cue, entry_header_size: u32) ?Content {
+    return .{ .cue_list = .{
+        .list_type = list_type,
+        .cues = cues orelse return null,
+        .entry_header_size = entry_header_size,
+    } };
+}
+
+fn extendedCueListSection(list_type: CueListType, cues: ?[]ExtendedCue) ?Content {
+    return .{ .extended_cue_list = .{ .list_type = list_type, .cues = cues orelse return null } };
+}
+
+/// One sibling's image from its present `sections` followed by `other`,
+/// or null when nothing follows the leading path section.
+fn serializeSibling(
+    alloc: std.mem.Allocator,
+    sections: []const ?Content,
+    other: []const Content,
+) WriteError!?[]u8 {
+    var list: std.ArrayList(Content) = .empty;
+    defer list.deinit(alloc);
+    for (sections) |section| {
+        if (section) |content| try list.append(alloc, content);
+    }
+    try list.appendSlice(alloc, other);
+    if (list.items.len <= 1) return null;
+    return try serializeFile(alloc, &file_header_data, list.items);
+}
+
+/// Serializes `analysis` into the sibling images of the track at
+/// `file_path` (its device path, which leads every sibling as the `PPTH`
+/// section). Sections are written in the order Rekordbox writes them. The
+/// caller owns the images.
+pub fn serializeAnalysis(
+    alloc: std.mem.Allocator,
+    analysis: *const Analysis,
+    file_path: []const u8,
+) SerializeAnalysisError!AnalysisFiles {
+    const path_str = try LenPrefixedWideString.fromUtf8(alloc, file_path);
+    defer alloc.free(path_str.raw);
+    const path_section = Content{ .path = .{ .path = path_str } };
+    const entry_size = analysis.cue_entry_header_size;
+
+    var files: AnalysisFiles = .{};
+    errdefer files.deinit(alloc);
+
+    files.dat = try serializeSibling(alloc, &.{
+        path_section,
+        if (analysis.vbr) |vbr| Content{ .vbr = vbr } else null,
+        if (analysis.beats.len > 0) Content{ .beat_grid = .{ .beats = analysis.beats } } else null,
+        if (analysis.preview_mono.len > 0)
+            Content{ .waveform_preview = .{ .data = analysis.preview_mono } }
+        else
+            null,
+        if (analysis.tiny_preview.len > 0)
+            Content{ .tiny_waveform_preview = .{ .data = analysis.tiny_preview } }
+        else
+            null,
+        cueListSection(.hot_cues, analysis.hot_cues, entry_size),
+        cueListSection(.memory_cues, analysis.memory_cues, entry_size),
+    }, analysis.dat_other);
+
+    files.ext = try serializeSibling(alloc, &.{
+        path_section,
+        if (analysis.detail_mono) |cols| Content{ .waveform_detail = .{ .data = cols } } else null,
+        cueListSection(.hot_cues, analysis.hot_cues_in_ext, entry_size),
+        cueListSection(.memory_cues, analysis.memory_cues_in_ext, entry_size),
+        extendedCueListSection(.hot_cues, analysis.hot_cues_extended),
+        extendedCueListSection(.memory_cues, analysis.memory_cues_extended),
+        if (analysis.beats_extended) |raw| Content{ .unknown = raw } else null,
+        if (analysis.color_detail) |cols| Content{ .waveform_color_detail = .{ .data = cols } } else null,
+        if (analysis.color_preview) |cols| Content{ .waveform_color_preview = .{ .data = cols } } else null,
+        if (analysis.song_structure) |ss| Content{ .song_structure = ss } else null,
+    }, analysis.ext_other);
+
+    files.two_ex = try serializeSibling(alloc, &.{
+        path_section,
+        if (analysis.band3_detail) |cols| Content{ .waveform_3band_detail = .{ .data = cols } } else null,
+        if (analysis.band3_preview) |cols| Content{ .waveform_3band_preview = .{ .data = cols } } else null,
+        if (analysis.band3_scales) |scales| Content{ .waveform_3band_scales = .{ .scales = scales } } else null,
+    }, analysis.two_ex_other);
+
+    return files;
+}
 
 /// The seven waveform column groups of an ANLZ file plus the 3-band
 /// auto-gain scales: the waveform half of an
@@ -1790,16 +1931,21 @@ fn freeExtendedCues(alloc: std.mem.Allocator, cues: []const ExtendedCue) void {
     for (cues) |cue| alloc.free(cue.comment.raw);
 }
 
-/// The two cue lists of [buildCues](#rekordlib.anlz.buildCues).
+/// The cue lists of [buildCues](#rekordlib.anlz.buildCues): hot and
+/// memory cues apart, each in its plain and its extended form.
 pub const CueLists = struct {
-    cues: []Cue = &.{},
-    extended: []ExtendedCue = &.{},
-    list_type: CueListType = .memory_cues,
+    hot: []Cue = &.{},
+    memory: []Cue = &.{},
+    hot_extended: []ExtendedCue = &.{},
+    memory_extended: []ExtendedCue = &.{},
 
     pub fn deinit(lists: *const CueLists, alloc: std.mem.Allocator) void {
-        freeExtendedCues(alloc, lists.extended);
-        alloc.free(lists.cues);
-        alloc.free(lists.extended);
+        freeExtendedCues(alloc, lists.hot_extended);
+        freeExtendedCues(alloc, lists.memory_extended);
+        alloc.free(lists.hot);
+        alloc.free(lists.memory);
+        alloc.free(lists.hot_extended);
+        alloc.free(lists.memory_extended);
     }
 };
 
@@ -2131,43 +2277,53 @@ pub fn buildColumnsFromBands(
     return out;
 }
 
-/// Builds the `.DAT` plain-cue list and the `.EXT` extended-cue list from
-/// one set of cues. Both lists share `list_type`. If all cues are memory
-/// cues (`hot_cue == 0`), the lists are emitted as memory lists; if any
-/// cue is a hot cue, they are emitted as hot lists — the writer applies a
-/// single shared type to both lists, so hot cues win whenever any is
-/// present. Memory-cue colors default to
-/// [ColorIndex](#rekordlib.util.ColorIndex).none and hot-cue palette
+/// Builds the plain (`PCOB`) and extended (`PCO2`) cue lists from one set
+/// of cues, hot cues (`hot_cue != 0`) and memory cues each in their own
+/// list as Rekordbox files them, in input order. Memory-cue colors default
+/// to [ColorIndex](#rekordlib.util.ColorIndex).none and hot-cue palette
 /// indices to zero (the RGBA→palette mapping is a known gap). A loop
 /// without `loop_end` keeps the `0xFFFF_FFFF` sentinel.
 pub fn buildCues(alloc: std.mem.Allocator, cues: []const CueInput, sample_rate: u32) BuildError!CueLists {
-    const has_hot_cue = for (cues) |cue| {
-        if (cue.hot_cue != 0) break true;
-    } else false;
-
-    const plain = try alloc.alloc(Cue, cues.len);
-    errdefer alloc.free(plain);
-    const extended = try alloc.alloc(ExtendedCue, cues.len);
-    var built: usize = 0;
-    errdefer {
-        freeExtendedCues(alloc, extended[0..built]);
-        alloc.free(extended);
+    var hot_count: usize = 0;
+    for (cues) |cue| {
+        if (cue.hot_cue != 0) hot_count += 1;
     }
+    const memory_count = cues.len - hot_count;
 
-    for (cues, 0..) |*in, i| {
+    var lists: CueLists = .{};
+    var hot_built: usize = 0;
+    var memory_built: usize = 0;
+    errdefer {
+        freeExtendedCues(alloc, lists.hot_extended[0..hot_built]);
+        freeExtendedCues(alloc, lists.memory_extended[0..memory_built]);
+        alloc.free(lists.hot);
+        alloc.free(lists.memory);
+        alloc.free(lists.hot_extended);
+        alloc.free(lists.memory_extended);
+    }
+    lists.hot = try alloc.alloc(Cue, hot_count);
+    lists.memory = try alloc.alloc(Cue, memory_count);
+    lists.hot_extended = try alloc.alloc(ExtendedCue, hot_count);
+    lists.memory_extended = try alloc.alloc(ExtendedCue, memory_count);
+
+    for (cues) |*in| {
+        const is_hot = in.hot_cue != 0;
         const cue_type: CueType = if (in.is_loop) .loop else .point;
         const time = samplesToMs(in.sample_offset, sample_rate);
         const loop_time = if (in.is_loop and in.loop_end != null)
             samplesToMs(in.loop_end.?, sample_rate)
         else
             0xFFFF_FFFF;
-        plain[i] = .{
+        const built = if (is_hot) &hot_built else &memory_built;
+        const plain = if (is_hot) lists.hot else lists.memory;
+        const extended = if (is_hot) lists.hot_extended else lists.memory_extended;
+        plain[built.*] = .{
             .hot_cue = in.hot_cue,
             .cue_type = cue_type,
             .time = time,
             .loop_time = loop_time,
         };
-        extended[i] = .{
+        extended[built.*] = .{
             .hot_cue = in.hot_cue,
             .cue_type = cue_type,
             .time = time,
@@ -2175,9 +2331,9 @@ pub fn buildCues(alloc: std.mem.Allocator, cues: []const CueInput, sample_rate: 
             .comment = try LenPrefixedWideString.fromUtf8(alloc, in.label),
             .hot_cue_color_rgb = .{ in.r, in.g, in.b },
         };
-        built = i + 1;
+        built.* += 1;
     }
-    return .{ .cues = plain, .extended = extended, .list_type = if (has_hot_cue) .hot_cues else .memory_cues };
+    return lists;
 }
 
 /// Assembles a complete [Analysis](#rekordlib.anlz.Analysis) from
@@ -2190,7 +2346,9 @@ pub fn buildCues(alloc: std.mem.Allocator, cues: []const CueInput, sample_rate: 
 /// empty, so an unconditional `defer waveforms.deinit(alloc)` stays
 /// correct; see [WaveformColumns](#rekordlib.anlz.WaveformColumns) for how
 /// to produce them). A default `WaveformColumns{}` leaves every waveform
-/// section empty. All output is owned by `alloc` and freed by
+/// section empty. With any cue, the hot and the memory lists are both
+/// written, one of them possibly empty; without cues there are no cue
+/// sections. All output is owned by `alloc` and freed by
 /// [Analysis.deinit](#rekordlib.anlz.Analysis.deinit).
 pub fn buildAnalysis(
     alloc: std.mem.Allocator,
@@ -2206,12 +2364,14 @@ pub fn buildAnalysis(
         defer alloc.free(combined);
         break :blk try buildCues(alloc, combined, pd.sample_rate);
     } else try buildCues(alloc, pd.cues, pd.sample_rate);
+    const has_cues = lists.hot.len + lists.memory.len > 0;
 
     const out = Analysis{
         .beats = beats,
-        .cues = lists.cues,
-        .cues_extended = lists.extended,
-        .cue_list_type = lists.list_type,
+        .hot_cues = if (has_cues) lists.hot else null,
+        .memory_cues = if (has_cues) lists.memory else null,
+        .hot_cues_extended = if (has_cues) lists.hot_extended else null,
+        .memory_cues_extended = if (has_cues) lists.memory_extended else null,
         .preview_mono = waveforms.preview_mono,
         .tiny_preview = waveforms.tiny_preview,
         .detail_mono = waveforms.detail_mono,
