@@ -69,6 +69,7 @@ const api = switch (mode) {
         const open_v2 = cfn("sqlite3_open_v2");
         const close_v2 = cfn("sqlite3_close_v2");
         const errmsg = cfn("sqlite3_errmsg");
+        const extended_errcode = cfn("sqlite3_extended_errcode");
         const exec = cfn("sqlite3_exec");
         const prepare_v2 = cfn("sqlite3_prepare_v2");
         const finalize = cfn("sqlite3_finalize");
@@ -389,6 +390,30 @@ comptime {
 
 pub const SqlError = error{ Sqlite, OutOfMemory };
 
+/// What SQLite said about a failure that surfaced as `error.Sqlite`,
+/// copied out of the connection so it outlives it. Filled by the opens
+/// that take one and by [Db.diagnose](#rekordlib.onelibrary.Db.diagnose).
+pub const Diagnostic = struct {
+    /// SQLite's extended result code; 0 when nothing was captured or
+    /// SQLite itself reported no error (a failure this library raised
+    /// over a well-formed result, such as a missing row).
+    code: c_int = 0,
+    buf: [200]u8 = undefined,
+    len: usize = 0,
+
+    /// SQLite's message for `code`, cut to the buffer; empty when
+    /// `code` is 0.
+    pub fn message(d: *const Diagnostic) []const u8 {
+        return d.buf[0..d.len];
+    }
+
+    fn set(d: *Diagnostic, code: c_int, text: []const u8) void {
+        d.code = code;
+        d.len = if (code == 0) 0 else @min(text.len, d.buf.len);
+        @memcpy(d.buf[0..d.len], text[0..d.len]);
+    }
+};
+
 pub const StepResult = enum { row, done };
 
 /// One prepared statement over an open [Db](#rekordlib.onelibrary.Db).
@@ -499,6 +524,10 @@ pub const Db = struct {
     /// [mainFileSize](#rekordlib.onelibrary.Db.mainFileSize) clamps SQLite's reported size to this
     /// value; see it for why the clamp is needed.
     physical_bytes: u64 = 0,
+    /// Where this connection's failures are recorded as they happen,
+    /// so the detail survives a rollback and the close; set by the
+    /// opens that take one.
+    diagnostic: ?*Diagnostic = null,
 
     pub const OpenError = SqlError;
 
@@ -506,7 +535,7 @@ pub const Db = struct {
     /// (`io_seed`; salt/IV generation on write); read-only
     /// sessions never draw from it.
     pub fn open(io: std.Io, path: [:0]const u8) OpenError!Db {
-        return openFlags(io, path, path, c.SQLITE_OPEN_READWRITE, true);
+        return openFlags(io, path, path, c.SQLITE_OPEN_READWRITE, true, null);
     }
 
     /// Opens an existing db for reading without touching the disk: no
@@ -516,10 +545,13 @@ pub const Db = struct {
     /// file alone may be stale there, so this falls back to
     /// [open](#rekordlib.onelibrary.Db.open), which recovers the WAL and
     /// needs write access to do it.
-    pub fn openReadOnly(io: std.Io, path: [:0]const u8) OpenError!Db {
+    /// A failure's detail — of the open, and of the reads that follow —
+    /// lands in `diag` when one is given.
+    pub fn openReadOnly(io: std.Io, path: [:0]const u8, diag: ?*Diagnostic) OpenError!Db {
         var wal_buf: [std.fs.max_path_bytes]u8 = undefined;
         const wal = std.mem.printSentinel(&wal_buf, "{s}-wal", .{path}, 0) catch return error.Sqlite;
-        if (sizeOf(std.Io.Dir.cwd().statFile(io, wal, .{})) != 0) return open(io, path);
+        if (sizeOf(std.Io.Dir.cwd().statFile(io, wal, .{})) != 0)
+            return openFlags(io, path, path, c.SQLITE_OPEN_READWRITE, true, diag);
 
         // `immutable` is a URI parameter; the path's own `%`, `?` and `#`
         // must not read as URI syntax, nor a leading `//` as an authority.
@@ -532,30 +564,37 @@ pub const Db = struct {
         };
         uri.writeAll("?immutable=1\x00") catch return error.Sqlite;
         const name = uri.buffered();
-        return openFlags(io, name[0 .. name.len - 1 :0], path, c.SQLITE_OPEN_READONLY | c.SQLITE_OPEN_URI, true);
+        return openFlags(io, name[0 .. name.len - 1 :0], path, c.SQLITE_OPEN_READONLY | c.SQLITE_OPEN_URI, true, diag);
     }
 
     pub fn openReadWriteCreate(io: std.Io, path: [:0]const u8) OpenError!Db {
-        return openFlags(io, path, path, c.SQLITE_OPEN_READWRITE | c.SQLITE_OPEN_CREATE, true);
+        return openFlags(io, path, path, c.SQLITE_OPEN_READWRITE | c.SQLITE_OPEN_CREATE, true, null);
     }
 
     /// Opens a db without applying the OL passphrase: plaintext fixtures
     /// (`testdata/ol/`) and consumer-written plain SQLite files. SQLCipher
     /// reads an unkeyed plaintext file exactly like stock SQLite.
     pub fn openPlaintext(io: std.Io, path: [:0]const u8) OpenError!Db {
-        return openFlags(io, path, path, c.SQLITE_OPEN_READWRITE, false);
+        return openFlags(io, path, path, c.SQLITE_OPEN_READWRITE, false, null);
     }
 
     /// Creates or opens a plaintext db without applying the OL
     /// passphrase ([Writer.create](#rekordlib.onelibrary.Writer.create) with `plaintext` writes
     /// such files).
     pub fn openPlaintextReadWriteCreate(io: std.Io, path: [:0]const u8) OpenError!Db {
-        return openFlags(io, path, path, c.SQLITE_OPEN_READWRITE | c.SQLITE_OPEN_CREATE, false);
+        return openFlags(io, path, path, c.SQLITE_OPEN_READWRITE | c.SQLITE_OPEN_CREATE, false, null);
     }
 
     /// `name` is what SQLite opens (a path, or a URI with
     /// `SQLITE_OPEN_URI`); `path` is the db file it names.
-    fn openFlags(io: std.Io, name: [:0]const u8, path: [:0]const u8, flags: c_int, keyed: bool) OpenError!Db {
+    fn openFlags(
+        io: std.Io,
+        name: [:0]const u8,
+        path: [:0]const u8,
+        flags: c_int,
+        keyed: bool,
+        diag: ?*Diagnostic,
+    ) OpenError!Db {
         if (mode == .off) olDisabled();
         // Hold the gate until the key pragma has copied the seed into
         // this db's provider ctx (plaintext opens need no seed, but the
@@ -566,10 +605,13 @@ pub const Db = struct {
         var handle: ?*c.sqlite3 = null;
         const rc = api.open_v2(name.ptr, &handle, flags, null);
         if (rc != c.SQLITE_OK) {
-            if (handle) |h| _ = api.close_v2(h);
+            if (handle) |h| {
+                if (diag) |d| (Db{ .handle = h }).diagnose(d);
+                _ = api.close_v2(h);
+            } else if (diag) |d| d.set(rc, "out of memory");
             return error.Sqlite;
         }
-        var db = Db{ .handle = handle.? };
+        var db = Db{ .handle = handle.?, .diagnostic = diag };
         errdefer db.close();
         db.physical_bytes = physicalSize(io, path);
         if (!keyed) return db;
@@ -605,19 +647,38 @@ pub const Db = struct {
         _ = api.close_v2(self.handle);
     }
 
+    /// Copies the connection's most recent failure into `diag`, to be
+    /// read after the connection is closed. Leaves `diag` as it is when
+    /// the connection reports none — a rollback clears it, and an
+    /// earlier capture is the better record.
+    pub fn diagnose(self: Db, diag: *Diagnostic) void {
+        const code = api.extended_errcode(self.handle);
+        if (code != c.SQLITE_OK) diag.set(code, self.lastError());
+    }
+
+    fn note(self: Db) void {
+        if (self.diagnostic) |d| self.diagnose(d);
+    }
+
     /// Last error message, borrowed from the handle.
     pub fn lastError(self: Db) [:0]const u8 {
         return std.mem.span(@as([*:0]const u8, @ptrCast(api.errmsg(self.handle))));
     }
 
     pub fn exec(self: Db, sql: [:0]const u8) SqlError!void {
-        if (api.exec(self.handle, sql.ptr, null, null, null) != c.SQLITE_OK) return error.Sqlite;
+        if (api.exec(self.handle, sql.ptr, null, null, null) != c.SQLITE_OK) {
+            self.note();
+            return error.Sqlite;
+        }
     }
 
     pub fn prepare(self: Db, sql: [:0]const u8) SqlError!Stmt {
         var stmt: ?*cStmt = null;
         const rc = api.prepare_v2(self.handle, sql.ptr, -1, &stmt, null);
-        if (rc != c.SQLITE_OK) return error.Sqlite;
+        if (rc != c.SQLITE_OK) {
+            self.note();
+            return error.Sqlite;
+        }
         return .{ .handle = stmt.? };
     }
 
@@ -1488,7 +1549,11 @@ const Tx = struct {
     /// A rollback failure is swallowed — there is nothing left to do
     /// but leave the connection to [Db.close](#rekordlib.onelibrary.Db.close).
     fn deinit(tx: *Tx) void {
-        if (!tx.spent) tx.db.exec("ROLLBACK;") catch {};
+        if (!tx.spent) {
+            // The rollback clears what a failed step reported.
+            tx.db.note();
+            tx.db.exec("ROLLBACK;") catch {};
+        }
         tx.spent = true;
     }
 };
@@ -1517,6 +1582,9 @@ pub const CreateOptions = struct {
     /// Written to `property.myTagMasterDBID` — derived from the master db
     /// in real exports; writers may leave 0 (rbox does).
     my_tag_master_dbid: i64 = 0,
+    /// Receives SQLite's detail when the create, or a write that
+    /// follows it, fails with `error.Sqlite`.
+    diagnostic: ?*Diagnostic = null,
 };
 
 /// A OneLibrary db opened for writing: [create](#rekordlib.onelibrary.Writer.create) builds a fresh
@@ -1555,10 +1623,14 @@ pub const Writer = struct {
             else => return err,
         }
 
-        const db = if (options.plaintext)
-            try Db.openPlaintextReadWriteCreate(io, path)
-        else
-            try Db.openReadWriteCreate(io, path);
+        const db = try Db.openFlags(
+            io,
+            path,
+            path,
+            c.SQLITE_OPEN_READWRITE | c.SQLITE_OPEN_CREATE,
+            !options.plaintext,
+            options.diagnostic,
+        );
         errdefer {
             db.close();
             cwd.deleteFile(io, path) catch {};
@@ -1588,9 +1660,11 @@ pub const Writer = struct {
         return .{ .db = db };
     }
 
-    /// Opens an existing OneLibrary db (keyed, read-write).
-    pub fn open(io: std.Io, path: [:0]const u8) SqlError!Writer {
-        return .{ .db = try Db.open(io, path) };
+    /// Opens an existing OneLibrary db (keyed, read-write). A failure's
+    /// detail — of the open, and of the writes that follow — lands in
+    /// `diag` when one is given.
+    pub fn open(io: std.Io, path: [:0]const u8, diag: ?*Diagnostic) SqlError!Writer {
+        return .{ .db = try Db.openFlags(io, path, path, c.SQLITE_OPEN_READWRITE, true, diag) };
     }
 
     /// Folds the WAL back into the main file and truncates it, landing a

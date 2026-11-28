@@ -440,9 +440,25 @@ test "openReadOnly takes a path with URI metacharacters" {
     const db_path = try tmpDbPath(&tmp, alloc, sub ++ "/exportLibrary.db");
     defer alloc.free(db_path);
 
-    var db = try onelibrary.Db.openReadOnly(io, db_path);
+    var db = try onelibrary.Db.openReadOnly(io, db_path, null);
     defer db.close();
     try testing.expectEqual(@as(i64, 2), try db.scalarInt("SELECT COUNT(*) FROM content;"));
+}
+
+test "a failed open leaves SQLite's detail in the diagnostic" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const db_path = try tmpDbPath(&tmp, alloc, "missing.db");
+    defer alloc.free(db_path);
+
+    var diag: onelibrary.Diagnostic = .{};
+    try testing.expectError(error.Sqlite, onelibrary.Db.openReadOnly(io, db_path, &diag));
+    try testing.expect(diag.code != 0);
+    try testing.expectEqualStrings("unable to open database file", diag.message());
 }
 
 test "O2 keyed: by-id maps and the path join" {
@@ -1048,7 +1064,7 @@ test "O3 create: keyed db is encrypted and reopens through the provider" {
     try testing.expect(raw.len >= 4096);
     try testing.expect(!std.mem.eql(u8, raw[0..16], "SQLite format 3\x00"));
 
-    var w = try onelibrary.Writer.open(io, db_path);
+    var w = try onelibrary.Writer.open(io, db_path, null);
     defer w.db.close();
     try testing.expectEqual(@as(i64, 1), try w.numberOfContents());
     try testing.expectEqualStrings("ok", try integrityCheck(w.db));

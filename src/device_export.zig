@@ -1328,6 +1328,9 @@ pub const DeviceExport = struct {
     /// [save](#rekordlib.device_export.DeviceExport.save), after
     /// `export.pdb` lands (best effort).
     pending_dir_deletes: std.ArrayListUnmanaged([]u8) = .empty,
+    /// SQLite's detail on the handle's most recent `error.Sqlite` (see
+    /// [lastSqliteError](#rekordlib.device_export.DeviceExport.lastSqliteError)).
+    sqlite_diagnostic: onelibrary.Diagnostic = .{},
     /// Tracks whose analysis
     /// [updateTrack](#rekordlib.device_export.DeviceExport.updateTrack)
     /// replaced since the last
@@ -2241,15 +2244,45 @@ pub const DeviceExport = struct {
 
                 const path = try e.olDbPath();
                 defer e.alloc.free(path);
-                var db = try onelibrary.Db.openReadOnly(e.io, path);
-                errdefer db.close();
                 // Same tag-then-payload hazard as `openPdb`: load first.
-                const lib = try onelibrary.Library.load(e.alloc, db);
-                db.close();
+                const lib = try e.loadOlLibrary(path);
                 e.ol_library = .{ .loaded = lib };
                 return &e.ol_library.loaded;
             },
         }
+    }
+
+    /// What SQLite said when a call on this handle last failed with
+    /// `error.Sqlite` — "unable to open database file", "file is not a
+    /// database", "attempt to write a readonly database" — or null when
+    /// none has, or when SQLite itself reported nothing (the failure was
+    /// this library's reading of a well-formed result). Read it right
+    /// after the failed call: the next OneLibrary read or
+    /// [save](#rekordlib.device_export.DeviceExport.save) starts it
+    /// over. Borrowed from the handle. The other OneLibrary failures
+    /// (`SchemaMismatch`, `LibraryTooLarge`) say what they are by name
+    /// and leave this alone.
+    pub fn lastSqliteError(e: *const DeviceExport) ?[]const u8 {
+        const message = e.sqlite_diagnostic.message();
+        return if (message.len == 0) null else message;
+    }
+
+    /// The diagnostic the next OneLibrary connection records into,
+    /// cleared of the last one's failure.
+    fn sqliteDiagnostic(e: *DeviceExport) *onelibrary.Diagnostic {
+        e.sqlite_diagnostic = .{};
+        return &e.sqlite_diagnostic;
+    }
+
+    /// Loads the OneLibrary db at `path` through a connection that is
+    /// closed again before this returns, a failure's SQLite detail kept
+    /// for
+    /// [lastSqliteError](#rekordlib.device_export.DeviceExport.lastSqliteError).
+    fn loadOlLibrary(e: *DeviceExport, path: [:0]const u8) OpenOLError!onelibrary.Library {
+        var db = try onelibrary.Db.openReadOnly(e.io, path, e.sqliteDiagnostic());
+        defer db.close();
+        errdefer db.diagnose(&e.sqlite_diagnostic);
+        return try onelibrary.Library.load(e.alloc, db);
     }
 
     /// The absolute, NUL-terminated path of `exportLibrary.db`. SQLite
@@ -2301,11 +2334,8 @@ pub const DeviceExport = struct {
 
                 const path = try e.olDbPath();
                 defer e.alloc.free(path);
-                var db = try onelibrary.Db.openReadOnly(e.io, path);
-                errdefer db.close();
-                var lib = try onelibrary.Library.load(e.alloc, db);
+                var lib = try e.loadOlLibrary(path);
                 defer lib.deinit();
-                db.close();
 
                 var store = OlStore{ .arena = std.heap.ArenaAllocator.init(e.alloc) };
                 errdefer store.deinit();
@@ -5657,15 +5687,19 @@ pub const DeviceExport = struct {
                 error.FileNotFound => {},
                 else => return err,
             };
-            w = try onelibrary.Writer.create(e.io, path, .{ .created_date = store.created_date });
+            w = try onelibrary.Writer.create(e.io, path, .{
+                .created_date = store.created_date,
+                .diagnostic = e.sqliteDiagnostic(),
+            });
             // Cleared here, not after the drains: they commit per table,
             // so a retry must open this db rather than replace it and
             // lose the tables already landed.
             store.fresh = false;
         } else {
-            w = try onelibrary.Writer.open(e.io, path);
+            w = try onelibrary.Writer.open(e.io, path, e.sqliteDiagnostic());
         }
         errdefer w.db.close();
+        errdefer w.db.diagnose(&e.sqlite_diagnostic);
 
         // Dimensions before content and junctions — no FK makes it
         // necessary, but the insert order stays deterministic.
@@ -5697,7 +5731,10 @@ pub const DeviceExport = struct {
         try olDrainUpdates(w, store);
         try olDrainContentDeletes(w, store);
 
-        try w.close();
+        // Not `Writer.close`: it closes on a failed checkpoint too, and
+        // the errdefer above would close the handle a second time.
+        try w.checkpoint();
+        w.db.close();
     }
 
     /// Deletes the siblings a replaced analysis no longer carries, then

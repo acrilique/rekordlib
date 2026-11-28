@@ -190,6 +190,8 @@ Newer exports carry a second database next to `export.pdb` — `exportLibrary.db
 
 Reading the db writes nothing, so a write-protected device reads like any other. The one exception is a db left with a non-empty `exportLibrary.db-wal` beside it by an interrupted writer: its first read recovers that WAL into the db, which needs write access.
 
+A SQLite failure surfaces as `error.Sqlite` from whichever call hit it, a read or `save`. `ex.lastSqliteError()` returns SQLite's own message for the most recent one ("unable to open database file", "file is not a database", "attempt to write a readonly database"), or null when there is none; read it right after the failed call.
+
 ```zig
 var ex = try rekordlib.device_export.DeviceExport.open(alloc, io, root);
 defer ex.deinit();

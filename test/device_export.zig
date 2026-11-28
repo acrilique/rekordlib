@@ -640,6 +640,85 @@ test "reading the OL db recovers a non-empty WAL left beside it" {
     try testing.expectEqualStrings("from the wal", lib.byId(onelibrary.Content, 2).?.title.?);
 }
 
+test "lastSqliteError says why an OL read failed" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try copyFixtureFile(&tmp, io, alloc, "with_anlz", "PIONEER/rekordbox/export.pdb");
+    const junk: [8192]u8 = @splat('x');
+    try tmp.dir.writeFile(io, .{ .sub_path = "PIONEER/rekordbox/exportLibrary.db", .data = &junk });
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    defer ex.deinit();
+    try testing.expect(ex.lastSqliteError() == null);
+    try testing.expectError(error.Sqlite, ex.openOneLibrary());
+    try testing.expect(std.mem.indexOf(u8, ex.lastSqliteError().?, "not a database") != null);
+
+    // A read that succeeds starts it over.
+    try copyFixtureOlDb(&tmp, io, alloc);
+    _ = (try ex.openOneLibrary()).?;
+    try testing.expect(ex.lastSqliteError() == null);
+}
+
+test "lastSqliteError covers a failure partway through an OL read" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try copyFixtureFile(&tmp, io, alloc, "with_anlz", "PIONEER/rekordbox/export.pdb");
+    // The first pages are intact, so the open and the schema read
+    // succeed; a table's rows further in do not decrypt.
+    const image = try testutil.readFixture(
+        alloc,
+        "complete_export/with_anlz/PIONEER/rekordbox/exportLibrary.db",
+        .limited(1 << 22),
+    );
+    defer alloc.free(image);
+    @memset(image[image.len / 2 ..], 'x');
+    try tmp.dir.writeFile(io, .{ .sub_path = "PIONEER/rekordbox/exportLibrary.db", .data = image });
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    defer ex.deinit();
+    try testing.expectError(error.Sqlite, ex.openOneLibrary());
+    try testing.expect(ex.lastSqliteError() != null);
+}
+
+test "lastSqliteError says why an OL write failed" {
+    if (onelibrary.mode == .off) return;
+    if (builtin.os.tag == .windows) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try copyFixtureFile(&tmp, io, alloc, "with_anlz", "PIONEER/rekordbox/export.pdb");
+    try copyFixtureOlDb(&tmp, io, alloc);
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    defer ex.deinit();
+    _ = try ex.addTrack(.{ .title = "new", .file_path = "/Contents/new.mp3" });
+
+    // The directory stays writable, so only the db itself refuses.
+    var db_file = try tmp.dir.openFile(io, "PIONEER/rekordbox/exportLibrary.db", .{});
+    defer db_file.close(io);
+    try db_file.setPermissions(io, .fromMode(0o444));
+    defer db_file.setPermissions(io, .fromMode(0o644)) catch {};
+
+    try testing.expectError(error.Sqlite, ex.save());
+    try testing.expect(std.mem.indexOf(u8, ex.lastSqliteError().?, "readonly") != null);
+}
+
 // --- OneLibrary writer mirror --------------------------------------------------------
 
 /// Copies one file of a fixture export into the same place under a
@@ -1044,7 +1123,7 @@ test "a failed OL batch rolls back whole and stays pending" {
     const db_path = try tmpOlDbPath(&tmp, alloc);
     defer alloc.free(db_path);
     {
-        var w = try onelibrary.Writer.open(io, db_path);
+        var w = try onelibrary.Writer.open(io, db_path, null);
         try w.insert(onelibrary.Artist{ .artist_id = 3 });
         try w.close();
     }
