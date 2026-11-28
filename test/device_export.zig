@@ -2890,8 +2890,9 @@ test "tags can be created before any track carries them" {
         try ex.save();
     }
 
-    const ext_before = try tmp.dir.readFileAlloc(io, "PIONEER/rekordbox/exportExt.pdb", alloc, .limited(1 << 22));
-    defer alloc.free(ext_before);
+    // An atomic write replaces the file, so the inode tells a rewrite
+    // from an untouched file even when the bytes come out the same.
+    const ext_before = try tmp.dir.statFile(io, "PIONEER/rekordbox/exportExt.pdb", .{});
     {
         var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
         defer ex.deinit();
@@ -2899,9 +2900,8 @@ test "tags can be created before any track carries them" {
         // Finding an existing tag queues no write.
         try testing.expectEqual(dark, try ex.getOrCreateTag(category, "Dark"));
         try ex.save();
-        const ext_after = try tmp.dir.readFileAlloc(io, "PIONEER/rekordbox/exportExt.pdb", alloc, .limited(1 << 22));
-        defer alloc.free(ext_after);
-        try testing.expectEqualSlices(u8, ext_before, ext_after);
+        const ext_after = try tmp.dir.statFile(io, "PIONEER/rekordbox/exportExt.pdb", .{});
+        try testing.expectEqual(ext_before.inode, ext_after.inode);
 
         // Tagging by label resolves to the tag created up front.
         const track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
