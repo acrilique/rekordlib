@@ -3,6 +3,7 @@
 // obtain one at https://mozilla.org/MPL/2.0/.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const anlz = @import("rekordlib").anlz;
 const device_export = @import("rekordlib").device_export;
 const onelibrary = @import("rekordlib").onelibrary;
@@ -576,6 +577,67 @@ test "OL reader hook is null without an exportLibrary.db" {
     try testing.expect((try ex.openOneLibrary()) == null);
     // The absent verdict is cached too.
     try testing.expect((try ex.openOneLibrary()) == null);
+}
+
+test "reading the OL db works on a write-protected export and writes nothing" {
+    if (onelibrary.mode == .off) return;
+    if (builtin.os.tag == .windows) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try copyFixtureFile(&tmp, io, alloc, "with_anlz", "PIONEER/rekordbox/export.pdb");
+    try copyFixtureOlDb(&tmp, io, alloc);
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var db_dir = try tmp.dir.openDir(io, "PIONEER/rekordbox", .{ .iterate = true });
+    defer db_dir.close(io);
+    const before = try db_dir.stat(io);
+    try db_dir.setPermissions(io, .fromMode(0o555));
+    defer db_dir.setPermissions(io, .fromMode(0o755)) catch {};
+
+    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    defer ex.deinit();
+    try testing.expectEqual(@as(usize, 2), (try ex.openOneLibrary()).?.contents.len);
+    var it = try ex.tracks();
+    defer it.deinit();
+    try testing.expect((try it.next()) != null);
+    // The mutation path loads the same db before anything is saved.
+    var rec = (try ex.trackByTitle("Bako (Original Mix)")).?;
+    defer rec.deinit();
+    try ex.updateTrack(rec.view.id, .{ .title = "Bako" });
+
+    // Sidecars created and removed again would still move the mtime.
+    try testing.expectEqual(before.mtime, (try db_dir.stat(io)).mtime);
+}
+
+test "reading the OL db recovers a non-empty WAL left beside it" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try copyFixtureFile(&tmp, io, alloc, "with_anlz", "PIONEER/rekordbox/export.pdb");
+    try copyFixtureOlDb(&tmp, io, alloc);
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+    const db_path = try tmpOlDbPath(&tmp, alloc);
+    defer alloc.free(db_path);
+
+    // A writer that has committed but not checkpointed: the change
+    // lives only in the WAL.
+    var writer = try onelibrary.Db.open(io, db_path);
+    defer writer.close();
+    try writer.exec("UPDATE content SET title = 'from the wal' WHERE content_id = 2;");
+    try testing.expect((try tmp.dir.statFile(io, "PIONEER/rekordbox/exportLibrary.db-wal", .{})).size != 0);
+
+    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    defer ex.deinit();
+    const lib = (try ex.openOneLibrary()).?;
+    try testing.expectEqualStrings("from the wal", lib.byId(onelibrary.Content, 2).?.title.?);
 }
 
 // --- OneLibrary writer mirror --------------------------------------------------------

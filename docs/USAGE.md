@@ -185,6 +185,8 @@ for (list.sessions) |s| {
 
 Newer exports carry a second database next to `export.pdb` — `exportLibrary.db`, the OneLibrary store — and every `create`d export builds one. `openOneLibrary` hands it back, or null when the export carries none. OneLibrary support is only compiled in with an sqlcipher backend (`-Donelibrary=vendored-sqlcipher` or `=system-sqlcipher`; see the README).
 
+Reading the db writes nothing, so a write-protected device reads like any other. The one exception is a db left with a non-empty `exportLibrary.db-wal` beside it by an interrupted writer: its first read recovers that WAL into the db, which needs write access.
+
 ```zig
 var ex = try rekordlib.device_export.DeviceExport.open(alloc, io, root);
 defer ex.deinit();

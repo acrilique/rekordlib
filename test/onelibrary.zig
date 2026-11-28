@@ -421,6 +421,30 @@ test "O2 load: a forged WAL sidecar cannot inflate the decode budget" {
     try testing.expectError(error.LibraryTooLarge, onelibrary.Library.load(alloc, db));
 }
 
+test "openReadOnly takes a path with URI metacharacters" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const image = try testutil.readFixture(
+        alloc,
+        "complete_export/with_anlz/PIONEER/rekordbox/exportLibrary.db",
+        .limited(1 << 20),
+    );
+    defer alloc.free(image);
+    const sub = "a#b?c%41d";
+    try tmp.dir.createDirPath(io, sub);
+    try tmp.dir.writeFile(io, .{ .sub_path = sub ++ "/exportLibrary.db", .data = image });
+    const db_path = try tmpDbPath(&tmp, alloc, sub ++ "/exportLibrary.db");
+    defer alloc.free(db_path);
+
+    var db = try onelibrary.Db.openReadOnly(io, db_path);
+    defer db.close();
+    try testing.expectEqual(@as(i64, 2), try db.scalarInt("SELECT COUNT(*) FROM content;"));
+}
+
 test "O2 keyed: by-id maps and the path join" {
     if (onelibrary.mode == .off) return;
     const alloc = testing.allocator;

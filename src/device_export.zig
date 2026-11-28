@@ -1183,7 +1183,9 @@ fn captureCwd(alloc: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
 /// at an existing export;
 /// [create](#rekordlib.device_export.DeviceExport.create) builds a fresh
 /// one in memory. [save](#rekordlib.device_export.DeviceExport.save) is
-/// the only call that writes;
+/// the only call that writes, with one exception: an `exportLibrary.db`
+/// left with a non-empty `-wal` beside it (an interrupted writer) has
+/// that WAL recovered into it the first time it is read;
 /// [deinit](#rekordlib.device_export.DeviceExport.deinit) discards
 /// whatever was never saved. Files the export carries but the handle
 /// does not model are ignored by design: `djprofile.nxs`
@@ -2186,7 +2188,7 @@ pub const DeviceExport = struct {
 
                 const path = try e.olDbPath();
                 defer e.alloc.free(path);
-                var db = try onelibrary.Db.open(e.io, path);
+                var db = try onelibrary.Db.openReadOnly(e.io, path);
                 errdefer db.close();
                 // Same tag-then-payload hazard as `openPdb`: load first.
                 const lib = try onelibrary.Library.load(e.alloc, db);
@@ -2246,7 +2248,7 @@ pub const DeviceExport = struct {
 
                 const path = try e.olDbPath();
                 defer e.alloc.free(path);
-                var db = try onelibrary.Db.open(e.io, path);
+                var db = try onelibrary.Db.openReadOnly(e.io, path);
                 errdefer db.close();
                 var lib = try onelibrary.Library.load(e.alloc, db);
                 defer lib.deinit();

@@ -490,7 +490,8 @@ fn sqlite_transient() ?*const fn (?*anyopaque) callconv(.c) void {
 
 /// An open OneLibrary database. [open](#rekordlib.onelibrary.Db.open) reads an existing db and
 /// recovers its WAL state; [openReadWriteCreate](#rekordlib.onelibrary.Db.openReadWriteCreate)
-/// also creates the file. Both apply the OL passphrase.
+/// also creates the file; [openReadOnly](#rekordlib.onelibrary.Db.openReadOnly) reads one
+/// without writing anything next to it. All apply the OL passphrase.
 pub const Db = struct {
     handle: *c.sqlite3,
     /// Bytes physically present under the db's path at open time: the
@@ -505,28 +506,56 @@ pub const Db = struct {
     /// (`io_seed`; salt/IV generation on write); read-only
     /// sessions never draw from it.
     pub fn open(io: std.Io, path: [:0]const u8) OpenError!Db {
-        return openFlags(io, path, c.SQLITE_OPEN_READWRITE, true);
+        return openFlags(io, path, path, c.SQLITE_OPEN_READWRITE, true);
+    }
+
+    /// Opens an existing db for reading without touching the disk: no
+    /// locks and no `-wal`/`-shm` sidecars, so a write-protected device
+    /// reads like any other. The exception is a db with a non-empty
+    /// `-wal` beside it (a writer died before its checkpoint): the main
+    /// file alone may be stale there, so this falls back to
+    /// [open](#rekordlib.onelibrary.Db.open), which recovers the WAL and
+    /// needs write access to do it.
+    pub fn openReadOnly(io: std.Io, path: [:0]const u8) OpenError!Db {
+        var wal_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const wal = std.mem.printSentinel(&wal_buf, "{s}-wal", .{path}, 0) catch return error.Sqlite;
+        if (sizeOf(std.Io.Dir.cwd().statFile(io, wal, .{})) != 0) return open(io, path);
+
+        // `immutable` is a URI parameter; the path's own `%`, `?` and `#`
+        // must not read as URI syntax, nor a leading `//` as an authority.
+        var uri_buf: [3 * std.fs.max_path_bytes + 32]u8 = undefined;
+        var uri: std.Io.Writer = .fixed(&uri_buf);
+        uri.writeAll(if (std.mem.startsWith(u8, path, "/")) "file://" else "file:") catch unreachable;
+        for (path) |byte| switch (byte) {
+            '%', '?', '#' => uri.print("%{X:0>2}", .{byte}) catch return error.Sqlite,
+            else => uri.writeByte(byte) catch return error.Sqlite,
+        };
+        uri.writeAll("?immutable=1\x00") catch return error.Sqlite;
+        const name = uri.buffered();
+        return openFlags(io, name[0 .. name.len - 1 :0], path, c.SQLITE_OPEN_READONLY | c.SQLITE_OPEN_URI, true);
     }
 
     pub fn openReadWriteCreate(io: std.Io, path: [:0]const u8) OpenError!Db {
-        return openFlags(io, path, c.SQLITE_OPEN_READWRITE | c.SQLITE_OPEN_CREATE, true);
+        return openFlags(io, path, path, c.SQLITE_OPEN_READWRITE | c.SQLITE_OPEN_CREATE, true);
     }
 
     /// Opens a db without applying the OL passphrase: plaintext fixtures
     /// (`testdata/ol/`) and consumer-written plain SQLite files. SQLCipher
     /// reads an unkeyed plaintext file exactly like stock SQLite.
     pub fn openPlaintext(io: std.Io, path: [:0]const u8) OpenError!Db {
-        return openFlags(io, path, c.SQLITE_OPEN_READWRITE, false);
+        return openFlags(io, path, path, c.SQLITE_OPEN_READWRITE, false);
     }
 
     /// Creates or opens a plaintext db without applying the OL
     /// passphrase ([Writer.create](#rekordlib.onelibrary.Writer.create) with `plaintext` writes
     /// such files).
     pub fn openPlaintextReadWriteCreate(io: std.Io, path: [:0]const u8) OpenError!Db {
-        return openFlags(io, path, c.SQLITE_OPEN_READWRITE | c.SQLITE_OPEN_CREATE, false);
+        return openFlags(io, path, path, c.SQLITE_OPEN_READWRITE | c.SQLITE_OPEN_CREATE, false);
     }
 
-    fn openFlags(io: std.Io, path: [:0]const u8, flags: c_int, keyed: bool) OpenError!Db {
+    /// `name` is what SQLite opens (a path, or a URI with
+    /// `SQLITE_OPEN_URI`); `path` is the db file it names.
+    fn openFlags(io: std.Io, name: [:0]const u8, path: [:0]const u8, flags: c_int, keyed: bool) OpenError!Db {
         if (mode == .off) olDisabled();
         // Hold the gate until the key pragma has copied the seed into
         // this db's provider ctx (plaintext opens need no seed, but the
@@ -535,7 +564,7 @@ pub const Db = struct {
         defer open_gate.unlock(io);
         io_seed = io;
         var handle: ?*c.sqlite3 = null;
-        const rc = api.open_v2(path.ptr, &handle, flags, null);
+        const rc = api.open_v2(name.ptr, &handle, flags, null);
         if (rc != c.SQLITE_OK) {
             if (handle) |h| _ = api.close_v2(h);
             return error.Sqlite;
@@ -544,8 +573,7 @@ pub const Db = struct {
         errdefer db.close();
         db.physical_bytes = physicalSize(io, path);
         if (!keyed) return db;
-        // key before any page read; the WAL-persisted fixture needs the
-        // read-write open above to recover without sidecar files present
+        // key before any page read
         const key_sql = "PRAGMA key = '" ++ passphrase ++ "';";
         try db.exec(key_sql);
         return db;
