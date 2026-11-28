@@ -1205,7 +1205,9 @@ fn captureCwd(alloc: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
 /// `analyze_date`, `publish_track_information` on the pdb side) are
 /// ignored in both directions — the ignore-vice-versa convention.
 /// Methods work on either shape, failing with `DatabaseNotFound` only
-/// when the root carries neither database.
+/// when the root carries neither database. A `-Donelibrary=off` build
+/// cannot read `exportLibrary.db`, so an OL-only export is
+/// `DatabaseNotFound` there too.
 ///
 /// Reads allocate by what they return. A result with its own `deinit`
 /// (a tree, a list, a record, an iterator) is built with the handle's
@@ -1659,14 +1661,14 @@ pub const DeviceExport = struct {
     /// pdb/OL-only duality is decided: the export's pdb when it carries
     /// one, else (in `-Donelibrary` builds) the OneLibrary store an
     /// OL-only export mutates through. `DatabaseNotFound` names a root
-    /// with no database at all.
+    /// with no database this build can read.
     /// ([save](#rekordlib.device_export.DeviceExport.save) resolves by
     /// hand: its two branches land different files, not two bodies of
     /// one vocabulary.)
     fn mutationStore(e: *DeviceExport) (WriterStateError || OlMirrorError || error{DatabaseNotFound})!MutationStore {
         const db = e.openPdb() catch |err| switch (err) {
             error.FileNotFound => {
-                if (onelibrary.mode == .off) return err;
+                if (onelibrary.mode == .off) return error.DatabaseNotFound;
                 const store = (try e.olStore()) orelse return error.DatabaseNotFound;
                 return .{ .ol = store };
             },
@@ -1683,7 +1685,7 @@ pub const DeviceExport = struct {
     fn readStore(e: *DeviceExport) (OpenPdbError || OpenOLError || error{DatabaseNotFound})!ReadStore {
         const db = e.openPdb() catch |err| switch (err) {
             error.FileNotFound => {
-                if (onelibrary.mode == .off) return err;
+                if (onelibrary.mode == .off) return error.DatabaseNotFound;
                 const lib = (try e.openOneLibrary()) orelse return error.DatabaseNotFound;
                 return .{ .ol = lib };
             },

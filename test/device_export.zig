@@ -4274,30 +4274,25 @@ test "a PIONEER-only root carries no database" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, root);
     defer ex.deinit();
-    if (onelibrary.mode == .off) {
-        // The OL fallback is compiled out; the pdb's absence is the
-        // verdict.
-        try testing.expectError(error.FileNotFound, ex.tracks());
-        try testing.expectError(error.FileNotFound, ex.playlists());
-        try testing.expectError(error.FileNotFound, ex.createPlaylist("p", .root));
-        // Nothing database-side can be pending, so a no-op save lands
-        // exactly what it has: nothing.
-        try ex.save();
-    } else {
-        try testing.expectError(error.DatabaseNotFound, ex.tracks());
-        try testing.expectError(error.DatabaseNotFound, ex.playlists());
-        try testing.expectError(
-            error.DatabaseNotFound,
-            ex.playlistTrackIds(alloc, .fromInt(1)),
-        );
-        try testing.expectError(error.DatabaseNotFound, ex.addTrack(.{ .title = "t" }));
-        try testing.expectError(error.DatabaseNotFound, ex.updateTrack(.fromInt(1), .{ .title = "t" }));
-        try testing.expectError(error.DatabaseNotFound, ex.removeTrack(.fromInt(1), .{}));
-        try testing.expectError(error.DatabaseNotFound, ex.createPlaylist("p", .root));
-        try testing.expectError(error.DatabaseNotFound, ex.addTrackToPlaylist(.fromInt(1), .fromInt(1)));
-        // Same as above: a no-op save on a database-less root succeeds.
-        try ex.save();
-    }
+    // The same verdict in every build: an off build has no OL fallback,
+    // but the caller still sees a root with no database.
+    try testing.expectError(error.DatabaseNotFound, ex.tracks());
+    try testing.expectError(error.DatabaseNotFound, ex.playlists());
+    try testing.expectError(
+        error.DatabaseNotFound,
+        ex.playlistTrackIds(alloc, .fromInt(1)),
+    );
+    try testing.expectError(error.DatabaseNotFound, ex.historyPlaylists());
+    try testing.expectError(error.DatabaseNotFound, ex.addTrack(.{ .title = "t" }));
+    try testing.expectError(error.DatabaseNotFound, ex.updateTrack(.fromInt(1), .{ .title = "t" }));
+    try testing.expectError(error.DatabaseNotFound, ex.removeTrack(.fromInt(1), .{}));
+    try testing.expectError(error.DatabaseNotFound, ex.createPlaylist("p", .root));
+    try testing.expectError(error.DatabaseNotFound, ex.addTrackToPlaylist(.fromInt(1), .fromInt(1)));
+    try testing.expectError(error.DatabaseNotFound, ex.createHistoryPlaylist("HISTORY 001"));
+    try testing.expectError(error.DatabaseNotFound, ex.addTagsToTrack(.fromInt(1), .fromInt(1), &.{"x"}));
+    // Nothing database-side can be pending, so a no-op save lands
+    // exactly what it has: nothing.
+    try ex.save();
 }
 
 test "OL-only roots read tracks through the OL db" {
@@ -4375,7 +4370,7 @@ test "OL-only roots read tracks through the OL db" {
     try testing.expect(missing == null);
 }
 
-test "off builds read OL-only roots as FileNotFound" {
+test "off builds read OL-only roots as DatabaseNotFound" {
     if (onelibrary.mode != .off) return;
     const alloc = testing.allocator;
     const io = testing.io;
@@ -4388,17 +4383,17 @@ test "off builds read OL-only roots as FileNotFound" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, root);
     defer ex.deinit();
-    // The fallback is not compiled in; the pdb's absence propagates.
-    try testing.expectError(error.FileNotFound, ex.tracks());
-    try testing.expectError(error.FileNotFound, ex.trackByPath("/Contents/a.mp3"));
-    try testing.expectError(error.FileNotFound, ex.playlists());
-    try testing.expectError(error.FileNotFound, ex.createPlaylist("p", .root));
+    // The fallback is not compiled in: no database this build can read.
+    try testing.expectError(error.DatabaseNotFound, ex.tracks());
+    try testing.expectError(error.DatabaseNotFound, ex.trackByPath("/Contents/a.mp3"));
+    try testing.expectError(error.DatabaseNotFound, ex.playlists());
+    try testing.expectError(error.DatabaseNotFound, ex.createPlaylist("p", .root));
     // Nothing database-side can be pending in an off build on this
     // root; a no-op save succeeds.
     try ex.save();
-    try testing.expectError(error.FileNotFound, ex.addTrack(.{ .title = "t" }));
-    try testing.expectError(error.FileNotFound, ex.updateTrack(.fromInt(1), .{ .title = "t" }));
-    try testing.expectError(error.FileNotFound, ex.removeTrack(.fromInt(1), .{}));
+    try testing.expectError(error.DatabaseNotFound, ex.addTrack(.{ .title = "t" }));
+    try testing.expectError(error.DatabaseNotFound, ex.updateTrack(.fromInt(1), .{ .title = "t" }));
+    try testing.expectError(error.DatabaseNotFound, ex.removeTrack(.fromInt(1), .{}));
 }
 
 test "OL-only roots add tracks through the OL db" {
