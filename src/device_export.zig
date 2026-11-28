@@ -933,6 +933,17 @@ pub const HistoryEditError = HistoryError || pdb.Database.RemoveRowError;
 /// `exportLibrary.db`.
 pub const TrackViewError = OpenPdbError || ScanError || OpenOLError || error{DatabaseNotFound};
 
+/// Error of
+/// [DeviceExport.trackAnalysis](#rekordlib.device_export.DeviceExport.trackAnalysis):
+/// resolving the track, then reading and parsing its analysis files (one
+/// over [anlz_limit](#rekordlib.device_export.anlz_limit) is
+/// `StreamTooLong`).
+pub const TrackAnalysisError =
+    TrackViewError ||
+    std.Io.Dir.ReadFileAllocError ||
+    anlz.ParseError ||
+    error{UnknownTrack};
+
 /// Whether a track view found a OneLibrary counterpart. The pdb row is
 /// the spine either way; `pdb_only` means the export carries no OL db,
 /// or none of its `content` rows join by path. A view built on an
@@ -1063,7 +1074,10 @@ pub const TrackPatch = struct {
     /// new analysis carries data for is rewritten, each one it does not
     /// is deleted, and nothing of the old files survives — a section
     /// the new [Analysis](#rekordlib.anlz.Analysis) leaves null (say
-    /// Rekordbox's `PVBR` or `PQT2`) is gone. `analyze_path` is set when
+    /// Rekordbox's `PVBR` or `PQT2`) is gone. To change part of an
+    /// analysis and keep the rest, start from
+    /// [trackAnalysis](#rekordlib.device_export.DeviceExport.trackAnalysis).
+    /// `analyze_path` is set when
     /// the track had none. Combined with `file_path`, the new analysis
     /// lands at the new path. The OL `analysisDataUpdateCount` is the
     /// caller's to bump through `analysis_data_update_count`.
@@ -1170,7 +1184,7 @@ pub const RelocateError =
 /// moves bytes.
 const PendingAnlz = struct {
     path: []u8,
-    image: []u8,
+    image: []const u8,
 
     fn deinit(file: *PendingAnlz, alloc: std.mem.Allocator) void {
         alloc.free(file.path);
@@ -2205,6 +2219,67 @@ pub const DeviceExport = struct {
                 return null;
             },
         }
+    }
+
+    /// The analysis of track `id`, read from its `ANLZ0000` siblings
+    /// through [parseAnalysis](#rekordlib.anlz.parseAnalysis); null when
+    /// the track has none of the three. It is the track's analysis as the
+    /// next [save](#rekordlib.device_export.DeviceExport.save) would
+    /// leave it: one queued by
+    /// [addTrack](#rekordlib.device_export.DeviceExport.addTrack) or by
+    /// an `analysis` patch stands in for the files, and a renamed track's
+    /// files are read where they still are. The result is allocated from
+    /// `alloc` and freed by its `deinit`. Edited or not, it can go back
+    /// through [TrackPatch](#rekordlib.device_export.TrackPatch).`analysis`,
+    /// which then keeps every section the files carried.
+    pub fn trackAnalysis(
+        e: *DeviceExport,
+        alloc: std.mem.Allocator,
+        id: TrackId,
+    ) TrackAnalysisError!?anlz.ParsedAnalysis {
+        var record = (try e.trackById(id)) orelse return error.UnknownTrack;
+        defer record.deinit();
+        const path = record.view.file_path;
+        if (path.len == 0) return null;
+
+        const hosts = try e.anlzSiblingHostPaths(path);
+        defer for (hosts) |slot| {
+            if (slot) |p| e.alloc.free(p);
+        };
+        const superseded = e.reanalysed.contains(id.int());
+        const relocation = e.relocations.get(id.int());
+
+        var read: [3]?[]u8 = .{ null, null, null };
+        defer for (read) |slot| {
+            if (slot) |image| e.alloc.free(image);
+        };
+        var images: [3]?[]const u8 = .{ null, null, null };
+        for (hosts, &read, &images) |slot, *owned, *image| {
+            const host = slot orelse continue;
+            var i = e.pending_anlz.items.len;
+            while (i > 0) {
+                i -= 1;
+                const file = e.pending_anlz.items[i];
+                if (std.mem.eql(u8, file.path, host)) {
+                    image.* = file.image;
+                    break;
+                }
+            }
+            if (image.* != null or superseded) continue;
+
+            const moved = if (relocation) |rel|
+                try std.fs.path.join(e.alloc, &.{ rel.from_dir, std.fs.path.basename(host) })
+            else
+                null;
+            defer if (moved) |p| e.alloc.free(p);
+            owned.* = e.dir.readFileAlloc(e.io, moved orelse host, e.alloc, anlz_limit) catch |err| switch (err) {
+                error.FileNotFound => continue,
+                else => return err,
+            };
+            image.* = owned.*;
+        }
+        if (images[0] == null and images[1] == null and images[2] == null) return null;
+        return try anlz.parseAnalysis(alloc, .{ .dat = images[0], .ext = images[1], .two_ex = images[2] });
     }
 
     /// The export's OneLibrary db (`exportLibrary.db`, carried by newer
@@ -3645,7 +3720,7 @@ pub const DeviceExport = struct {
 
     /// The host paths of `audio_path`'s three ANLZ siblings; an entry is
     /// null when its path could not be built (an invalid path).
-    fn anlzSiblingHostPaths(e: *DeviceExport, audio_path: []const u8) PathError![3]?[]u8 {
+    fn anlzSiblingHostPaths(e: *DeviceExport, audio_path: []const u8) std.mem.Allocator.Error![3]?[]u8 {
         var paths: [3]?[]u8 = undefined;
         paths[0] = e.layout.anlzDatFile(e.alloc, audio_path) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,

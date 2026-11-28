@@ -6052,6 +6052,277 @@ test "an analysis patch replaces the files and keeps the track" {
     try testing.expectEqualSlices(device_export.TrackId, playlists_before, playlists_after);
 }
 
+/// Reads the three analysis siblings of `audio_path` under `tmp`. The
+/// caller frees each.
+fn readAnlzSiblings(
+    tmp: *testing.TmpDir,
+    io: std.Io,
+    alloc: std.mem.Allocator,
+    audio_path: []const u8,
+) ![3][]u8 {
+    var images: [3][]u8 = undefined;
+    var n: usize = 0;
+    errdefer for (images[0..n]) |image| alloc.free(image);
+    for ([_][]const u8{ "ANLZ0000.DAT", "ANLZ0000.EXT", "ANLZ0000.2EX" }) |name| {
+        const sub = try anlzSubPath(alloc, audio_path, name);
+        defer alloc.free(sub);
+        images[n] = try tmp.dir.readFileAlloc(io, sub, alloc, .limited(1 << 24));
+        n += 1;
+    }
+    return images;
+}
+
+test "a track's analysis patched back unchanged leaves its files byte-identical" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyWithAnlzFixture(&tmp, io, alloc);
+
+    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    defer ex.deinit();
+    for (with_anlz_tracks) |track| {
+        const before = try readAnlzSiblings(&tmp, io, alloc, track.audio_path);
+        defer for (before) |image| alloc.free(image);
+
+        var rec = (try ex.trackByPath(track.audio_path)).?;
+        defer rec.deinit();
+        var parsed = (try ex.trackAnalysis(alloc, rec.view.id)).?;
+        defer parsed.deinit();
+        try testing.expect(parsed.analysis.beats.len > 0);
+        try testing.expect(parsed.analysis.vbr != null);
+        try testing.expect(parsed.analysis.detail_mono != null);
+        try testing.expect(parsed.analysis.band3_detail != null);
+
+        try ex.updateTrack(rec.view.id, .{ .analysis = &parsed.analysis });
+        try ex.save();
+
+        const after = try readAnlzSiblings(&tmp, io, alloc, track.audio_path);
+        defer for (after) |image| alloc.free(image);
+        for (before, after) |want, got| try testing.expectEqualSlices(u8, want, got);
+    }
+}
+
+test "an edited analysis keeps the sections it did not touch" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyWithAnlzFixture(&tmp, io, alloc);
+
+    const path = with_anlz_tracks[0].audio_path;
+    const before = try readAnlzSiblings(&tmp, io, alloc, path);
+    defer for (before) |image| alloc.free(image);
+
+    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    defer ex.deinit();
+    var rec = (try ex.trackByPath(path)).?;
+    defer rec.deinit();
+    var parsed = (try ex.trackAnalysis(alloc, rec.view.id)).?;
+    defer parsed.deinit();
+
+    // One more memory cue, allocated from the result's own arena.
+    const old = parsed.analysis.memory_cues.?;
+    const grown = try parsed.arena.allocator().alloc(anlz.Cue, old.len + 1);
+    @memcpy(grown[0..old.len], old);
+    grown[old.len] = .{ .time = 12_345 };
+    parsed.analysis.memory_cues = grown;
+    try ex.updateTrack(rec.view.id, .{ .analysis = &parsed.analysis });
+    try ex.save();
+
+    const after = try readAnlzSiblings(&tmp, io, alloc, path);
+    defer for (after) |image| alloc.free(image);
+    try testing.expectEqualSlices(u8, before[1], after[1]);
+    try testing.expectEqualSlices(u8, before[2], after[2]);
+
+    var was = try anlz.Anlz.parse(alloc, before[0]);
+    defer was.deinit();
+    var now = try anlz.Anlz.parse(alloc, after[0]);
+    defer now.deinit();
+    try testing.expectEqual(was.sections.len, now.sections.len);
+    try testing.expectEqualSlices(u8, was.findSection(.vbr).?.data, now.findSection(.vbr).?.data);
+    try testing.expectEqualSlices(anlz.Beat, was.findSection(.beat_grid).?.beats, now.findSection(.beat_grid).?.beats);
+    const memory = now.sections[now.sections.len - 1].cue_list;
+    try testing.expectEqual(anlz.CueListType.memory_cues, memory.list_type);
+    try testing.expectEqual(old.len + 1, memory.cues.len);
+    try testing.expectEqual(@as(u32, 12_345), memory.cues[old.len].time);
+}
+
+test "trackAnalysis tells an unknown track from one without analysis" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+
+    var ex = try device_export.DeviceExport.create(alloc, io, root, .{});
+    defer ex.deinit();
+    const bare = try ex.addTrack(.{ .title = "bare", .file_path = "/Contents/bare.mp3" });
+    try testing.expect((try ex.trackAnalysis(alloc, bare.id)) == null);
+    try testing.expectError(error.UnknownTrack, ex.trackAnalysis(alloc, .fromInt(bare.id.int() + 100)));
+
+    // A queued analysis is readable before the save that writes it, and
+    // from the files after.
+    var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 14_000, .time = 0 }};
+    var band3_preview = [1]anlz.Waveform3BandColumn{.{ .energy_low = 1 }};
+    const input = anlz.Analysis{ .beats = &beats, .band3_preview = &band3_preview };
+    const analysed = try ex.addTrack(.{
+        .title = "analysed",
+        .file_path = "/Contents/analysed.mp3",
+        .analysis = &input,
+    });
+    for (0..2) |round| {
+        var parsed = (try ex.trackAnalysis(alloc, analysed.id)).?;
+        defer parsed.deinit();
+        try testing.expectEqualSlices(anlz.Beat, &beats, parsed.analysis.beats);
+        try testing.expectEqualSlices(anlz.Waveform3BandColumn, &band3_preview, parsed.analysis.band3_preview.?);
+        // The analysis carries no `.EXT`.
+        try testing.expect(parsed.analysis.detail_mono == null);
+        if (round == 0) try ex.save();
+    }
+    try testing.expect((try ex.trackAnalysis(alloc, bare.id)) == null);
+}
+
+test "trackAnalysis follows an unsaved rename and an unsaved re-analysis" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    const old_path = with_anlz_tracks[0].audio_path;
+    const new_path = "/Contents/Renamed/moved.mp3";
+    var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 14_000, .time = 0 }};
+    const input = anlz.Analysis{ .beats = &beats };
+
+    const Order = enum { rename_only, analysis_only, analysis_first, rename_first };
+    for ([_]Order{ .rename_only, .analysis_only, .analysis_first, .rename_first }) |order| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmpExportPath(&tmp, alloc);
+        defer alloc.free(root);
+        try copyWithAnlzFixture(&tmp, io, alloc);
+
+        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        defer ex.deinit();
+        var rec = (try ex.trackByPath(old_path)).?;
+        defer rec.deinit();
+        const id = rec.view.id;
+        var original = (try ex.trackAnalysis(alloc, id)).?;
+        defer original.deinit();
+
+        switch (order) {
+            .rename_only => try ex.updateTrack(id, .{ .file_path = new_path }),
+            .analysis_only => try ex.updateTrack(id, .{ .analysis = &input }),
+            .analysis_first => {
+                try ex.updateTrack(id, .{ .analysis = &input });
+                try ex.updateTrack(id, .{ .file_path = new_path });
+            },
+            .rename_first => {
+                try ex.updateTrack(id, .{ .file_path = new_path });
+                try ex.updateTrack(id, .{ .analysis = &input });
+            },
+        }
+
+        // Before the save and after it, the same answer.
+        for (0..2) |round| {
+            var parsed = (try ex.trackAnalysis(alloc, id)).?;
+            defer parsed.deinit();
+            if (order == .rename_only) {
+                // The files have not moved yet; they are still the track's.
+                try testing.expectEqualSlices(anlz.Beat, original.analysis.beats, parsed.analysis.beats);
+                try testing.expectEqual(original.analysis.detail_mono.?.len, parsed.analysis.detail_mono.?.len);
+                try testing.expectEqual(original.analysis.band3_detail.?.len, parsed.analysis.band3_detail.?.len);
+            } else {
+                // The replacement only: nothing of the files it supersedes.
+                try testing.expectEqualSlices(anlz.Beat, &beats, parsed.analysis.beats);
+                try testing.expect(parsed.analysis.vbr == null);
+                try testing.expect(parsed.analysis.detail_mono == null);
+                try testing.expect(parsed.analysis.band3_detail == null);
+            }
+            if (round == 0) try ex.save();
+        }
+    }
+}
+
+test "OL-only roots read a track's analysis" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyFixtureOlDb(&tmp, io, alloc);
+
+    var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 14_000, .time = 0 }};
+    var detail = [1]anlz.WaveformPreviewColumn{.{ .height = 3 }};
+    const input = anlz.Analysis{ .beats = &beats, .detail_mono = &detail };
+
+    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    defer ex.deinit();
+    const added = try ex.addTrack(.{
+        .title = "analysed",
+        .file_path = "/Contents/analysed.mp3",
+        .analysis = &input,
+    });
+    try testing.expectError(error.UnknownTrack, ex.trackAnalysis(alloc, .fromInt(added.id.int() + 1000)));
+
+    // Queued, saved, renamed and not saved yet, then saved again.
+    for (0..4) |round| {
+        var parsed = (try ex.trackAnalysis(alloc, added.id)).?;
+        defer parsed.deinit();
+        try testing.expectEqualSlices(anlz.Beat, &beats, parsed.analysis.beats);
+        try testing.expectEqualSlices(anlz.WaveformPreviewColumn, &detail, parsed.analysis.detail_mono.?);
+        try testing.expect(parsed.analysis.band3_detail == null);
+        switch (round) {
+            0, 2 => try ex.save(),
+            1 => try ex.updateTrack(added.id, .{ .file_path = "/Contents/Renamed/moved.mp3" }),
+            else => {},
+        }
+    }
+}
+
+test "trackAnalysis reads the siblings a track has" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+    try copyWithAnlzFixture(&tmp, io, alloc);
+
+    const path = with_anlz_tracks[1].audio_path;
+    const two_ex = try anlzSubPath(alloc, path, "ANLZ0000.2EX");
+    defer alloc.free(two_ex);
+    try tmp.dir.deleteFile(io, two_ex);
+
+    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    defer ex.deinit();
+    var rec = (try ex.trackByPath(path)).?;
+    defer rec.deinit();
+    var parsed = (try ex.trackAnalysis(alloc, rec.view.id)).?;
+    defer parsed.deinit();
+    try testing.expect(parsed.analysis.beats.len > 0);
+    try testing.expectEqual(@as(usize, 2), parsed.analysis.hot_cues.?.len);
+    try testing.expect(parsed.analysis.color_detail != null);
+    try testing.expect(parsed.analysis.band3_detail == null);
+    try testing.expect(parsed.analysis.band3_scales == null);
+
+    // A corrupt sibling is an error, not a missing one.
+    const dat = try anlzSubPath(alloc, path, "ANLZ0000.DAT");
+    defer alloc.free(dat);
+    try tmp.dir.writeFile(io, .{ .sub_path = dat, .data = "not an analysis file" });
+    try testing.expectError(error.InvalidFormat, ex.trackAnalysis(alloc, rec.view.id));
+}
+
 test "an analysis patch supersedes a rename's relocation in any order" {
     const alloc = testing.allocator;
     const io = testing.io;

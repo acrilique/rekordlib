@@ -1253,6 +1253,30 @@ pub fn serializeFile(alloc: std.mem.Allocator, header_data: []const u8, sections
     return e.toOwnedSlice();
 }
 
+const Image = struct {
+    header_data: []const u8,
+    sections: []Content,
+};
+
+/// Parses an ANLZ image, every value copied into `a` (an arena).
+fn parseImage(a: std.mem.Allocator, buf: []const u8) ParseError!Image {
+    var c = bin.Cursor.initAlloc(a, buf);
+    const header = try bin.takeStruct(&c, Header, .big);
+    if (header.kind != .file) return error.InvalidFormat;
+    if (header.size < 12 or header.total_size < header.size) return error.InvalidFormat;
+    const header_data = try a.dupe(u8, try c.takeBytes(header.remainingSize()));
+    const sections_region = try c.takeBytes(header.contentSize());
+    if (!c.atEnd()) return error.InvalidFormat;
+
+    var sections = std.ArrayList(Content).empty;
+    var sc = bin.Cursor.initAlloc(a, sections_region);
+    while (!sc.atEnd()) {
+        const section_header = try bin.takeStruct(&sc, Header, .big);
+        try sections.append(a, try parseContent(&sc, a, section_header));
+    }
+    return .{ .header_data = header_data, .sections = sections.items };
+}
+
 /// Represents a whole `ANLZ0000.{DAT,EXT,2EX}` file.
 pub const Anlz = struct {
     /// Arena that owns every variable-size value reachable from this
@@ -1274,26 +1298,11 @@ pub const Anlz = struct {
         errdefer alloc.destroy(arena);
         arena.* = std.heap.ArenaAllocator.init(alloc);
         errdefer arena.deinit();
-        const a = arena.allocator();
-
-        var c = bin.Cursor.initAlloc(a, buf);
-        const header = try bin.takeStruct(&c, Header, .big);
-        if (header.kind != .file) return error.InvalidFormat;
-        if (header.size < 12 or header.total_size < header.size) return error.InvalidFormat;
-        const header_data = try a.dupe(u8, try c.takeBytes(header.remainingSize()));
-        const sections_region = try c.takeBytes(header.contentSize());
-        if (!c.atEnd()) return error.InvalidFormat;
-
-        var sections = std.ArrayList(Content).empty;
-        var sc = bin.Cursor.initAlloc(a, sections_region);
-        while (!sc.atEnd()) {
-            const section_header = try bin.takeStruct(&sc, Header, .big);
-            try sections.append(a, try parseContent(&sc, a, section_header));
-        }
+        const image = try parseImage(arena.allocator(), buf);
         return .{
             .arena = arena,
-            .header_data = header_data,
-            .sections = sections.items,
+            .header_data = image.header_data,
+            .sections = image.sections,
         };
     }
 
@@ -1696,8 +1705,8 @@ pub const PerformanceData = struct {
 };
 
 /// The analysis content of one track — the sections of its `ANLZ0000`
-/// siblings — built by [buildAnalysis](#rekordlib.anlz.buildAnalysis) and
-/// written by
+/// siblings — built by [buildAnalysis](#rekordlib.anlz.buildAnalysis) or
+/// read by [parseAnalysis](#rekordlib.anlz.parseAnalysis), and written by
 /// [serializeAnalysis](#rekordlib.anlz.serializeAnalysis) and the device
 /// writer ([TrackInput](#rekordlib.device_export.TrackInput).`analysis`).
 /// An optional field is a section: null leaves it out, an empty slice
@@ -1758,7 +1767,9 @@ pub const Analysis = struct {
 
     /// Frees what [buildAnalysis](#rekordlib.anlz.buildAnalysis)
     /// allocates: the beats, the cue lists and the waveform columns. The
-    /// remaining fields are the caller's.
+    /// remaining fields are the caller's. A parsed analysis is freed by
+    /// [ParsedAnalysis.deinit](#rekordlib.anlz.ParsedAnalysis.deinit)
+    /// instead.
     pub fn deinit(input: *const Analysis, alloc: std.mem.Allocator) void {
         alloc.free(input.beats);
         if (input.hot_cues) |cues| alloc.free(cues);
@@ -1783,14 +1794,18 @@ pub const Analysis = struct {
     }
 };
 
-/// The serialized `ANLZ0000` siblings of one track, as built by
-/// [serializeAnalysis](#rekordlib.anlz.serializeAnalysis); null where the
-/// analysis carries nothing for that sibling.
+/// The serialized `ANLZ0000` siblings of one track: what
+/// [serializeAnalysis](#rekordlib.anlz.serializeAnalysis) builds and
+/// [parseAnalysis](#rekordlib.anlz.parseAnalysis) reads. A sibling is null
+/// where the analysis carries nothing for it, or the track has no such
+/// file.
 pub const AnalysisFiles = struct {
-    dat: ?[]u8 = null,
-    ext: ?[]u8 = null,
-    two_ex: ?[]u8 = null,
+    dat: ?[]const u8 = null,
+    ext: ?[]const u8 = null,
+    two_ex: ?[]const u8 = null,
 
+    /// Frees the images
+    /// [serializeAnalysis](#rekordlib.anlz.serializeAnalysis) returned.
     pub fn deinit(files: *const AnalysisFiles, alloc: std.mem.Allocator) void {
         if (files.dat) |image| alloc.free(image);
         if (files.ext) |image| alloc.free(image);
@@ -1883,6 +1898,169 @@ pub fn serializeAnalysis(
     }, analysis.two_ex_other);
 
     return files;
+}
+
+/// An [Analysis](#rekordlib.anlz.Analysis) read by
+/// [parseAnalysis](#rekordlib.anlz.parseAnalysis). The arena owns every
+/// slice `analysis` reaches, and serves edits too: allocate a replacement
+/// slice from it and [deinit](#rekordlib.anlz.ParsedAnalysis.deinit)
+/// frees it with the rest.
+pub const ParsedAnalysis = struct {
+    arena: *std.heap.ArenaAllocator,
+    analysis: Analysis,
+
+    pub fn deinit(parsed: *ParsedAnalysis) void {
+        const child = parsed.arena.child_allocator;
+        parsed.arena.deinit();
+        child.destroy(parsed.arena);
+    }
+};
+
+/// Whether a waveform section's unknown preamble field holds the value
+/// the writer emits.
+fn hasDefaultUnknown(section: anytype) bool {
+    return section.unknown == (@TypeOf(section){}).unknown;
+}
+
+/// Files `list` into `slot`, unless the slot is taken or writing it back
+/// from there would not reproduce the list.
+fn takeCueList(slot: *?[]Cue, list: CueList, entry_size: *?u32) bool {
+    if (slot.* != null or list.unknown != 0) return false;
+    if (list.cues.len > 0) {
+        if (entry_size.*) |size| {
+            if (size != list.entry_header_size) return false;
+        } else entry_size.* = list.entry_header_size;
+    }
+    slot.* = list.cues;
+    return true;
+}
+
+/// Reads the sibling images of one track into an
+/// [Analysis](#rekordlib.anlz.Analysis), copying everything, so the
+/// images may be freed afterwards. Nothing but the leading path section
+/// is dropped: a section the fields cannot reproduce exactly lands in the
+/// sibling's `_other` list (see
+/// [Analysis](#rekordlib.anlz.Analysis).`dat_other`). Passing the result
+/// to [serializeAnalysis](#rekordlib.anlz.serializeAnalysis) with the
+/// same path rebuilds a file Rekordbox wrote byte for byte; a file with
+/// its sections in another order comes back in Rekordbox's order.
+pub fn parseAnalysis(alloc: std.mem.Allocator, files: AnalysisFiles) ParseError!ParsedAnalysis {
+    const arena = try alloc.create(std.heap.ArenaAllocator);
+    errdefer alloc.destroy(arena);
+    arena.* = std.heap.ArenaAllocator.init(alloc);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+
+    var out: Analysis = .{};
+    var entry_size: ?u32 = null;
+
+    if (files.dat) |buf| {
+        var other: std.ArrayList(Content) = .empty;
+        var seen_path = false;
+        for ((try parseImage(a, buf)).sections) |section| {
+            const placed = switch (section) {
+                .path => !seen_path,
+                .vbr => out.vbr == null,
+                .beat_grid => |grid| out.beats.len == 0 and grid.beats.len > 0 and
+                    grid.unknown1 == (BeatGrid{}).unknown1 and grid.unknown2 == (BeatGrid{}).unknown2,
+                .cue_list => |list| switch (list.list_type) {
+                    .hot_cues => takeCueList(&out.hot_cues, list, &entry_size),
+                    .memory_cues => takeCueList(&out.memory_cues, list, &entry_size),
+                    _ => false,
+                },
+                .waveform_preview => |w| out.preview_mono.len == 0 and w.data.len > 0 and hasDefaultUnknown(w),
+                .tiny_waveform_preview => |w| out.tiny_preview.len == 0 and w.data.len > 0 and hasDefaultUnknown(w),
+                else => false,
+            };
+            if (!placed) {
+                try other.append(a, section);
+                continue;
+            }
+            switch (section) {
+                .path => seen_path = true,
+                .vbr => |vbr| out.vbr = vbr,
+                .beat_grid => |grid| out.beats = grid.beats,
+                .waveform_preview => |w| out.preview_mono = w.data,
+                .tiny_waveform_preview => |w| out.tiny_preview = w.data,
+                else => {},
+            }
+        }
+        out.dat_other = other.items;
+    }
+
+    if (files.ext) |buf| {
+        var other: std.ArrayList(Content) = .empty;
+        var seen_path = false;
+        for ((try parseImage(a, buf)).sections) |section| {
+            const placed = switch (section) {
+                .path => !seen_path,
+                .cue_list => |list| switch (list.list_type) {
+                    .hot_cues => takeCueList(&out.hot_cues_in_ext, list, &entry_size),
+                    .memory_cues => takeCueList(&out.memory_cues_in_ext, list, &entry_size),
+                    _ => false,
+                },
+                .extended_cue_list => |list| switch (list.list_type) {
+                    .hot_cues => out.hot_cues_extended == null,
+                    .memory_cues => out.memory_cues_extended == null,
+                    _ => false,
+                },
+                .unknown => |raw| raw.kind == .extended_beat_grid and out.beats_extended == null,
+                .waveform_detail => out.detail_mono == null,
+                .waveform_color_detail => |w| out.color_detail == null and hasDefaultUnknown(w),
+                .waveform_color_preview => |w| out.color_preview == null and hasDefaultUnknown(w),
+                .song_structure => out.song_structure == null,
+                else => false,
+            };
+            if (!placed) {
+                try other.append(a, section);
+                continue;
+            }
+            switch (section) {
+                .path => seen_path = true,
+                .extended_cue_list => |list| if (list.list_type == .hot_cues) {
+                    out.hot_cues_extended = list.cues;
+                } else {
+                    out.memory_cues_extended = list.cues;
+                },
+                .unknown => |raw| out.beats_extended = raw,
+                .waveform_detail => |w| out.detail_mono = w.data,
+                .waveform_color_detail => |w| out.color_detail = w.data,
+                .waveform_color_preview => |w| out.color_preview = w.data,
+                .song_structure => |ss| out.song_structure = ss,
+                else => {},
+            }
+        }
+        out.ext_other = other.items;
+    }
+
+    if (files.two_ex) |buf| {
+        var other: std.ArrayList(Content) = .empty;
+        var seen_path = false;
+        for ((try parseImage(a, buf)).sections) |section| {
+            const placed = switch (section) {
+                .path => !seen_path,
+                .waveform_3band_detail => out.band3_detail == null,
+                .waveform_3band_preview => out.band3_preview == null,
+                .waveform_3band_scales => out.band3_scales == null,
+                else => false,
+            };
+            if (!placed) {
+                try other.append(a, section);
+                continue;
+            }
+            switch (section) {
+                .path => seen_path = true,
+                .waveform_3band_detail => |w| out.band3_detail = w.data,
+                .waveform_3band_preview => |w| out.band3_preview = w.data,
+                .waveform_3band_scales => |scales| out.band3_scales = scales.scales,
+                else => {},
+            }
+        }
+        out.two_ex_other = other.items;
+    }
+
+    if (entry_size) |size| out.cue_entry_header_size = size;
+    return .{ .arena = arena, .analysis = out };
 }
 
 /// The seven waveform column groups of an ANLZ file plus the 3-band

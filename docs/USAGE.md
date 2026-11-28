@@ -31,6 +31,29 @@ Renaming goes through the same patch: if `updateTrack` gets a non-null `file_pat
 
 Re-analysing goes through the patch too: a non-null `analysis` (built like the one `addTrack` takes, shown below) replaces the track's ANLZ files at the next `save`, and the track keeps its id, playlists and tags. The replacement is wholesale. A sibling the new analysis has no data for is deleted, and nothing of the old files is kept: a section the new `Analysis` leaves null (say Rekordbox's `PVBR` or `PQT2`, which `buildAnalysis` does not produce) is gone.
 
+To read a track's analysis, or to change part of it and keep the rest, use `trackAnalysis`. It reads the three ANLZ siblings into one `Analysis`, and what it returns can go straight back through the patch:
+
+```zig
+var parsed = (try ex.trackAnalysis(alloc, track.id)) orelse return; // null: no analysis
+defer parsed.deinit();
+const analysis = &parsed.analysis;
+
+for (analysis.hot_cues orelse &.{}) |cue|
+    std.debug.print("hot cue {d} at {d} ms\n", .{ cue.hot_cue, cue.time });
+
+// Add a memory cue. The result's arena owns the new slice too.
+const old = analysis.memory_cues orelse &.{};
+const cues = try parsed.arena.allocator().alloc(rekordlib.anlz.Cue, old.len + 1);
+@memcpy(cues[0..old.len], old);
+cues[old.len] = .{ .time = 61_500 };
+analysis.memory_cues = cues;
+
+try ex.updateTrack(track.id, .{ .analysis = analysis });
+try ex.save();
+```
+
+Hot and memory cues are separate lists, each in a plain form (`hot_cues`, `memory_cues`) and an extended one that carries labels and colors (`hot_cues_extended`, `memory_cues_extended`); the example touches only the plain list, so a real edit would add the cue to both. The read keeps every section of the files, including the ones this library has no type for, so a file Rekordbox wrote comes back out byte for byte when nothing was changed. An unsaved change counts: a queued analysis is what `trackAnalysis` returns, before `save` as after.
+
 `save` lands everything, in an order a crash cannot corrupt:
 
 1. the default directory tree (created exports)

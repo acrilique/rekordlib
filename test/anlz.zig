@@ -1560,6 +1560,347 @@ const fixture_tracks = [_][]const u8{
     "complete_export/with_anlz/PIONEER/USBANLZ/P01F/00004BC5",
 };
 
+test "a parsed analysis rebuilds the fixture files byte for byte" {
+    const alloc = testing.allocator;
+    for (fixture_tracks) |dir| {
+        var path_buf: [128]u8 = undefined;
+        const dat = try readFixture(alloc, try std.fmt.bufPrint(&path_buf, "{s}/ANLZ0000.DAT", .{dir}));
+        defer alloc.free(dat);
+        const ext = try readFixture(alloc, try std.fmt.bufPrint(&path_buf, "{s}/ANLZ0000.EXT", .{dir}));
+        defer alloc.free(ext);
+        const ex2 = try readFixture(alloc, try std.fmt.bufPrint(&path_buf, "{s}/ANLZ0000.2EX", .{dir}));
+        defer alloc.free(ex2);
+
+        var parsed = try anlz.parseAnalysis(alloc, .{ .dat = dat, .ext = ext, .two_ex = ex2 });
+        defer parsed.deinit();
+        const analysis = &parsed.analysis;
+
+        // Rekordbox's files fit the fields outright.
+        try testing.expectEqual(@as(usize, 0), analysis.dat_other.len);
+        try testing.expectEqual(@as(usize, 0), analysis.ext_other.len);
+        try testing.expectEqual(@as(usize, 0), analysis.two_ex_other.len);
+        try testing.expect(analysis.beats.len > 0);
+        try testing.expect(analysis.hot_cues != null);
+        try testing.expect(analysis.memory_cues != null);
+        try testing.expect(analysis.hot_cues_in_ext != null);
+        try testing.expect(analysis.memory_cues_in_ext != null);
+        try testing.expect(analysis.hot_cues_extended != null);
+        try testing.expect(analysis.memory_cues_extended != null);
+        try testing.expect(analysis.vbr != null);
+        try testing.expect(analysis.beats_extended != null);
+
+        var dat_file = try anlz.Anlz.parse(alloc, dat);
+        defer dat_file.deinit();
+        const track_path = try dat_file.findSection(.path).?.path.utf8(alloc);
+        defer alloc.free(track_path);
+
+        const files = try anlz.serializeAnalysis(alloc, analysis, track_path);
+        defer files.deinit(alloc);
+        try testing.expectEqualSlices(u8, dat, files.dat.?);
+        try testing.expectEqualSlices(u8, ext, files.ext.?);
+        try testing.expectEqualSlices(u8, ex2, files.two_ex.?);
+    }
+}
+
+test "a parsed analysis reads the fixture's cues and phrases" {
+    const alloc = testing.allocator;
+
+    // 0000D534 carries two hot cues and no memory cue; its entries use
+    // the newer 28-byte header.
+    const cued = "complete_export/with_anlz/PIONEER/USBANLZ/P002/0000D534";
+    const dat = try readFixture(alloc, cued ++ "/ANLZ0000.DAT");
+    defer alloc.free(dat);
+    const ext = try readFixture(alloc, cued ++ "/ANLZ0000.EXT");
+    defer alloc.free(ext);
+    var parsed = try anlz.parseAnalysis(alloc, .{ .dat = dat, .ext = ext });
+    defer parsed.deinit();
+    const analysis = &parsed.analysis;
+    try testing.expectEqual(@as(usize, 2), analysis.hot_cues.?.len);
+    try testing.expect(analysis.hot_cues.?[0].hot_cue != 0);
+    try testing.expectEqual(@as(usize, 0), analysis.memory_cues.?.len);
+    try testing.expectEqual(@as(usize, 0), analysis.hot_cues_in_ext.?.len);
+    try testing.expectEqual(@as(usize, 0), analysis.memory_cues_in_ext.?.len);
+    try testing.expectEqual(@as(usize, 2), analysis.hot_cues_extended.?.len);
+    try testing.expectEqual(@as(usize, 0), analysis.memory_cues_extended.?.len);
+    try testing.expectEqual(@as(u32, 28), analysis.cue_entry_header_size);
+    try testing.expectEqual(anlz.Kind.extended_beat_grid, analysis.beats_extended.?.kind);
+    try testing.expect(analysis.song_structure == null);
+    // No `.2EX` was passed.
+    try testing.expect(analysis.band3_detail == null);
+    try testing.expect(analysis.band3_preview == null);
+    try testing.expect(analysis.band3_scales == null);
+
+    const demo_ext = try readFixture(alloc, p053_ext);
+    defer alloc.free(demo_ext);
+    var demo = try anlz.parseAnalysis(alloc, .{ .ext = demo_ext });
+    defer demo.deinit();
+    try testing.expect(demo.analysis.song_structure.?.data.phrases.len > 0);
+    // No `.DAT` was passed.
+    try testing.expectEqual(@as(usize, 0), demo.analysis.beats.len);
+    try testing.expect(demo.analysis.hot_cues == null);
+    try testing.expect(demo.analysis.vbr == null);
+}
+
+/// Parses `sections` as the sibling `which` and returns what the parsed
+/// analysis serializes that sibling back to, re-parsed. The caller frees
+/// through `deinit`.
+fn reparseThroughAnalysis(
+    alloc: std.mem.Allocator,
+    comptime which: enum { dat, ext, two_ex },
+    sections: []const anlz.Content,
+    analysis_out: *anlz.ParsedAnalysis,
+) !anlz.Anlz {
+    const image = try anlz.serializeFile(alloc, &test_file_header_data, sections);
+    defer alloc.free(image);
+    var files: anlz.AnalysisFiles = .{};
+    @field(files, @tagName(which)) = image;
+    analysis_out.* = try anlz.parseAnalysis(alloc, files);
+    errdefer analysis_out.deinit();
+
+    const track_path = try sections[0].path.path.utf8(alloc);
+    defer alloc.free(track_path);
+    const out = try anlz.serializeAnalysis(alloc, &analysis_out.analysis, track_path);
+    defer out.deinit(alloc);
+    return anlz.Anlz.parse(alloc, @field(out, @tagName(which)).?);
+}
+
+test "a .DAT section the fields cannot reproduce is kept verbatim" {
+    const alloc = testing.allocator;
+    const track_path = try anlz.LenPrefixedWideString.fromUtf8(alloc, "/Contents/track.mp3");
+    defer alloc.free(track_path.raw);
+    const other_path = try anlz.LenPrefixedWideString.fromUtf8(alloc, "/Contents/other.mp3");
+    defer alloc.free(other_path.raw);
+
+    var odd_beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 100, .time = 1 }};
+    var odd_beats2 = [1]anlz.Beat{.{ .beat_number = 2, .tempo = 200, .time = 2 }};
+    var beats = [1]anlz.Beat{.{ .beat_number = 3, .tempo = 300, .time = 3 }};
+    var late_beats = [1]anlz.Beat{.{ .beat_number = 4, .tempo = 400, .time = 4 }};
+    var hot = [1]anlz.Cue{.{ .hot_cue = 1, .time = 10 }};
+    var hot2 = [1]anlz.Cue{.{ .hot_cue = 2, .time = 20 }};
+    var memory = [1]anlz.Cue{.{ .time = 30 }};
+    var memory2 = [1]anlz.Cue{.{ .time = 40 }};
+    var mono = [1]anlz.WaveformPreviewColumn{.{ .height = 1 }};
+    var mono2 = [1]anlz.WaveformPreviewColumn{.{ .height = 2 }};
+    var tiny = [1]anlz.TinyWaveformPreviewColumn{.{ .height = 3 }};
+    var tiny2 = [1]anlz.TinyWaveformPreviewColumn{.{ .height = 4 }};
+    const odd_type: anlz.CueListType = @fromBackingInt(7);
+
+    const sections = [_]anlz.Content{
+        .{ .path = .{ .path = track_path } },
+        .{ .path = .{ .path = other_path } }, // 0: a second path
+        .{ .vbr = .{ .data = "first" } },
+        .{ .vbr = .{ .data = "second" } }, // 1: a second PVBR
+        .{ .beat_grid = .{ .unknown1 = 7, .beats = &odd_beats } }, // 2: unknown1
+        .{ .beat_grid = .{ .unknown2 = 7, .beats = &odd_beats2 } }, // 3: unknown2
+        .{ .beat_grid = .{} }, // 4: empty
+        .{ .beat_grid = .{ .beats = &beats } },
+        .{ .beat_grid = .{ .beats = &late_beats } }, // 5: a second grid
+        .{ .waveform_preview = .{} }, // 6: empty
+        .{ .waveform_preview = .{ .unknown = 9, .data = &mono2 } }, // 7: unknown
+        .{ .waveform_preview = .{ .data = &mono } },
+        .{ .waveform_preview = .{ .data = &mono2 } }, // 8: a second preview
+        .{ .tiny_waveform_preview = .{} }, // 9: empty
+        .{ .tiny_waveform_preview = .{ .unknown = 9, .data = &tiny2 } }, // 10: unknown
+        .{ .tiny_waveform_preview = .{ .data = &tiny } },
+        .{ .tiny_waveform_preview = .{ .data = &tiny2 } }, // 11: a second one
+        .{ .cue_list = .{ .list_type = .hot_cues, .unknown = 5, .cues = &hot2 } }, // 12: unknown
+        .{ .cue_list = .{ .list_type = odd_type, .cues = &hot2 } }, // 13: neither type
+        .{ .cue_list = .{ .list_type = .hot_cues, .cues = &hot, .entry_header_size = 28 } },
+        .{ .cue_list = .{ .list_type = .hot_cues, .cues = &hot2, .entry_header_size = 28 } }, // 14: a second hot list
+        .{ .cue_list = .{ .list_type = .memory_cues, .cues = &memory2 } }, // 15: 16-byte entry headers
+        .{ .cue_list = .{ .list_type = .memory_cues, .cues = &memory, .entry_header_size = 28 } },
+        .{ .waveform_detail = .{} }, // 16: an `.EXT` section
+    };
+    var parsed: anlz.ParsedAnalysis = undefined;
+    var back = try reparseThroughAnalysis(alloc, .dat, &sections, &parsed);
+    defer back.deinit();
+    defer parsed.deinit();
+    const analysis = &parsed.analysis;
+
+    try testing.expectEqualStrings("first", analysis.vbr.?.data);
+    try testing.expectEqualSlices(anlz.Beat, &beats, analysis.beats);
+    try testing.expectEqualSlices(anlz.WaveformPreviewColumn, &mono, analysis.preview_mono);
+    try testing.expectEqualSlices(anlz.TinyWaveformPreviewColumn, &tiny, analysis.tiny_preview);
+    try testing.expectEqualSlices(anlz.Cue, &hot, analysis.hot_cues.?);
+    try testing.expectEqualSlices(anlz.Cue, &memory, analysis.memory_cues.?);
+    try testing.expectEqual(@as(u32, 28), analysis.cue_entry_header_size);
+
+    const other = analysis.dat_other;
+    try expectSectionKinds(&.{
+        .path,
+        .vbr,
+        .beat_grid,
+        .beat_grid,
+        .beat_grid,
+        .beat_grid,
+        .waveform_preview,
+        .waveform_preview,
+        .waveform_preview,
+        .tiny_waveform_preview,
+        .tiny_waveform_preview,
+        .tiny_waveform_preview,
+        .cue_list,
+        .cue_list,
+        .cue_list,
+        .cue_list,
+        .waveform_detail,
+    }, other);
+    try testing.expectEqualSlices(u8, other_path.raw, other[0].path.path.raw);
+    try testing.expectEqualStrings("second", other[1].vbr.data);
+    try testing.expectEqual(@as(u32, 7), other[2].beat_grid.unknown1);
+    try testing.expectEqual(@as(u32, 7), other[3].beat_grid.unknown2);
+    try testing.expectEqual(@as(usize, 0), other[4].beat_grid.beats.len);
+    try testing.expectEqualSlices(anlz.Beat, &late_beats, other[5].beat_grid.beats);
+    try testing.expectEqual(@as(usize, 0), other[6].waveform_preview.data.len);
+    try testing.expectEqual(@as(u32, 9), other[7].waveform_preview.unknown);
+    try testing.expectEqualSlices(anlz.WaveformPreviewColumn, &mono2, other[8].waveform_preview.data);
+    try testing.expectEqual(@as(usize, 0), other[9].tiny_waveform_preview.data.len);
+    try testing.expectEqual(@as(u32, 9), other[10].tiny_waveform_preview.unknown);
+    try testing.expectEqualSlices(anlz.TinyWaveformPreviewColumn, &tiny2, other[11].tiny_waveform_preview.data);
+    try testing.expectEqual(@as(u16, 5), other[12].cue_list.unknown);
+    try testing.expectEqual(odd_type, other[13].cue_list.list_type);
+    try testing.expectEqual(anlz.CueListType.hot_cues, other[14].cue_list.list_type);
+    try testing.expectEqualSlices(anlz.Cue, &hot2, other[14].cue_list.cues);
+    try testing.expectEqual(@as(u32, 16), other[15].cue_list.entry_header_size);
+    try testing.expectEqualSlices(anlz.Cue, &memory2, other[15].cue_list.cues);
+
+    // Written back, every section is still there: the fields first, the
+    // rest behind them as it was read.
+    try testing.expectEqual(sections.len, back.sections.len);
+    try testing.expectEqual(@as(u32, 7), back.sections[9].beat_grid.unknown1);
+    try testing.expectEqual(@as(u32, 16), back.sections[22].cue_list.entry_header_size);
+    try testing.expectEqual(@as(u32, 28), back.sections[5].cue_list.entry_header_size);
+}
+
+test "an .EXT or .2EX section the fields cannot reproduce is kept verbatim" {
+    const alloc = testing.allocator;
+    const track_path = try anlz.LenPrefixedWideString.fromUtf8(alloc, "/Contents/track.mp3");
+    defer alloc.free(track_path.raw);
+    const pqt2: anlz.Kind = .extended_beat_grid;
+    const private: anlz.Kind = @fromBackingInt(@intCast(anlz.fourcc("PXYZ")));
+    const odd_type: anlz.CueListType = @fromBackingInt(7);
+
+    var hot = [1]anlz.Cue{.{ .hot_cue = 4, .time = 10 }};
+    var memory = [1]anlz.Cue{.{ .time = 20 }};
+    var hot_extended = [1]anlz.ExtendedCue{.{ .hot_cue = 1, .time = 30 }};
+    var hot_extended2 = [1]anlz.ExtendedCue{.{ .hot_cue = 2, .time = 40 }};
+    var memory_extended = [1]anlz.ExtendedCue{.{ .time = 50 }};
+    var memory_extended2 = [1]anlz.ExtendedCue{.{ .time = 60 }};
+    var detail = [1]anlz.WaveformPreviewColumn{.{ .height = 1 }};
+    var color_detail = [1]anlz.WaveformColorDetailColumn{.{ .height = 2 }};
+    var color_preview = [1]anlz.WaveformColorPreviewColumn{.{ .energy_low = 3 }};
+    var phrases = [1]anlz.Phrase{.{ .index = 1, .beat = 1 }};
+    var phrases2 = [1]anlz.Phrase{.{ .index = 2, .beat = 2 }};
+
+    const ext_sections = [_]anlz.Content{
+        .{ .path = .{ .path = track_path } },
+        .{ .waveform_detail = .{ .data = &detail } },
+        .{ .waveform_detail = .{} }, // 0: a second detail
+        .{ .cue_list = .{ .list_type = odd_type } }, // 1: neither type
+        .{ .cue_list = .{ .list_type = .hot_cues, .cues = &hot } },
+        .{ .cue_list = .{ .list_type = .hot_cues } }, // 2: a second hot list
+        .{ .cue_list = .{ .list_type = .memory_cues, .cues = &memory } },
+        .{ .cue_list = .{ .list_type = .memory_cues } }, // 3: a second memory list
+        .{ .extended_cue_list = .{ .list_type = odd_type } }, // 4: neither type
+        .{ .extended_cue_list = .{ .list_type = .hot_cues, .cues = &hot_extended } },
+        .{ .extended_cue_list = .{ .list_type = .hot_cues, .cues = &hot_extended2 } }, // 5
+        .{ .extended_cue_list = .{ .list_type = .memory_cues, .cues = &memory_extended } },
+        .{ .extended_cue_list = .{ .list_type = .memory_cues, .cues = &memory_extended2 } }, // 6
+        .{ .unknown = .{ .kind = private, .content_data = "private" } }, // 7: an unknown tag
+        .{ .unknown = .{ .kind = pqt2, .content_data = "grid" } },
+        .{ .unknown = .{ .kind = pqt2, .content_data = "grid2" } }, // 8: a second PQT2
+        .{ .waveform_color_detail = .{ .unknown = 9 } }, // 9: unknown
+        .{ .waveform_color_detail = .{ .data = &color_detail } },
+        .{ .waveform_color_detail = .{} }, // 10: a second one
+        .{ .waveform_color_preview = .{ .unknown = 9 } }, // 11: unknown
+        .{ .waveform_color_preview = .{ .data = &color_preview } },
+        .{ .waveform_color_preview = .{} }, // 12: a second one
+        .{ .song_structure = .{ .data = .{ .mood = .mid, .phrases = &phrases } } },
+        .{ .song_structure = .{ .data = .{ .mood = .low, .phrases = &phrases2 } } }, // 13
+        .{ .beat_grid = .{} }, // 14: a `.DAT` section
+    };
+    var parsed: anlz.ParsedAnalysis = undefined;
+    var back = try reparseThroughAnalysis(alloc, .ext, &ext_sections, &parsed);
+    defer back.deinit();
+    defer parsed.deinit();
+    const analysis = &parsed.analysis;
+
+    try testing.expectEqualSlices(anlz.WaveformPreviewColumn, &detail, analysis.detail_mono.?);
+    try testing.expectEqualSlices(anlz.Cue, &hot, analysis.hot_cues_in_ext.?);
+    try testing.expectEqualSlices(anlz.Cue, &memory, analysis.memory_cues_in_ext.?);
+    try testing.expect(analysis.hot_cues == null);
+    try testing.expect(analysis.memory_cues == null);
+    try testing.expectEqual(@as(u32, 30), analysis.hot_cues_extended.?[0].time);
+    try testing.expectEqual(@as(u32, 50), analysis.memory_cues_extended.?[0].time);
+    try testing.expectEqualStrings("grid", analysis.beats_extended.?.content_data);
+    try testing.expectEqualSlices(anlz.WaveformColorDetailColumn, &color_detail, analysis.color_detail.?);
+    try testing.expectEqualSlices(anlz.WaveformColorPreviewColumn, &color_preview, analysis.color_preview.?);
+    try testing.expectEqual(anlz.Mood.mid, analysis.song_structure.?.data.mood);
+
+    const other = analysis.ext_other;
+    try expectSectionKinds(&.{
+        .waveform_detail,
+        .cue_list,
+        .cue_list,
+        .cue_list,
+        .extended_cue_list,
+        .extended_cue_list,
+        .extended_cue_list,
+        private,
+        pqt2,
+        .waveform_color_detail,
+        .waveform_color_detail,
+        .waveform_color_preview,
+        .waveform_color_preview,
+        .song_structure,
+        .beat_grid,
+    }, other);
+    try testing.expectEqual(odd_type, other[1].cue_list.list_type);
+    try testing.expectEqual(anlz.CueListType.hot_cues, other[2].cue_list.list_type);
+    try testing.expectEqual(anlz.CueListType.memory_cues, other[3].cue_list.list_type);
+    try testing.expectEqual(odd_type, other[4].extended_cue_list.list_type);
+    try testing.expectEqual(@as(u32, 40), other[5].extended_cue_list.cues[0].time);
+    try testing.expectEqual(@as(u32, 60), other[6].extended_cue_list.cues[0].time);
+    try testing.expectEqualStrings("private", other[7].unknown.content_data);
+    try testing.expectEqualStrings("grid2", other[8].unknown.content_data);
+    try testing.expectEqual(@as(u32, 9), other[9].waveform_color_detail.unknown);
+    try testing.expectEqual(@as(usize, 0), other[10].waveform_color_detail.data.len);
+    try testing.expectEqual(@as(u32, 9), other[11].waveform_color_preview.unknown);
+    try testing.expectEqual(@as(usize, 0), other[12].waveform_color_preview.data.len);
+    try testing.expectEqual(anlz.Mood.low, other[13].song_structure.data.mood);
+    try testing.expectEqual(ext_sections.len, back.sections.len);
+
+    var band3_detail = [1]anlz.Waveform3BandColumn{.{ .energy_low = 1 }};
+    var band3_preview = [1]anlz.Waveform3BandColumn{.{ .energy_low = 2 }};
+    const two_ex_sections = [_]anlz.Content{
+        .{ .path = .{ .path = track_path } },
+        .{ .waveform_3band_detail = .{ .data = &band3_detail } },
+        .{ .waveform_3band_detail = .{} }, // 0
+        .{ .waveform_3band_preview = .{ .data = &band3_preview } },
+        .{ .waveform_3band_preview = .{} }, // 1
+        .{ .waveform_3band_scales = .{ .scales = .{ 1, 2, 3 } } },
+        .{ .waveform_3band_scales = .{ .scales = .{ 4, 5, 6 } } }, // 2
+        .{ .vbr = .{} }, // 3: a `.DAT` section
+    };
+    var parsed2: anlz.ParsedAnalysis = undefined;
+    var back2 = try reparseThroughAnalysis(alloc, .two_ex, &two_ex_sections, &parsed2);
+    defer back2.deinit();
+    defer parsed2.deinit();
+    try testing.expectEqualSlices(anlz.Waveform3BandColumn, &band3_detail, parsed2.analysis.band3_detail.?);
+    try testing.expectEqualSlices(anlz.Waveform3BandColumn, &band3_preview, parsed2.analysis.band3_preview.?);
+    try testing.expectEqual([3]u16{ 1, 2, 3 }, parsed2.analysis.band3_scales.?);
+    try testing.expect(parsed2.analysis.vbr == null);
+    const other2 = parsed2.analysis.two_ex_other;
+    try expectSectionKinds(&.{
+        .waveform_3band_detail,
+        .waveform_3band_preview,
+        .waveform_3band_scales,
+        .vbr,
+    }, other2);
+    try testing.expectEqual([3]u16{ 4, 5, 6 }, other2[2].waveform_3band_scales.scales);
+    try testing.expectEqual(two_ex_sections.len, back2.sections.len);
+}
+
 test "builders pin preview widths and analyzer-law ranges against fixtures" {
     // rb's preview bytes are underivable from the detail sections, so
     // what the fixtures pin is the widths — 400 PWAV, 100 PWV2, 1200
