@@ -52,7 +52,8 @@ try ex.removeTrack(id, .{});
 You can also create a new export from scratch:
 
 ```zig
-var ex = try rekordlib.DeviceExport.create(alloc, io, root);
+// created_date is stamped into the OneLibrary db; the library reads no clock.
+var ex = try rekordlib.DeviceExport.create(alloc, io, root, .{ .created_date = "2026-11-28" });
 defer ex.deinit();
 
 // Waveform columns from decoded PCM: f32 in [-1, 1) at 44 100 Hz — the

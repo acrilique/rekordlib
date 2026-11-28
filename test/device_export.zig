@@ -438,7 +438,7 @@ test "successive updateSettings patches to one file overlay" {
     const root = try tmpExportPath(&tmp, alloc);
     defer alloc.free(root);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, root);
+    var ex = try device_export.DeviceExport.create(alloc, io, root, .{});
     defer ex.deinit();
     try ex.updateSettings(.{ .my_setting = .{ .quantize = .off } });
     try ex.updateSettings(.{ .my_setting = .{ .jog_mode = .cdj } });
@@ -486,7 +486,7 @@ test "updateSettings overrides a created export's default" {
     const root = try tmpExportPath(&tmp, alloc);
     defer alloc.free(root);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, root);
+    var ex = try device_export.DeviceExport.create(alloc, io, root, .{});
     defer ex.deinit();
     try ex.updateSettings(.{ .my_setting = .{ .quantize = .off } });
     try ex.save();
@@ -700,7 +700,7 @@ test "create saves an OL db with defaults and zero contents" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     try ex.save();
 
@@ -732,7 +732,7 @@ test "create saves an OL db with defaults and zero contents" {
     try testing.expectEqual(@as(usize, 0), lib.my_tags.len);
     try testing.expectEqualStrings("10000", lib.property.?.dbVersion.?);
     try testing.expectEqual(@as(i64, 0), lib.property.?.numberOfContents.?);
-    // The library reads no clock and create takes no date.
+    // The library reads no clock; without a CreateOptions date it is empty.
     try testing.expectEqualStrings("", lib.property.?.createdDate.?);
 
     var check = try db.prepare("PRAGMA integrity_check;");
@@ -752,6 +752,33 @@ test "create saves an OL db with defaults and zero contents" {
     try testing.expectEqualSlices(u8, raw, again);
 }
 
+test "create stamps the given createdDate into the OL db" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    {
+        // The date is copied: the caller's buffer may go away before save.
+        const date = try alloc.dupe(u8, "2026-07-16");
+        var ex = blk: {
+            defer alloc.free(date);
+            break :blk try device_export.DeviceExport.create(alloc, io, tmp_path, .{ .created_date = date });
+        };
+        defer ex.deinit();
+        try ex.save();
+    }
+
+    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    defer ex.deinit();
+    const lib = (try ex.openOneLibrary()).?;
+    try testing.expectEqualStrings("2026-07-16", lib.property.?.createdDate.?);
+}
+
 test "off builds write no exportLibrary.db" {
     if (onelibrary.mode != .off) return;
     const alloc = testing.allocator;
@@ -762,7 +789,7 @@ test "off builds write no exportLibrary.db" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{ .title = "song", .file_path = "/Contents/song.mp3" });
     try ex.save();
@@ -783,7 +810,7 @@ test "addTrack mirrors a content row and its dimensions" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const first = try ex.addTrack(.{
         .title = "Bako",
@@ -905,7 +932,7 @@ test "addTrack authors OL-only columns and mints a lyricist artist" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "Cirrus",
@@ -973,7 +1000,7 @@ test "a lyricist sharing the track artist resolves, never mints" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "Kite",
@@ -1006,7 +1033,7 @@ test "a failed OL batch rolls back whole and stays pending" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{ .title = "a", .artist = "Ar", .file_path = "/Contents/a.mp3" });
     try ex.save();
@@ -1060,7 +1087,7 @@ test "a save blocked at the first OL batch recovers whole on retry" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const first = try ex.addTrack(.{
         .title = "first",
@@ -1121,7 +1148,7 @@ test "addTrack mirrors the analysis path when analysis pends" {
     var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 12_800, .time = 0 }};
     const input = anlz.Analysis{ .beats = &beats };
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "analyzed",
@@ -1219,7 +1246,7 @@ test "created playlist nodes number their siblings densely" {
 
     var folder: device_export.PlaylistNodeId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         folder = try ex.createPlaylistFolder("F", .root);
         _ = try ex.createPlaylist("A", folder);
@@ -1311,7 +1338,7 @@ test "create saves an export shaped like the empty fixture" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     try ex.save();
 
@@ -1382,7 +1409,7 @@ test "create without save leaves nothing on disk" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     ex.deinit();
 
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, "PIONEER", .{}));
@@ -1398,7 +1425,7 @@ test "a save that fails validation writes nothing" {
     defer alloc.free(tmp_path);
 
     // A valid export on disk.
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{ .title = "Music", .file_path = "/Contents/music.mp3" });
     try ex.save();
@@ -1451,7 +1478,7 @@ test "create refuses a root that already has an export" {
 
     try testing.expectError(
         error.ExportAlreadyExists,
-        device_export.DeviceExport.create(alloc, io, tmp_path),
+        device_export.DeviceExport.create(alloc, io, tmp_path, .{}),
     );
 }
 
@@ -1467,7 +1494,7 @@ test "create refuses a root that only has a OneLibrary db" {
 
     try testing.expectError(
         error.ExportAlreadyExists,
-        device_export.DeviceExport.create(alloc, io, root),
+        device_export.DeviceExport.create(alloc, io, root, .{}),
     );
 }
 
@@ -1480,7 +1507,7 @@ test "save is byte-stable" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     try ex.save();
 
@@ -1572,7 +1599,7 @@ test "a failed first save keeps the OL tables it landed" {
     const root = try tmpExportPath(&tmp, alloc);
     defer alloc.free(root);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, root);
+    var ex = try device_export.DeviceExport.create(alloc, io, root, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "Bako",
@@ -1620,7 +1647,7 @@ test "open and create copy the root path" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     var created = blk: {
         defer alloc.free(tmp_path);
-        break :blk try device_export.DeviceExport.create(alloc, io, tmp_path);
+        break :blk try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     };
     defer created.deinit();
     try created.save();
@@ -1644,7 +1671,7 @@ test "writer state is built by the first mutation and pre-built by create" {
     defer tmp.cleanup();
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
-    var created = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var created = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer created.deinit();
     const fresh = &created.writer_state.?;
     // Fresh counters — id 0 is the null FK — and empty maps; the default
@@ -1708,7 +1735,7 @@ test "add track dedups on file path" {
         .file_path = "/Contents/song.mp3",
     };
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const first = try ex.addTrack(song);
     const second = try ex.addTrack(song);
@@ -1740,7 +1767,7 @@ test "add track auto-pads under the minimum row size" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const outcome = try ex.addTrack(.{
         .title = "tiny",
@@ -1768,7 +1795,7 @@ test "a string that fails to encode leaves the export untouched" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
 
     // One byte over the long-form body cap: encoding fails before any id
@@ -1803,7 +1830,7 @@ test "add track stores the caller artwork path verbatim" {
     defer alloc.free(tmp_path);
 
     const caller_path = "/PIONEER/Artwork/00007/a137.jpg";
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "song",
@@ -1861,7 +1888,7 @@ test "open then add does not duplicate a named row" {
             .filename = "song.mp3",
             .file_path = "/Contents/song.mp3",
         };
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         _ = try ex.addTrack(song);
         try ex.save();
@@ -1945,7 +1972,7 @@ test "add track with analysis writes anlz files" {
         .color_preview = &color_preview,
     };
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const outcome = try ex.addTrack(.{
         .title = "test",
@@ -2032,7 +2059,7 @@ test "2EX sections follow the writer's order and carry the scales" {
         .band3_scales = .{ 300, 300, 470 },
     };
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "test",
@@ -2078,7 +2105,7 @@ test "playlist methods reject unknown foreign keys" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
 
     // The root (0) is always a valid parent; a folder groups a playlist.
@@ -2115,7 +2142,7 @@ test "playlist tree enforces folder vs playlist roles" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const folder = try ex.createPlaylistFolder("Folder", .root);
     const playlist = try ex.createPlaylist("Playlist", folder);
@@ -2158,7 +2185,7 @@ test "add track to playlist auto-indexes" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const playlist = try ex.createPlaylist("P", .root);
     const t0 = (try ex.addTrack(.{
@@ -2254,7 +2281,7 @@ test "tags are not written when unused" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "song",
@@ -2278,7 +2305,7 @@ test "add tags creates category leaves and junctions" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const id1 = (try ex.addTrack(.{
         .title = "a",
@@ -2371,7 +2398,7 @@ test "repeated tag calls add no second category or junction" {
     var mood: device_export.TagId = undefined;
     var track: device_export.TrackId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
 
@@ -2423,7 +2450,7 @@ test "a category cannot take another category's name" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const mood = try ex.getOrCreateTagCategory("Mood");
     const energy = try ex.getOrCreateTagCategory("Energy");
@@ -2474,7 +2501,7 @@ test "tags and categories can be moved among their siblings" {
     defer alloc.free(tmp_path);
 
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         const track = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
         const mood = try ex.getOrCreateTagCategory("Mood");
@@ -2547,7 +2574,7 @@ test "tag reads list categories, tags, and a track's tags" {
     var mood: device_export.TagId = undefined;
     var id1: device_export.TrackId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         id1 = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
         const id2 = (try ex.addTrack(.{ .title = "b", .file_path = "/Contents/b.mp3" })).id;
@@ -2619,7 +2646,7 @@ test "tag reads leave exportExt.pdb unwritten" {
         const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
         defer alloc.free(tmp_path);
 
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         const id = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
         var tree = try ex.tags();
@@ -2707,7 +2734,7 @@ test "tags can be taken off a track" {
     var t2: device_export.TrackId = undefined;
     var category: device_export.TagId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         t1 = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
         t2 = (try ex.addTrack(.{ .title = "two", .file_path = "/Contents/two.mp3" })).id;
@@ -2850,7 +2877,7 @@ test "tags and categories can be renamed" {
     var warm: device_export.TagId = undefined;
     var dark: device_export.TagId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
         category = try ex.getOrCreateTagCategory("Mood");
@@ -2965,7 +2992,7 @@ test "tags and categories can be removed" {
     var mood: device_export.TagId = undefined;
     var energy: device_export.TagId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         t1 = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
         t2 = (try ex.addTrack(.{ .title = "two", .file_path = "/Contents/two.mp3" })).id;
@@ -3106,7 +3133,7 @@ test "add tags rejects unknown track" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const cat = try ex.getOrCreateTagCategory("My Tags");
     try testing.expectError(error.UnknownForeignKey, ex.addTagsToTrack(.fromInt(999), cat, &.{"x"}));
@@ -3121,7 +3148,7 @@ test "add tags rejects unknown category" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const id = (try ex.addTrack(.{
         .title = "a",
@@ -3144,7 +3171,7 @@ test "add tags ignores empty labels" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const id = (try ex.addTrack(.{
         .title = "a",
@@ -3176,7 +3203,7 @@ test "open preserves existing tags" {
     defer alloc.free(tmp_path);
 
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         const id = (try ex.addTrack(.{
             .title = "a",
@@ -3414,7 +3441,7 @@ test "a relative root stays pinned to the working directory of first use" {
     // moved and must still land the export under "a" — an unpinned
     // AT_FDCWD would resolve "root" under "b".
     try std.Io.Threaded.chdir(a);
-    var ex = try device_export.DeviceExport.create(alloc, io, "root");
+    var ex = try device_export.DeviceExport.create(alloc, io, "root", .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{ .title = "Pinned" });
 
@@ -3448,7 +3475,7 @@ test "playlist operations mirror into the OL db" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const folder = try ex.createPlaylistFolder("Folder", .root);
     const inside = try ex.createPlaylist("Inside", folder);
@@ -3508,7 +3535,7 @@ test "history operations mirror into the OL db and continue on reopen" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const t1 = (try ex.addTrack(.{
         .title = "one",
@@ -3599,7 +3626,7 @@ test "removeTrack drops the track's history entries" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const t1 = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
     const t2 = (try ex.addTrack(.{ .title = "two", .file_path = "/Contents/two.mp3" })).id;
@@ -3670,7 +3697,7 @@ test "history sessions can be removed" {
     var first: device_export.HistoryId = undefined;
     var second: device_export.HistoryId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
         first = try ex.createHistoryPlaylist("HISTORY 001");
@@ -3743,7 +3770,7 @@ test "history sessions can be renamed" {
     var first: device_export.HistoryId = undefined;
     var second: device_export.HistoryId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
         first = try ex.createHistoryPlaylist("HISTORY 001");
@@ -3951,7 +3978,7 @@ test "tag operations mirror into the OL db" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const track = (try ex.addTrack(.{
         .title = "a",
@@ -4220,7 +4247,7 @@ test "addTrack derives filename from the file path basename" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "test",
@@ -4749,7 +4776,7 @@ test "playlist entries can be removed and re-listed" {
     var playlist: device_export.PlaylistNodeId = undefined;
     var folder: device_export.PlaylistNodeId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         for (&t, 0..) |*id, i| {
             const path = try std.fmt.allocPrint(alloc, "/Contents/{d}.mp3", .{i});
@@ -4884,7 +4911,7 @@ test "playlist nodes can be renamed" {
     var second: device_export.PlaylistNodeId = undefined;
     var track: device_export.TrackId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "t", .file_path = "/Contents/t.mp3" })).id;
         folder = try ex.createPlaylistFolder("F", .root);
@@ -5004,7 +5031,7 @@ test "playlist nodes can be removed with their subtree" {
     var deep: device_export.PlaylistNodeId = undefined;
     var top: device_export.PlaylistNodeId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "t", .file_path = "/Contents/t.mp3" })).id;
         folder = try ex.createPlaylistFolder("F", .root);
@@ -5150,7 +5177,7 @@ test "playlist nodes can be moved and reordered" {
     var z: device_export.PlaylistNodeId = undefined;
     var track: device_export.TrackId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "t", .file_path = "/Contents/t.mp3" })).id;
         folder = try ex.createPlaylistFolder("F", .root);
@@ -5611,7 +5638,7 @@ test "a pending rename retargets queued analysis before the first save" {
     const first_path = "/Contents/test.mp3";
     const renamed_path = "/Contents/renamed.mp3";
 
-    var ex = try device_export.DeviceExport.create(alloc, io, root);
+    var ex = try device_export.DeviceExport.create(alloc, io, root, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{ .title = "test", .file_path = first_path, .analysis = &input });
     try ex.updateTrack(.fromInt(1), .{ .file_path = renamed_path });

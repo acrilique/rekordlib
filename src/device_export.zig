@@ -500,6 +500,15 @@ pub const OpenError =
     std.mem.Allocator.Error ||
     error{NotAnExport};
 
+/// Options of [DeviceExport.create](#rekordlib.device_export.DeviceExport.create).
+pub const CreateOptions = struct {
+    /// The creation date stamped into the OneLibrary db
+    /// (`property.createdDate`), as Rekordbox writes it: `YYYY-MM-DD`.
+    /// Empty by default — the library reads no clock. Copied; unused in
+    /// `-Donelibrary=off` builds, which write no OneLibrary db.
+    created_date: []const u8 = "",
+};
+
 /// Error of [DeviceExport.create](#rekordlib.device_export.DeviceExport.create):
 /// `ExportAlreadyExists` is the exists-guard refusing a root that already
 /// carries a `PIONEER/rekordbox/export.pdb` or `exportLibrary.db`; the rest is opening the
@@ -1416,6 +1425,7 @@ pub const DeviceExport = struct {
         alloc: std.mem.Allocator,
         io: std.Io,
         root_path: []const u8,
+        options: CreateOptions,
     ) CreateError!DeviceExport {
         const layout = Layout{ .root = try alloc.dupe(u8, root_path) };
         errdefer alloc.free(layout.root);
@@ -1451,6 +1461,10 @@ pub const DeviceExport = struct {
             @field(pending, @tagName(dat.kind)) = SettingPayload(dat.kind){};
         }
 
+        var ol_arena = std.heap.ArenaAllocator.init(alloc);
+        errdefer ol_arena.deinit();
+        const created_date = try ol_arena.allocator().dupe(u8, options.created_date);
+
         return .{
             .layout = layout,
             .io = io,
@@ -1469,8 +1483,9 @@ pub const DeviceExport = struct {
             // The OneLibrary db is part of a created export's shape; it
             // exists only in memory until the first `save` builds it.
             .ol_state = .{ .store = .{
-                .arena = std.heap.ArenaAllocator.init(alloc),
+                .arena = ol_arena,
                 .fresh = true,
+                .created_date = created_date,
             } },
         };
     }
@@ -5393,10 +5408,9 @@ pub const DeviceExport = struct {
     /// nothing pending — newer exports carry one — replacing a file
     /// that appeared since
     /// [create](#rekordlib.device_export.DeviceExport.create) refused a
-    /// root carrying one. The property's `createdDate` lands empty: the
-    /// library reads no clock and
-    /// [create](#rekordlib.device_export.DeviceExport.create) takes no
-    /// date. Later saves touch the file only when rows are pending.
+    /// root carrying one. The property's `createdDate` is the
+    /// [CreateOptions](#rekordlib.device_export.CreateOptions) one.
+    /// Later saves touch the file only when rows are pending.
     /// [onelibrary.Writer.close](#rekordlib.onelibrary.Writer.close)
     /// checkpoints, so the landed file is complete with no
     /// `-wal`/`-shm` sidecars, exactly Rekordbox's shape. Skipped
@@ -5424,7 +5438,7 @@ pub const DeviceExport = struct {
                 error.FileNotFound => {},
                 else => return err,
             };
-            w = try onelibrary.Writer.create(e.io, path, .{ .created_date = "" });
+            w = try onelibrary.Writer.create(e.io, path, .{ .created_date = store.created_date });
             // Cleared here, not after the drains: they commit per table,
             // so a retry must open this db rather than replace it and
             // lose the tables already landed.
@@ -6941,6 +6955,9 @@ const OlStore = struct {
     /// opened export never sets this: it only ever appends, and only
     /// when the export already carries the db.
     fresh: bool = false,
+    /// The `property.createdDate` a fresh db is built with
+    /// ([CreateOptions](#rekordlib.device_export.CreateOptions)).
+    created_date: []const u8 = "",
 
     /// Rows pending their first insert, in mirroring order. On an
     /// OL-only export each of the five dimension lists below is fed by
