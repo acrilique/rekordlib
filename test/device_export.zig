@@ -2193,7 +2193,7 @@ test "playlist methods reject unknown foreign keys" {
     try testing.expectEqual(device_export.PlaylistNodeId.fromInt(2), playlist);
 
     // Unknown parent: 999 was never created.
-    try testing.expectError(error.UnknownForeignKey, ex.createPlaylist("Orphan", .fromInt(999)));
+    try testing.expectError(error.UnknownPlaylist, ex.createPlaylist("Orphan", .fromInt(999)));
 
     // A valid track so the membership check has something to find.
     const track = (try ex.addTrack(.{
@@ -2203,11 +2203,36 @@ test "playlist methods reject unknown foreign keys" {
     })).id;
 
     // Unknown playlist id, unknown track id.
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(.fromInt(999), track));
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(playlist, .fromInt(999)));
+    try testing.expectError(error.UnknownPlaylist, ex.addTrackToPlaylist(.fromInt(999), track));
+    try testing.expectError(error.UnknownTrack, ex.addTrackToPlaylist(playlist, .fromInt(999)));
+    try testing.expectError(error.UnknownPlaylist, ex.setPlaylistTracks(.fromInt(999), &.{track}));
 
     // The happy path still works.
     try ex.addTrackToPlaylist(playlist, track);
+}
+
+test "history and tag methods name the id that does not fit" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(tmp_path);
+
+    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    defer ex.deinit();
+    const track = (try ex.addTrack(.{ .title = "song", .file_path = "/Contents/song.mp3" })).id;
+    const session = try ex.createHistorySession("HISTORY 001");
+    try testing.expectError(error.UnknownHistorySession, ex.addTrackToHistory(.fromInt(999), track));
+    try testing.expectError(error.UnknownTrack, ex.addTrackToHistory(session, .fromInt(999)));
+
+    // An export that carries no tag at all knows no tag id.
+    try testing.expectError(error.UnknownTag, ex.renameTag(.fromInt(1), "x"));
+    try testing.expectError(error.UnknownTag, ex.moveTag(.fromInt(1), 0));
+    try testing.expectError(error.UnknownTag, ex.moveTagToCategory(.fromInt(1), .fromInt(2), 0));
+    try testing.expectError(error.UnknownTag, ex.removeTag(.fromInt(1)));
+    try testing.expectError(error.UnknownTagCategory, ex.getOrCreateTag(.fromInt(1), "x"));
 }
 
 test "playlist tree enforces folder vs playlist roles" {
@@ -2225,7 +2250,7 @@ test "playlist tree enforces folder vs playlist roles" {
     const playlist = try ex.createPlaylist("Playlist", folder);
 
     // The playlist exists, but it's a leaf, not a folder.
-    try testing.expectError(error.UnknownForeignKey, ex.createPlaylist("Child", playlist));
+    try testing.expectError(error.NotAFolder, ex.createPlaylist("Child", playlist));
 
     // The folder exists, but tracks go into playlists only.
     const track = (try ex.addTrack(.{
@@ -2233,7 +2258,7 @@ test "playlist tree enforces folder vs playlist roles" {
         .filename = "song.mp3",
         .file_path = "/Contents/song.mp3",
     })).id;
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(folder, track));
+    try testing.expectError(error.NotAPlaylist, ex.addTrackToPlaylist(folder, track));
 
     // End to end: the saved export reads back as a folder nesting the
     // playlist, so `node_is_folder` was written the way the reader (and
@@ -2589,7 +2614,7 @@ test "tags and categories can be moved among their siblings" {
 
         try ex.moveTag(try tagIdOf(&ex, "Hazy"), 0);
         try ex.moveTag(mood, 99);
-        try testing.expectError(error.UnknownForeignKey, ex.moveTag(.fromInt(999), 0));
+        try testing.expectError(error.UnknownTag, ex.moveTag(.fromInt(999), 0));
         try expectTagOrder(&ex, &.{
             .{ .name = "Energy", .labels = &.{ "High", "Low" } },
             .{ .name = "Place", .labels = &.{} },
@@ -2687,11 +2712,11 @@ test "tags can be moved to another category" {
         // A new tag lands after the one that moved in.
         _ = try ex.getOrCreateTag(energy, "Peak");
 
-        try testing.expectError(error.UnknownForeignKey, ex.moveTagToCategory(.fromInt(999), mood, 0));
-        try testing.expectError(error.UnknownForeignKey, ex.moveTagToCategory(warm, .fromInt(999), 0));
+        try testing.expectError(error.UnknownTag, ex.moveTagToCategory(.fromInt(999), mood, 0));
+        try testing.expectError(error.UnknownTagCategory, ex.moveTagToCategory(warm, .fromInt(999), 0));
         // A category is not a tag, nor a tag a category.
-        try testing.expectError(error.UnknownForeignKey, ex.moveTagToCategory(mood, energy, 0));
-        try testing.expectError(error.UnknownForeignKey, ex.moveTagToCategory(warm, high, 0));
+        try testing.expectError(error.NotATag, ex.moveTagToCategory(mood, energy, 0));
+        try testing.expectError(error.NotATagCategory, ex.moveTagToCategory(warm, high, 0));
         // Energy already has a "Hazy"; the first in tree order is Mood's.
         const mood_hazy = try tagIdOf(&ex, "Hazy");
         try testing.expectError(error.DuplicateName, ex.moveTagToCategory(mood_hazy, energy, 0));
@@ -2806,9 +2831,7 @@ test "tag reads list categories, tags, and a track's tags" {
             const tags2 = try ex.trackTagIds(alloc, id2);
             defer alloc.free(tags2);
             try testing.expectEqualSlices(device_export.TagId, &.{tree.categories[0].tags[1].id}, tags2);
-            const none = try ex.trackTagIds(alloc, .fromInt(999));
-            defer alloc.free(none);
-            try testing.expectEqual(@as(usize, 0), none.len);
+            try testing.expectError(error.UnknownTrack, ex.trackTagIds(alloc, .fromInt(999)));
 
             if (pass == 0) try ex.save();
         }
@@ -3075,9 +3098,9 @@ test "tags can be created before any track carries them" {
         dark = try ex.getOrCreateTag(category, "Dark");
         try testing.expect(warm != dark);
         try testing.expectEqual(warm, try ex.getOrCreateTag(category, "Warm"));
-        try testing.expectError(error.UnknownForeignKey, ex.getOrCreateTag(.fromInt(999), "x"));
+        try testing.expectError(error.UnknownTagCategory, ex.getOrCreateTag(.fromInt(999), "x"));
         // A tag is not a category.
-        try testing.expectError(error.UnknownForeignKey, ex.getOrCreateTag(warm, "x"));
+        try testing.expectError(error.NotATagCategory, ex.getOrCreateTag(warm, "x"));
         try expectTagLabels(&ex, category, "Mood", &.{ "Warm", "Dark" });
         try ex.save();
     }
@@ -3166,7 +3189,7 @@ test "tags and categories can be renamed" {
         try expectTagLabels(&ex, category, "Feel", &.{ "Hot", "Dark" });
         try testing.expectError(error.DuplicateName, ex.renameTag(dark, "Hot"));
         try ex.renameTag(warm, "Hot");
-        try testing.expectError(error.UnknownForeignKey, ex.renameTag(.fromInt(999), "x"));
+        try testing.expectError(error.UnknownTag, ex.renameTag(.fromInt(999), "x"));
         try ex.save();
     }
     {
@@ -3293,8 +3316,8 @@ test "tags and categories can be removed" {
         try expectTagLabels(&ex, mood, "Mood", &.{"Dark"});
         try expectTrackTags(&ex, t1, &.{ dark, high, low });
         try expectTrackTags(&ex, t2, &.{});
-        try testing.expectError(error.UnknownForeignKey, ex.removeTag(warm));
-        try testing.expectError(error.UnknownForeignKey, ex.renameTag(warm, "x"));
+        try testing.expectError(error.UnknownTag, ex.removeTag(warm));
+        try testing.expectError(error.UnknownTag, ex.renameTag(warm, "x"));
 
         // Its label is free again, under a new id.
         try ex.addTagsToTrack(t2, mood, &.{"Warm"});
@@ -3304,7 +3327,7 @@ test "tags and categories can be removed" {
         // A category takes its tags along.
         try ex.removeTag(energy);
         try expectTrackTags(&ex, t1, &.{dark});
-        try testing.expectError(error.UnknownForeignKey, ex.addTagsToTrack(t1, energy, &.{"High"}));
+        try testing.expectError(error.UnknownTagCategory, ex.addTagsToTrack(t1, energy, &.{"High"}));
         try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "High"));
 
         // So does one that never saved.
@@ -3379,7 +3402,7 @@ test "OL-only roots remove tags" {
         try ex.removeTag(components);
         try expectTrackTags(&ex, track, &.{trap});
         try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "Piano"));
-        try testing.expectError(error.UnknownForeignKey, ex.removeTag(components));
+        try testing.expectError(error.UnknownTag, ex.removeTag(components));
 
         try ex.addTagsToTrack(track, genre, &.{"Gabber"});
         try ex.removeTag(try tagIdByLabel(&ex, "Gabber"));
@@ -3411,7 +3434,7 @@ test "add tags rejects unknown track" {
     var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
     defer ex.deinit();
     const cat = try ex.getOrCreateTagCategory("My Tags");
-    try testing.expectError(error.UnknownForeignKey, ex.addTagsToTrack(.fromInt(999), cat, &.{"x"}));
+    try testing.expectError(error.UnknownTrack, ex.addTagsToTrack(.fromInt(999), cat, &.{"x"}));
 }
 
 test "add tags rejects unknown category" {
@@ -3431,10 +3454,10 @@ test "add tags rejects unknown category" {
         .file_path = "/Contents/a.mp3",
     })).id;
 
-    try testing.expectError(error.UnknownForeignKey, ex.addTagsToTrack(id, .fromInt(999), &.{"x"}));
+    try testing.expectError(error.UnknownTagCategory, ex.addTagsToTrack(id, .fromInt(999), &.{"x"}));
     // The track key is validated first (both keys bad reports the track
     // one; our errors carry no kind, so this pins only that it errors).
-    try testing.expectError(error.UnknownForeignKey, ex.addTagsToTrack(.fromInt(888), .fromInt(999), &.{"x"}));
+    try testing.expectError(error.UnknownTrack, ex.addTagsToTrack(.fromInt(888), .fromInt(999), &.{"x"}));
 }
 
 test "add tags ignores empty labels" {
@@ -3824,8 +3847,8 @@ test "history operations mirror into the OL db and continue on reopen" {
     try ex.addTrackToHistory(session, t1);
     try ex.addTrackToHistory(session, t2);
     // unknown keys are rejected, and nothing burned an id on the rejections
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(.fromInt(999), t1));
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(session, .fromInt(999)));
+    try testing.expectError(error.UnknownHistorySession, ex.addTrackToHistory(.fromInt(999), t1));
+    try testing.expectError(error.UnknownTrack, ex.addTrackToHistory(session, .fromInt(999)));
     try ex.save();
 
     // The OL mirror: one session row bridged from the pdb id, attribute
@@ -3864,9 +3887,7 @@ test "history operations mirror into the OL db and continue on reopen" {
     const played = try ex2.historyTrackIds(alloc, session);
     defer alloc.free(played);
     try testing.expectEqualSlices(device_export.TrackId, &.{ t1, t2 }, played);
-    const none = try ex2.historyTrackIds(alloc, .fromInt(999));
-    defer alloc.free(none);
-    try testing.expectEqual(@as(usize, 0), none.len);
+    try testing.expectError(error.UnknownHistorySession, ex2.historyTrackIds(alloc, .fromInt(999)));
 
     const t3 = (try ex2.addTrack(.{
         .title = "three",
@@ -3987,9 +4008,9 @@ test "history sessions can be removed" {
         defer ex.deinit();
         try ex.removeHistorySession(first);
         try expectHistoryNames(&ex, &.{"HISTORY 002"});
-        try expectHistoryTracks(&ex, first, &.{});
-        try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(first, track));
-        try testing.expectError(error.UnknownForeignKey, ex.removeHistorySession(first));
+        try testing.expectError(error.UnknownHistorySession, ex.historyTrackIds(alloc, first));
+        try testing.expectError(error.UnknownHistorySession, ex.addTrackToHistory(first, track));
+        try testing.expectError(error.UnknownHistorySession, ex.removeHistorySession(first));
 
         // The id is not reused, and a session that never saved goes too.
         third = try ex.createHistorySession("HISTORY 003");
@@ -4005,7 +4026,7 @@ test "history sessions can be removed" {
         defer ex.deinit();
         try expectHistoryNames(&ex, &.{ "HISTORY 002", "HISTORY 003" });
         try expectHistoryTracks(&ex, second, &.{track});
-        try expectHistoryTracks(&ex, first, &.{});
+        try testing.expectError(error.UnknownHistorySession, ex.historyTrackIds(alloc, first));
         var record = (try ex.trackById(track)).?;
         record.deinit();
     }
@@ -4056,7 +4077,7 @@ test "history sessions can be renamed" {
         // its order.
         try ex.renameHistorySession(first, "Friday");
         try expectHistoryNames(&ex, &.{ "Friday", "HISTORY 002" });
-        try testing.expectError(error.UnknownForeignKey, ex.renameHistorySession(.fromInt(999), "x"));
+        try testing.expectError(error.UnknownHistorySession, ex.renameHistorySession(.fromInt(999), "x"));
         try ex.save();
     }
     {
@@ -4121,7 +4142,7 @@ test "OL-only roots rename history sessions" {
         try ex.renameHistorySession(first, "Friday");
         try ex.renameHistorySession(first, "Saturday");
         try expectHistoryNames(&ex, &.{ "Saturday", "Unsaved rename" });
-        try testing.expectError(error.UnknownForeignKey, ex.renameHistorySession(.fromInt(999), "x"));
+        try testing.expectError(error.UnknownHistorySession, ex.renameHistorySession(.fromInt(999), "x"));
         try ex.save();
     }
     var ex = try device_export.DeviceExport.open(alloc, io, root);
@@ -4158,15 +4179,15 @@ test "OL-only roots remove history sessions" {
         defer ex.deinit();
         try ex.removeHistorySession(first);
         try expectHistoryNames(&ex, &.{"HISTORY 002"});
-        try expectHistoryTracks(&ex, first, &.{});
-        try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(first, track));
-        try testing.expectError(error.UnknownForeignKey, ex.removeHistorySession(first));
+        try testing.expectError(error.UnknownHistorySession, ex.historyTrackIds(alloc, first));
+        try testing.expectError(error.UnknownHistorySession, ex.addTrackToHistory(first, track));
+        try testing.expectError(error.UnknownHistorySession, ex.removeHistorySession(first));
 
         const unsaved = try ex.createHistorySession("HISTORY 003");
         try ex.addTrackToHistory(unsaved, track);
         try ex.removeHistorySession(unsaved);
         try expectHistoryNames(&ex, &.{"HISTORY 002"});
-        try expectHistoryTracks(&ex, unsaved, &.{});
+        try testing.expectError(error.UnknownHistorySession, ex.historyTrackIds(alloc, unsaved));
         try ex.save();
     }
     var ex = try device_export.DeviceExport.open(alloc, io, root);
@@ -4201,10 +4222,10 @@ test "OL-only roots round-trip history" {
     }
     // Keys validate against the OL rows: a session that does not exist,
     // a track that does not either.
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(.fromInt(1), .fromInt(1)));
+    try testing.expectError(error.UnknownHistorySession, ex.addTrackToHistory(.fromInt(1), .fromInt(1)));
     const session = try ex.createHistorySession("HISTORY 001");
     try testing.expectEqual(device_export.HistoryId.fromInt(1), session);
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToHistory(session, .fromInt(999)));
+    try testing.expectError(error.UnknownTrack, ex.addTrackToHistory(session, .fromInt(999)));
 
     try ex.addTrackToHistory(session, .fromInt(1));
     try ex.addTrackToHistory(session, .fromInt(2));
@@ -4966,21 +4987,19 @@ test "OL-only roots round-trip playlists" {
     const fixture_entries = try ex.playlistTrackIds(alloc, .fromInt(1));
     defer alloc.free(fixture_entries);
     try testing.expectEqualSlices(device_export.TrackId, &.{ .fromInt(1), .fromInt(2) }, fixture_entries);
-    const none = try ex.playlistTrackIds(alloc, .fromInt(999));
-    defer alloc.free(none);
-    try testing.expectEqual(@as(usize, 0), none.len);
+    try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, .fromInt(999)));
 
     // Roles and unknown keys validate against the OL rows; the ids mint
     // past the db's own (its high water is 1).
-    try testing.expectError(error.UnknownForeignKey, ex.createPlaylist("Orphan", .fromInt(999)));
+    try testing.expectError(error.UnknownPlaylist, ex.createPlaylist("Orphan", .fromInt(999)));
     const folder = try ex.createPlaylistFolder("Folder", .root);
     const playlist = try ex.createPlaylist("Playlist", folder);
     try testing.expectEqual(device_export.PlaylistNodeId.fromInt(2), folder);
     try testing.expectEqual(device_export.PlaylistNodeId.fromInt(3), playlist);
-    try testing.expectError(error.UnknownForeignKey, ex.createPlaylist("Child", playlist));
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(folder, .fromInt(1)));
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(.fromInt(999), .fromInt(1)));
-    try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(playlist, .fromInt(999)));
+    try testing.expectError(error.NotAFolder, ex.createPlaylist("Child", playlist));
+    try testing.expectError(error.NotAPlaylist, ex.addTrackToPlaylist(folder, .fromInt(1)));
+    try testing.expectError(error.UnknownPlaylist, ex.addTrackToPlaylist(.fromInt(999), .fromInt(1)));
+    try testing.expectError(error.UnknownTrack, ex.addTrackToPlaylist(playlist, .fromInt(999)));
 
     // Membership: a disk content id and a minted one.
     const added = try ex.addTrack(.{
@@ -5078,10 +5097,10 @@ test "playlist entries can be removed and re-listed" {
         try expectPlaylistTracks(&ex, playlist, &.{ t[2], t[0], t[1], t[2] });
 
         const unknown = device_export.TrackId.fromInt(999);
-        try testing.expectError(error.UnknownForeignKey, ex.setPlaylistTracks(playlist, &.{ t[0], unknown }));
-        try testing.expectError(error.UnknownForeignKey, ex.setPlaylistTracks(folder, &.{t[0]}));
-        try testing.expectError(error.UnknownForeignKey, ex.removeTrackFromPlaylist(folder, t[0]));
-        try testing.expectError(error.UnknownForeignKey, ex.removeTrackFromPlaylist(.fromInt(999), t[0]));
+        try testing.expectError(error.UnknownTrack, ex.setPlaylistTracks(playlist, &.{ t[0], unknown }));
+        try testing.expectError(error.NotAPlaylist, ex.setPlaylistTracks(folder, &.{t[0]}));
+        try testing.expectError(error.NotAPlaylist, ex.removeTrackFromPlaylist(folder, t[0]));
+        try testing.expectError(error.UnknownPlaylist, ex.removeTrackFromPlaylist(.fromInt(999), t[0]));
         try expectPlaylistTracks(&ex, playlist, &.{ t[2], t[0], t[1], t[2] });
 
         // A later append continues the re-listed playlist.
@@ -5154,8 +5173,13 @@ test "OL-only roots remove and re-list playlist entries" {
         try ex.addTrackToPlaylist(fresh, one);
         try expectPlaylistTracks(&ex, fresh, &.{ two, one, two, one });
 
-        try testing.expectError(error.UnknownForeignKey, ex.setPlaylistTracks(fresh, &.{.fromInt(999)}));
-        try testing.expectError(error.UnknownForeignKey, ex.removeTrackFromPlaylist(.fromInt(999), one));
+        try testing.expectError(error.UnknownTrack, ex.setPlaylistTracks(fresh, &.{.fromInt(999)}));
+        try testing.expectError(error.UnknownPlaylist, ex.removeTrackFromPlaylist(.fromInt(999), one));
+        try testing.expectError(error.UnknownPlaylist, ex.setPlaylistTracks(.fromInt(999), &.{one}));
+        const folder = try ex.createPlaylistFolder("Folder", .root);
+        try testing.expectError(error.NotAPlaylist, ex.setPlaylistTracks(folder, &.{one}));
+        try testing.expectError(error.NotAPlaylist, ex.removeTrackFromPlaylist(folder, one));
+        try ex.removePlaylistNode(folder);
         try ex.save();
     }
     var ex = try device_export.DeviceExport.open(alloc, io, root);
@@ -5217,8 +5241,8 @@ test "playlist nodes can be renamed" {
         defer ex.deinit();
         try ex.renamePlaylistNode(first, "Ay");
         try ex.renamePlaylistNode(folder, "Folder");
-        try testing.expectError(error.UnknownForeignKey, ex.renamePlaylistNode(.root, "x"));
-        try testing.expectError(error.UnknownForeignKey, ex.renamePlaylistNode(.fromInt(999), "x"));
+        try testing.expectError(error.UnknownPlaylist, ex.renamePlaylistNode(.root, "x"));
+        try testing.expectError(error.UnknownPlaylist, ex.renamePlaylistNode(.fromInt(999), "x"));
         {
             var tree = try ex.playlists();
             defer tree.deinit();
@@ -5276,7 +5300,7 @@ test "OL-only roots rename playlist nodes" {
         try ex.renamePlaylistNode(saved, "renamed");
         try ex.renamePlaylistNode(saved, "renamed twice");
         try ex.renamePlaylistNode(fresh, "Fresher");
-        try testing.expectError(error.UnknownForeignKey, ex.renamePlaylistNode(.fromInt(999), "x"));
+        try testing.expectError(error.UnknownPlaylist, ex.renamePlaylistNode(.fromInt(999), "x"));
         var tree = try ex.playlists();
         defer tree.deinit();
         try expectChildNames(tree.roots, &.{ "renamed twice", "Fresher" });
@@ -5329,11 +5353,11 @@ test "playlist nodes can be removed with their subtree" {
             defer tree.deinit();
             try expectChildNames(tree.roots, &.{"Top"});
         }
-        try expectPlaylistTracks(&ex, deep, &.{});
-        try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(deep, track));
-        try testing.expectError(error.UnknownForeignKey, ex.createPlaylist("x", inner));
-        try testing.expectError(error.UnknownForeignKey, ex.removePlaylistNode(folder));
-        try testing.expectError(error.UnknownForeignKey, ex.removePlaylistNode(.root));
+        try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, deep));
+        try testing.expectError(error.UnknownPlaylist, ex.addTrackToPlaylist(deep, track));
+        try testing.expectError(error.UnknownPlaylist, ex.createPlaylist("x", inner));
+        try testing.expectError(error.UnknownPlaylist, ex.removePlaylistNode(folder));
+        try testing.expectError(error.UnknownPlaylist, ex.removePlaylistNode(.root));
 
         // Ids are not reused, and a node that never saved goes too.
         newer = try ex.createPlaylist("New", .root);
@@ -5404,9 +5428,9 @@ test "OL-only roots remove playlist nodes" {
         var ex = try device_export.DeviceExport.open(alloc, io, root);
         defer ex.deinit();
         try ex.removePlaylistNode(folder);
-        try expectPlaylistTracks(&ex, child, &.{});
-        try testing.expectError(error.UnknownForeignKey, ex.addTrackToPlaylist(child, one));
-        try testing.expectError(error.UnknownForeignKey, ex.removePlaylistNode(child));
+        try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, child));
+        try testing.expectError(error.UnknownPlaylist, ex.addTrackToPlaylist(child, one));
+        try testing.expectError(error.UnknownPlaylist, ex.removePlaylistNode(child));
 
         const unsaved = try ex.createPlaylist("Unsaved", .root);
         try ex.addTrackToPlaylist(unsaved, one);
@@ -5418,7 +5442,8 @@ test "OL-only roots remove playlist nodes" {
         var tree = try ex.playlists();
         defer tree.deinit();
         try expectChildNames(tree.roots, &.{"Kept"});
-        try expectPlaylistTracks(&ex, saved, &.{});
+        try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, saved));
+        try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, unsaved));
         try ex.save();
     }
     var ex = try device_export.DeviceExport.open(alloc, io, root);
@@ -5427,8 +5452,8 @@ test "OL-only roots remove playlist nodes" {
     defer tree.deinit();
     try expectChildNames(tree.roots, &.{"Kept"});
     try expectPlaylistTracks(&ex, tree.roots[0].playlist.id, &.{one});
-    try expectPlaylistTracks(&ex, saved, &.{});
-    try expectPlaylistTracks(&ex, child, &.{});
+    try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, saved));
+    try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, child));
     const lib = (try ex.openOneLibrary()).?;
     try testing.expectEqual(@as(usize, 1), lib.playlists.len);
     try testing.expectEqual(@as(usize, 1), lib.playlist_contents.len);
@@ -5476,9 +5501,9 @@ test "playlist nodes can be moved and reordered" {
 
         try testing.expectError(error.CyclicMove, ex.movePlaylistNode(folder, folder, 0));
         try testing.expectError(error.CyclicMove, ex.movePlaylistNode(folder, inner, 0));
-        try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(z, x, 0));
-        try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(z, .fromInt(999), 0));
-        try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(.fromInt(999), .root, 0));
+        try testing.expectError(error.NotAFolder, ex.movePlaylistNode(z, x, 0));
+        try testing.expectError(error.UnknownPlaylist, ex.movePlaylistNode(z, .fromInt(999), 0));
+        try testing.expectError(error.UnknownPlaylist, ex.movePlaylistNode(.fromInt(999), .root, 0));
 
         var tree = try ex.playlists();
         defer tree.deinit();
@@ -5564,7 +5589,9 @@ test "OL-only roots move playlist nodes" {
         const inner = try ex.createPlaylistFolder("G", folder);
         try ex.movePlaylistNode(inner, folder, 0);
         try testing.expectError(error.CyclicMove, ex.movePlaylistNode(folder, inner, 0));
-        try testing.expectError(error.UnknownForeignKey, ex.movePlaylistNode(q, saved, 0));
+        try testing.expectError(error.NotAFolder, ex.movePlaylistNode(q, saved, 0));
+        try testing.expectError(error.UnknownPlaylist, ex.movePlaylistNode(q, .fromInt(999), 0));
+        try testing.expectError(error.UnknownPlaylist, ex.movePlaylistNode(.fromInt(999), .root, 0));
         var tree = try ex.playlists();
         defer tree.deinit();
         try expectChildNames(tree.roots, &.{ "Q", "F", "P" });
@@ -5591,9 +5618,60 @@ test "playlistTrackIds returns entries in order" {
     defer alloc.free(entries);
     try testing.expectEqualSlices(device_export.TrackId, &.{ .fromInt(1), .fromInt(2) }, entries);
 
-    const none = try ex.playlistTrackIds(alloc, .fromInt(999));
-    defer alloc.free(none);
-    try testing.expectEqual(@as(usize, 0), none.len);
+    try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, .fromInt(999)));
+}
+
+test "list reads tell an empty list from an id that does not fit" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    const Root = enum { pdb, ol_only };
+    for ([_]Root{ .pdb, .ol_only }) |kind| {
+        if (kind == .ol_only and onelibrary.mode == .off) continue;
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmpExportPath(&tmp, alloc);
+        defer alloc.free(root);
+        if (kind == .ol_only) try copyFixtureOlDb(&tmp, io, alloc);
+
+        var track: device_export.TrackId = undefined;
+        var folder: device_export.PlaylistNodeId = undefined;
+        var playlist: device_export.PlaylistNodeId = undefined;
+        var session: device_export.HistoryId = undefined;
+        // Unsaved first, then from the files.
+        for (0..2) |round| {
+            var ex = if (round == 0 and kind == .pdb)
+                try device_export.DeviceExport.create(alloc, io, root, .{})
+            else
+                try device_export.DeviceExport.open(alloc, io, root);
+            defer ex.deinit();
+            if (round == 0) {
+                track = (try ex.addTrack(.{ .title = "t", .file_path = "/Contents/list-reads.mp3" })).id;
+                folder = try ex.createPlaylistFolder("Folder", .root);
+                playlist = try ex.createPlaylist("Empty", folder);
+                session = try ex.createHistorySession("HISTORY 900");
+            }
+
+            const entries = try ex.playlistTrackIds(alloc, playlist);
+            defer alloc.free(entries);
+            try testing.expectEqual(@as(usize, 0), entries.len);
+            try testing.expectError(error.NotAPlaylist, ex.playlistTrackIds(alloc, folder));
+            try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, .fromInt(999_999)));
+            try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, .root));
+
+            const played = try ex.historyTrackIds(alloc, session);
+            defer alloc.free(played);
+            try testing.expectEqual(@as(usize, 0), played.len);
+            try testing.expectError(error.UnknownHistorySession, ex.historyTrackIds(alloc, .fromInt(999_999)));
+
+            const tags = try ex.trackTagIds(alloc, track);
+            defer alloc.free(tags);
+            try testing.expectEqual(@as(usize, 0), tags.len);
+            try testing.expectError(error.UnknownTrack, ex.trackTagIds(alloc, .fromInt(999_999)));
+
+            if (round == 0) try ex.save();
+        }
+    }
 }
 
 test "updateTrack patches both databases and preserves untouched fields" {
@@ -6604,7 +6682,7 @@ test "OL-only roots write tags through the OL db" {
 
     const cat = try ex.getOrCreateTagCategory("Mood");
     try testing.expectError(
-        error.UnknownForeignKey,
+        error.UnknownTrack,
         ex.addTagsToTrack(.fromInt(999_999), cat, &.{"Warm"}),
     );
     try ex.addTagsToTrack(track, cat, &.{"Warm"});
@@ -6623,9 +6701,7 @@ test "OL-only roots write tags through the OL db" {
         const tags = try ex.trackTagIds(alloc, track);
         defer alloc.free(tags);
         try testing.expect(std.mem.indexOfScalar(device_export.TagId, tags, mood.tags[0].id) != null);
-        const none = try ex.trackTagIds(alloc, .fromInt(999_999));
-        defer alloc.free(none);
-        try testing.expectEqual(@as(usize, 0), none.len);
+        try testing.expectError(error.UnknownTrack, ex.trackTagIds(alloc, .fromInt(999_999)));
 
         if (pass == 0) try ex.save();
     }

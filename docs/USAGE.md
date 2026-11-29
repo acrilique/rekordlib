@@ -205,7 +205,7 @@ for (list.sessions) |s| {
 
 `renameHistorySession` renames a session, keeping its id and entries. `removeHistorySession` removes a session with its entries; the tracks stay in the export.
 
-`addTrackToHistory` validates both keys (`UnknownForeignKey` for a session or track the export does not carry) and does not deduplicate: recording the same track twice stacks two entries, like a real play log.
+`addTrackToHistory` validates both keys (`UnknownHistorySession` or `UnknownTrack` for one the export does not carry) and does not deduplicate: recording the same track twice stacks two entries, like a real play log.
 
 ## OneLibrary
 

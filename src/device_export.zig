@@ -664,7 +664,7 @@ pub const TrackId = enum(u32) {
 /// playlists draw from one id space (`playlist_tree_node` rows), so which
 /// one an id names stays a runtime fact
 /// ([DeviceExport.playlists](#rekordlib.device_export.DeviceExport.playlists),
-/// `UnknownForeignKey`); the wrapper only keeps it apart from
+/// `NotAPlaylist`, `NotAFolder`); the wrapper only keeps it apart from
 /// [TrackId](#rekordlib.device_export.TrackId).
 pub const PlaylistNodeId = enum(u32) {
     /// The tree's root: the parent of every top-level node, not a node
@@ -868,18 +868,26 @@ pub const AddTrackError =
     anlz.WriteError ||
     OlMirrorError;
 
-/// Error of the playlist and tag methods: building the writer state,
-/// loading or creating `exportExt.pdb`, encoding a name or label (too
-/// long, or invalid UTF-8 where a format string requires it), a foreign
-/// key that names no existing row, inserting the rows, building the
-/// OneLibrary mirror's view of the export, or `DatabaseNotFound` — an
-/// OL-only call on a root carrying no database at all.
-pub const PlaylistError =
+/// What the playlist, tag and history methods share: building the writer
+/// state, loading or creating `exportExt.pdb`, encoding a name or label
+/// (too long, or invalid UTF-8 where a format string requires it),
+/// inserting the rows, building the OneLibrary mirror's view of the
+/// export, or `DatabaseNotFound` — an OL-only call on a root carrying no
+/// database at all.
+pub const EditError =
     WriterStateError ||
     OpenPdbError ||
-    error{ UnknownForeignKey, TooLong, InvalidEncoding, DatabaseNotFound } ||
+    error{ TooLong, InvalidEncoding, DatabaseNotFound } ||
     pdb.DatabaseModifyError ||
     OlMirrorError;
+
+/// Error of the playlist methods: the
+/// [EditError](#rekordlib.device_export.EditError) reasons, or an id
+/// that does not fit — `UnknownPlaylist` names no playlist node,
+/// `NotAPlaylist` names a folder where a playlist is needed,
+/// `NotAFolder` names a playlist where a folder is needed, and
+/// `UnknownTrack` names no track.
+pub const PlaylistError = EditError || error{ UnknownPlaylist, NotAPlaylist, NotAFolder, UnknownTrack };
 
 /// Error of the methods that change or remove existing playlist rows:
 /// the [PlaylistError](#rekordlib.device_export.PlaylistError) reasons,
@@ -893,8 +901,14 @@ pub const PlaylistEditError = PlaylistError || pdb.Database.RemoveRowError;
 /// lies inside it.
 pub const MovePlaylistError = PlaylistEditError || error{CyclicMove};
 
-/// The tag methods fail for the same reasons as the playlist ones.
-pub const TagError = PlaylistError;
+/// Error of the tag methods: the
+/// [EditError](#rekordlib.device_export.EditError) reasons, or an id
+/// that does not fit — `UnknownTag` names neither a tag nor a category,
+/// `NotATag` names a category where a tag is needed,
+/// `UnknownTagCategory` and `NotATagCategory` are the same for a
+/// category, and `UnknownTrack` names no track.
+pub const TagError = EditError ||
+    error{ UnknownTag, NotATag, UnknownTagCategory, NotATagCategory, UnknownTrack };
 
 /// Error of the methods that change or remove existing tag rows: the
 /// [TagError](#rekordlib.device_export.TagError) reasons, plus the row
@@ -915,8 +929,10 @@ pub const RenameTagError = TagEditError || error{DuplicateName};
 /// label.
 pub const MoveTagError = TagEditError || error{DuplicateName};
 
-/// The play-history methods fail for the same reasons as the playlist ones.
-pub const HistoryError = PlaylistError;
+/// Error of the play-history methods: the
+/// [EditError](#rekordlib.device_export.EditError) reasons, or an id
+/// that names nothing — `UnknownHistorySession` or `UnknownTrack`.
+pub const HistoryError = EditError || error{ UnknownHistorySession, UnknownTrack };
 
 /// Error of
 /// [DeviceExport.removeHistorySession](#rekordlib.device_export.DeviceExport.removeHistorySession):
@@ -1825,19 +1841,26 @@ pub const DeviceExport = struct {
     }
 
     /// The track ids of `playlist_id`'s entries, ordered by `entry_index`
-    /// — the order the player shows them in. A folder, or an id the
-    /// export does not carry, yields an empty slice; the caller owns the
-    /// slice. An OL-only export reads its `playlist_content` rows
+    /// — the order the player shows them in. An id the export does not
+    /// carry is `UnknownPlaylist` and a folder is `NotAPlaylist`, so an
+    /// empty slice is an empty playlist; the caller owns the slice. An
+    /// OL-only export reads its `playlist_content` rows
     /// instead, ordered by their own dense 1-based `sequenceNo` (see
     /// [DeviceExport](#rekordlib.device_export.DeviceExport)).
     pub fn playlistTrackIds(
         e: *DeviceExport,
         alloc: std.mem.Allocator,
         playlist: PlaylistNodeId,
-    ) (WriterStateError || OpenOLError || error{DatabaseNotFound})![]TrackId {
+    ) (WriterStateError || OpenOLError || error{ DatabaseNotFound, UnknownPlaylist, NotAPlaylist })![]TrackId {
         const playlist_id = playlist.int();
         switch (try e.readStore()) {
             .pdb => |db| {
+                var nodes = (try rowsOfOrEmpty(db, pdb.PlaylistTreeNode)) orelse return error.UnknownPlaylist;
+                const node = while (try nodes.next()) |row| {
+                    if (row.id == playlist_id) break row;
+                } else return error.UnknownPlaylist;
+                if (node.isFolder()) return error.NotAPlaylist;
+
                 const Entry = struct { index: u32, track_id: u32 };
                 var entries = std.ArrayList(Entry).empty;
                 defer entries.deinit(alloc);
@@ -1859,6 +1882,13 @@ pub const DeviceExport = struct {
                 return ids;
             },
             .ol => |lib| {
+                const rows = try olEffectivePlaylists(alloc, lib.playlists, e.pendingOl());
+                defer alloc.free(rows);
+                const row = for (rows) |row| {
+                    if (row.playlist_id == playlist_id) break row;
+                } else return error.UnknownPlaylist;
+                if ((row.attribute orelse 0) == 1) return error.NotAPlaylist;
+
                 const members = try e.olPlaylistMembers(alloc, lib, playlist_id);
                 defer alloc.free(members);
                 var ids = std.ArrayList(TrackId).empty;
@@ -1922,16 +1952,22 @@ pub const DeviceExport = struct {
     }
 
     /// The track ids of `history`'s entries, in play order. A session the
-    /// export does not carry yields an empty slice; the caller owns the
-    /// slice.
+    /// export does not carry is `UnknownHistorySession`; the caller owns
+    /// the slice.
     pub fn historyTrackIds(
         e: *DeviceExport,
         alloc: std.mem.Allocator,
         history: HistoryId,
-    ) (WriterStateError || OpenOLError || error{DatabaseNotFound})![]TrackId {
+    ) (WriterStateError || OpenOLError || error{ DatabaseNotFound, UnknownHistorySession })![]TrackId {
         const history_id = history.int();
         switch (try e.readStore()) {
             .pdb => |db| {
+                var sessions = (try rowsOfOrEmpty(db, pdb.HistoryPlaylist)) orelse
+                    return error.UnknownHistorySession;
+                while (try sessions.next()) |row| {
+                    if (row.id == history_id) break;
+                } else return error.UnknownHistorySession;
+
                 const Entry = struct { index: u32, track_id: u32 };
                 var entries = std.ArrayList(Entry).empty;
                 defer entries.deinit(alloc);
@@ -1960,14 +1996,17 @@ pub const DeviceExport = struct {
                     e.ol_state.store.content_deletes.items
                 else
                     &.{};
-                const removed = if (e.pendingOl()) |store|
-                    olIdQueued(store.history_deletes.items, history_id)
-                else
-                    false;
-                const indices: []const u32 = if (removed)
-                    &.{}
-                else
-                    lib.history_contents_by_history.get(history_id) orelse &.{};
+                const store = e.pendingOl();
+                if (store) |st| {
+                    if (olIdQueued(st.history_deletes.items, history_id)) return error.UnknownHistorySession;
+                }
+                const pending: []const onelibrary.History = if (store) |st| st.histories.items else &.{};
+                var known = false;
+                for ([_][]const onelibrary.History{ lib.histories, pending }) |list| {
+                    for (list) |row| known = known or row.history_id == history_id;
+                }
+                if (!known) return error.UnknownHistorySession;
+                const indices: []const u32 = lib.history_contents_by_history.get(history_id) orelse &.{};
                 var ids = std.ArrayList(TrackId).empty;
                 defer ids.deinit(alloc);
                 for (indices) |i| {
@@ -1978,7 +2017,7 @@ pub const DeviceExport = struct {
                     // representation in the returned vocabulary.
                     try ids.append(alloc, @fromBackingInt(@intCast(std.math.cast(u32, content_id) orelse continue)));
                 }
-                if (e.pendingOl()) |store| for (store.history_pairs.items) |pair| {
+                if (store) |st| for (st.history_pairs.items) |pair| {
                     if (pair.history_id != history_id) continue;
                     try ids.append(alloc, @fromBackingInt(@intCast(std.math.cast(u32, pair.content_id) orelse continue)));
                 };
@@ -2052,17 +2091,21 @@ pub const DeviceExport = struct {
     /// included; [tags](#rekordlib.device_export.DeviceExport.tags)
     /// names them. Read from the tag database's junction rows, or on an
     /// OL-only export from the `myTag_content` rows. A track the export
-    /// does not carry yields an empty slice; the caller owns the slice.
+    /// does not carry is `UnknownTrack`; the caller owns the slice.
     pub fn trackTagIds(
         e: *DeviceExport,
         alloc: std.mem.Allocator,
         track: TrackId,
-    ) (TagReadError || OpenOLError)![]TagId {
+    ) (TagReadError || OpenOLError || error{UnknownTrack})![]TagId {
         const track_id = track.int();
         var ids = std.ArrayList(TagId).empty;
         defer ids.deinit(alloc);
         switch (try e.readStore()) {
-            .pdb => {
+            .pdb => |db| {
+                var rows = try db.rowsOf(pdb.Track);
+                while (try rows.next()) |row| {
+                    if (row.id == track_id) break;
+                } else return error.UnknownTrack;
                 try e.ensureExtLoaded();
                 if (e.ext_pdb_state != .loaded) return &.{};
                 var it = (try rowsOfOrEmpty(&e.ext_pdb_state.loaded, pdb.TrackTag)) orelse return &.{};
@@ -2074,7 +2117,7 @@ pub const DeviceExport = struct {
             },
             .ol => |lib| {
                 const store = e.pendingOl();
-                if (olContentById(lib, store, track_id) == null) return &.{};
+                if (olContentById(lib, store, track_id) == null) return error.UnknownTrack;
                 const indices: []const u32 = lib.my_tag_contents_by_content.get(track_id) orelse &.{};
                 const pending: []const onelibrary.MyTagContent =
                     if (store) |s| s.my_tag_pairs.items else &.{};
@@ -4012,8 +4055,8 @@ pub const DeviceExport = struct {
     /// Creates a playlist folder — a node that groups other folders and
     /// playlists — and returns its id. `parent` is `.root` or the id of
     /// an existing folder (one this method or a scanned export created);
-    /// anything else, including a playlist's id, is
-    /// `UnknownForeignKey`. When the export carries a OneLibrary db the
+    /// a playlist's id is `NotAFolder` and an id that names no node
+    /// `UnknownPlaylist`. When the export carries a OneLibrary db the
     /// node mirrors into it (`attribute` 1). An OL-only export (no
     /// `export.pdb`, `-Donelibrary` builds) creates the node through the OL db
     /// outright — the returned id is the minted playlist id, in the
@@ -4078,8 +4121,8 @@ pub const DeviceExport = struct {
         // The root (id 0) is always a valid parent; any other id must
         // name an existing folder — a playlist cannot hold children.
         if (parent_id != 0) {
-            const parent_is_folder = state.playlist_nodes.get(parent_id) orelse false;
-            if (!parent_is_folder) return error.UnknownForeignKey;
+            const parent_is_folder = state.playlist_nodes.get(parent_id) orelse return error.UnknownPlaylist;
+            if (!parent_is_folder) return error.NotAFolder;
         }
 
         const a = db.arena.allocator();
@@ -4111,9 +4154,10 @@ pub const DeviceExport = struct {
 
     /// Appends a track to the end of a playlist; the entry position is
     /// assigned automatically, dense from 1 and continuing across save
-    /// and reopen. `playlist` must name an existing *playlist* (a
-    /// folder id is rejected — tracks go into playlists only) and
-    /// `track` an existing track, else `UnknownForeignKey`. When the
+    /// and reopen. `playlist` must name an existing *playlist*, else
+    /// `UnknownPlaylist` (a folder id is `NotAPlaylist` — tracks go into
+    /// playlists only), and `track` an existing track, else
+    /// `UnknownTrack`. When the
     /// export carries a OneLibrary db the membership mirrors into it —
     /// with the OL side's own dense 1-based `sequenceNo`, continuing
     /// past the rows already there. An OL-only export (no `export.pdb`,
@@ -4144,9 +4188,9 @@ pub const DeviceExport = struct {
         const state = try e.writerState();
         try e.primeOlStore();
         const node_is_folder = state.playlist_nodes.get(playlist_id) orelse
-            return error.UnknownForeignKey;
-        if (node_is_folder) return error.UnknownForeignKey;
-        if (!state.track_ids.contains(track_id)) return error.UnknownForeignKey;
+            return error.UnknownPlaylist;
+        if (node_is_folder) return error.NotAPlaylist;
+        if (!state.track_ids.contains(track_id)) return error.UnknownTrack;
 
         var entry_mint: IdMint(u32) =
             state.playlist_entry_counts.get(playlist_id) orelse .{};
@@ -4182,17 +4226,17 @@ pub const DeviceExport = struct {
         track_id: u32,
     ) PlaylistError!void {
         const node_is_folder = store.playlist_is_folder.get(playlist_id) orelse
-            return error.UnknownForeignKey;
-        if (node_is_folder) return error.UnknownForeignKey;
+            return error.UnknownPlaylist;
+        if (node_is_folder) return error.NotAPlaylist;
         if ((try contentRefById(e, store, track_id)) == null)
-            return error.UnknownForeignKey;
+            return error.UnknownTrack;
 
         try appendOlPlaylistMember(store, playlist_id, track_id);
     }
 
     /// Renames a playlist or a playlist folder; its id, place in the tree
     /// and entries stay. `node` must name an existing node, else
-    /// `UnknownForeignKey`. The OneLibrary side follows: mirrored when
+    /// `UnknownPlaylist`. The OneLibrary side follows: mirrored when
     /// the export carries both databases, renamed outright on an OL-only
     /// export.
     pub fn renamePlaylistNode(
@@ -4205,8 +4249,8 @@ pub const DeviceExport = struct {
             .pdb => |db| {
                 const state = try e.writerState();
                 try e.primeOlStore();
-                if (!state.playlist_nodes.contains(id)) return error.UnknownForeignKey;
-                const old = (try findPlaylistNodeRow(db, id)) orelse return error.UnknownForeignKey;
+                if (!state.playlist_nodes.contains(id)) return error.UnknownPlaylist;
+                const old = (try findPlaylistNodeRow(db, id)) orelse return error.UnknownPlaylist;
                 const a = db.arena.allocator();
                 const name_str = try pdb.DeviceSQLString.fromUtf8(a, name);
                 // The renamed row re-enters at the end of the table:
@@ -4228,9 +4272,9 @@ pub const DeviceExport = struct {
                 }
             },
             .ol => |store| {
-                if (!store.playlist_is_folder.contains(id)) return error.UnknownForeignKey;
+                if (!store.playlist_is_folder.contains(id)) return error.UnknownPlaylist;
                 const ol_row = (try e.olPlaylistRowMut(store, id)) orelse
-                    return error.UnknownForeignKey;
+                    return error.UnknownPlaylist;
                 ol_row.name = try store.arena.allocator().dupe(u8, name);
             },
         }
@@ -4238,7 +4282,7 @@ pub const DeviceExport = struct {
 
     /// Removes a playlist with its entries, or a folder with everything
     /// under it; the tracks themselves stay. `node` must name an
-    /// existing node, else `UnknownForeignKey`. The ids are not reused
+    /// existing node, else `UnknownPlaylist`. The ids are not reused
     /// within the session. The OneLibrary side follows: mirrored when
     /// the export carries both databases, removed outright on an
     /// OL-only export.
@@ -4251,9 +4295,9 @@ pub const DeviceExport = struct {
             .pdb => |db| {
                 const state = try e.writerState();
                 try e.primeOlStore();
-                if (!state.playlist_nodes.contains(id)) return error.UnknownForeignKey;
+                if (!state.playlist_nodes.contains(id)) return error.UnknownPlaylist;
                 const parent_id = ((try findPlaylistNodeRow(db, id)) orelse
-                    return error.UnknownForeignKey).parent_id;
+                    return error.UnknownPlaylist).parent_id;
 
                 // The subtree: each pass adds the children of the ids
                 // gathered so far, until one adds none.
@@ -4302,7 +4346,7 @@ pub const DeviceExport = struct {
                 }
             },
             .ol => |store| {
-                if (!store.playlist_is_folder.contains(id)) return error.UnknownForeignKey;
+                if (!store.playlist_is_folder.contains(id)) return error.UnknownPlaylist;
                 const lib = switch (try e.readStore()) {
                     .ol => |lib| lib,
                     .pdb => unreachable,
@@ -4329,7 +4373,8 @@ pub const DeviceExport = struct {
     /// among that parent's other children, counted from 0; a position
     /// past the end appends. A folder moves with everything under it.
     /// `node` must name an existing node and `new_parent` the root or an
-    /// existing folder, else `UnknownForeignKey`; a folder cannot move
+    /// existing folder, else `UnknownPlaylist` (`NotAFolder` when
+    /// `new_parent` is a playlist); a folder cannot move
     /// into itself or its own subtree (`CyclicMove`). The children of
     /// both parents renumber densely. The OneLibrary side follows:
     /// mirrored when the export carries both databases, moved outright
@@ -4350,10 +4395,11 @@ pub const DeviceExport = struct {
             .pdb => |db| {
                 const state = try e.writerState();
                 try e.primeOlStore();
-                if (!state.playlist_nodes.contains(id)) return error.UnknownForeignKey;
-                if (parent_id != 0 and !(state.playlist_nodes.get(parent_id) orelse false))
-                    return error.UnknownForeignKey;
-                const moved = (try findPlaylistNodeRow(db, id)) orelse return error.UnknownForeignKey;
+                if (!state.playlist_nodes.contains(id)) return error.UnknownPlaylist;
+                if (parent_id != 0) {
+                    if (!(state.playlist_nodes.get(parent_id) orelse return error.UnknownPlaylist)) return error.NotAFolder;
+                }
+                const moved = (try findPlaylistNodeRow(db, id)) orelse return error.UnknownPlaylist;
 
                 var siblings = std.ArrayList(*pdb.PlaylistTreeNode).empty;
                 defer siblings.deinit(e.alloc);
@@ -4390,9 +4436,10 @@ pub const DeviceExport = struct {
                     try e.placeOlPlaylists(store, parent_id, ordered.items);
             },
             .ol => |store| {
-                if (!store.playlist_is_folder.contains(id)) return error.UnknownForeignKey;
-                if (parent_id != 0 and !(store.playlist_is_folder.get(parent_id) orelse false))
-                    return error.UnknownForeignKey;
+                if (!store.playlist_is_folder.contains(id)) return error.UnknownPlaylist;
+                if (parent_id != 0) {
+                    if (!(store.playlist_is_folder.get(parent_id) orelse return error.UnknownPlaylist)) return error.NotAFolder;
+                }
                 const lib = switch (try e.readStore()) {
                     .ol => |lib| lib,
                     .pdb => unreachable,
@@ -4471,8 +4518,9 @@ pub const DeviceExport = struct {
     /// Replaces the entries of `playlist` with `ordered`, in that order —
     /// the way to reorder a playlist, or to drop or insert entries at
     /// chosen positions. A track may appear more than once. `playlist`
-    /// must name an existing playlist (not a folder) and every id an
-    /// existing track, else `UnknownForeignKey`, with the playlist left
+    /// must name an existing playlist (`UnknownPlaylist`; a folder is
+    /// `NotAPlaylist`) and every id an
+    /// existing track (`UnknownTrack`), with the playlist left
     /// as it was. Positions renumber densely from 1, and the OneLibrary
     /// side follows like
     /// [addTrackToPlaylist](#rekordlib.device_export.DeviceExport.addTrackToPlaylist)'s:
@@ -4488,24 +4536,24 @@ pub const DeviceExport = struct {
             .pdb => |db| {
                 const state = try e.writerState();
                 try e.primeOlStore();
-                if (state.playlist_nodes.get(playlist_id) orelse true)
-                    return error.UnknownForeignKey;
+                if (state.playlist_nodes.get(playlist_id) orelse return error.UnknownPlaylist)
+                    return error.NotAPlaylist;
                 const ids = try e.alloc.alloc(u32, ordered.len);
                 defer e.alloc.free(ids);
                 for (ordered, ids) |track, *id| {
-                    if (!state.track_ids.contains(track.int())) return error.UnknownForeignKey;
+                    if (!state.track_ids.contains(track.int())) return error.UnknownTrack;
                     id.* = track.int();
                 }
                 try e.setPlaylistEntriesPdb(db, playlist_id, ids);
             },
             .ol => |store| {
-                if (store.playlist_is_folder.get(playlist_id) orelse true)
-                    return error.UnknownForeignKey;
+                if (store.playlist_is_folder.get(playlist_id) orelse return error.UnknownPlaylist)
+                    return error.NotAPlaylist;
                 const ids = try e.alloc.alloc(i64, ordered.len);
                 defer e.alloc.free(ids);
                 for (ordered, ids) |track, *id| {
                     if ((try contentRefById(e, store, track.int())) == null)
-                        return error.UnknownForeignKey;
+                        return error.UnknownTrack;
                     id.* = track.int();
                 }
                 try setOlPlaylistMembers(store, playlist_id, ids);
@@ -4516,7 +4564,8 @@ pub const DeviceExport = struct {
     /// Removes every entry of `track` from `playlist`; the entries left
     /// keep their order and renumber densely from 1. A track the
     /// playlist does not hold removes nothing. `playlist` must name an
-    /// existing playlist (not a folder), else `UnknownForeignKey`. The
+    /// existing playlist, else `UnknownPlaylist` (a folder is
+    /// `NotAPlaylist`). The
     /// OneLibrary side follows as in
     /// [setPlaylistTracks](#rekordlib.device_export.DeviceExport.setPlaylistTracks).
     pub fn removeTrackFromPlaylist(
@@ -4529,8 +4578,8 @@ pub const DeviceExport = struct {
             .pdb => |db| {
                 const state = try e.writerState();
                 try e.primeOlStore();
-                if (state.playlist_nodes.get(playlist_id) orelse true)
-                    return error.UnknownForeignKey;
+                if (state.playlist_nodes.get(playlist_id) orelse return error.UnknownPlaylist)
+                    return error.NotAPlaylist;
                 const current = try e.playlistTrackIds(e.alloc, playlist);
                 defer e.alloc.free(current);
                 var kept = std.ArrayList(u32).empty;
@@ -4542,8 +4591,8 @@ pub const DeviceExport = struct {
                 try e.setPlaylistEntriesPdb(db, playlist_id, kept.items);
             },
             .ol => |store| {
-                if (store.playlist_is_folder.get(playlist_id) orelse true)
-                    return error.UnknownForeignKey;
+                if (store.playlist_is_folder.get(playlist_id) orelse return error.UnknownPlaylist)
+                    return error.NotAPlaylist;
                 const lib = switch (try e.readStore()) {
                     .ol => |lib| lib,
                     .pdb => unreachable,
@@ -4649,7 +4698,8 @@ pub const DeviceExport = struct {
     /// Appends a track to the end of a play-history session. Entry
     /// positions are assigned automatically, dense from 1 and continuing
     /// across save and reopen. `history` and `track` must both exist, else
-    /// `UnknownForeignKey`. Entries are not deduplicated: recording the
+    /// `UnknownHistorySession` or `UnknownTrack`. Entries are not
+    /// deduplicated: recording the
     /// same track twice stacks two entries, like a real play log. The
     /// entry mirrors into the OneLibrary `history_content` table when the
     /// export carries one.
@@ -4676,8 +4726,8 @@ pub const DeviceExport = struct {
     ) HistoryError!void {
         const state = try e.writerState();
         try e.primeOlStore();
-        if (!state.history_ids.contains(history_id)) return error.UnknownForeignKey;
-        if (!state.track_ids.contains(track_id)) return error.UnknownForeignKey;
+        if (!state.history_ids.contains(history_id)) return error.UnknownHistorySession;
+        if (!state.track_ids.contains(track_id)) return error.UnknownTrack;
 
         var entry_mint: IdMint(u32) =
             state.history_entry_counts.get(history_id) orelse .{};
@@ -4713,9 +4763,9 @@ pub const DeviceExport = struct {
         history_id: u32,
         track_id: u32,
     ) HistoryError!void {
-        if (!store.history_ids.contains(history_id)) return error.UnknownForeignKey;
+        if (!store.history_ids.contains(history_id)) return error.UnknownHistorySession;
         if ((try contentRefById(e, store, track_id)) == null)
-            return error.UnknownForeignKey;
+            return error.UnknownTrack;
 
         try store.history_pairs.append(store.arena.allocator(), .{
             .history_id = history_id,
@@ -4725,7 +4775,7 @@ pub const DeviceExport = struct {
 
     /// Renames a play-history session; its id and entries stay.
     /// `history` must name an existing session, else
-    /// `UnknownForeignKey`. Names are not checked against each other.
+    /// `UnknownHistorySession`. Names are not checked against each other.
     /// The OneLibrary `history` row follows: mirrored when the export
     /// carries both databases, renamed outright on an OL-only export.
     pub fn renameHistorySession(
@@ -4738,11 +4788,11 @@ pub const DeviceExport = struct {
             .pdb => |db| {
                 const state = try e.writerState();
                 try e.primeOlStore();
-                if (!state.history_ids.contains(id)) return error.UnknownForeignKey;
+                if (!state.history_ids.contains(id)) return error.UnknownHistorySession;
                 var it = try db.rowsOf(pdb.HistoryPlaylist);
                 const old = while (try it.next()) |row| {
                     if (row.id == id) break row;
-                } else return error.UnknownForeignKey;
+                } else return error.UnknownHistorySession;
                 const a = db.arena.allocator();
                 const boxed = try a.create(pdb.HistoryPlaylist);
                 boxed.* = .{ .id = id, .name = try pdb.DeviceSQLString.fromUtf8(a, name) };
@@ -4758,9 +4808,9 @@ pub const DeviceExport = struct {
                 }
             },
             .ol => |store| {
-                if (!store.history_ids.contains(id)) return error.UnknownForeignKey;
+                if (!store.history_ids.contains(id)) return error.UnknownHistorySession;
                 const ol_row = (try e.olHistoryRowMut(store, id)) orelse
-                    return error.UnknownForeignKey;
+                    return error.UnknownHistorySession;
                 ol_row.name = try store.arena.allocator().dupe(u8, name);
             },
         }
@@ -4774,7 +4824,7 @@ pub const DeviceExport = struct {
 
     /// Removes a play-history session with its entries; the tracks
     /// themselves stay. `history` must name an existing session, else
-    /// `UnknownForeignKey`. The id is not reused within the session.
+    /// `UnknownHistorySession`. The id is not reused within the session.
     /// The OneLibrary `history` rows follow: mirrored when the export
     /// carries both databases, removed outright on an OL-only export.
     pub fn removeHistorySession(e: *DeviceExport, history: HistoryId) HistoryEditError!void {
@@ -4783,7 +4833,7 @@ pub const DeviceExport = struct {
             .pdb => |db| {
                 const state = try e.writerState();
                 try e.primeOlStore();
-                if (!state.history_ids.contains(id)) return error.UnknownForeignKey;
+                if (!state.history_ids.contains(id)) return error.UnknownHistorySession;
 
                 var entries = std.ArrayList(*const pdb.HistoryEntry).empty;
                 defer entries.deinit(e.alloc);
@@ -4813,7 +4863,7 @@ pub const DeviceExport = struct {
                 if (try e.olStore()) |store| try dropOlHistory(store, id);
             },
             .ol => |store| {
-                if (!store.history_ids.contains(id)) return error.UnknownForeignKey;
+                if (!store.history_ids.contains(id)) return error.UnknownHistorySession;
                 try dropOlHistory(store, id);
             },
         }
@@ -4871,7 +4921,8 @@ pub const DeviceExport = struct {
     /// category has none of that label. `category` must name a category
     /// this handle knows (see
     /// [addTagsToTrack](#rekordlib.device_export.DeviceExport.addTagsToTrack)),
-    /// else `UnknownForeignKey`. Finding an existing tag queues no
+    /// else `UnknownTagCategory` (`NotATagCategory` for a tag's id).
+    /// Finding an existing tag queues no
     /// write. When the export carries a OneLibrary db a new tag mirrors
     /// into its `myTag` tree under the same id.
     pub fn getOrCreateTag(e: *DeviceExport, category: TagId, label: []const u8) TagError!TagId {
@@ -4879,7 +4930,7 @@ pub const DeviceExport = struct {
         const state = try e.tagStateMut();
         try e.primeOlStore();
         try e.ensureExtLoaded();
-        if (!state.tag_categories.contains(category_id)) return error.UnknownForeignKey;
+        try checkTagCategory(e, state, category_id);
         if (state.tags_by_key.get(.{ .category_id = category_id, .label = label })) |existing|
             return .fromInt(existing);
         e.ext_dirty = true;
@@ -4910,13 +4961,14 @@ pub const DeviceExport = struct {
     /// or already existing under the category — collapse to one leaf
     /// row, and a tag the track already carries gains no second
     /// junction, so repeating a call changes nothing. `track_id` must name
-    /// an existing track, and `category_id` a category this handle knows
+    /// an existing track, else `UnknownTrack`, and `category_id` a
+    /// category this handle knows
     /// — one returned by
     /// [getOrCreateTagCategory](#rekordlib.device_export.DeviceExport.getOrCreateTagCategory),
     /// or one recovered from the opened `exportExt.pdb` or the
     /// OneLibrary db's `myTag` tree, which
     /// [tags](#rekordlib.device_export.DeviceExport.tags) lists —
-    /// else `UnknownForeignKey`. A
+    /// else `UnknownTagCategory` (`NotATagCategory` for a tag's id). A
     /// failure between leaf rows leaves the earlier ones inserted:
     /// unreachable junctions are ignored by players, not recovered
     /// automatically (the same residual risk as
@@ -4948,8 +5000,8 @@ pub const DeviceExport = struct {
             .pdb => state.track_ids.contains(track_id),
             .ol => |store| (try e.contentRefById(store, track_id)) != null,
         };
-        if (!track_known) return error.UnknownForeignKey;
-        if (!state.tag_categories.contains(category_id)) return error.UnknownForeignKey;
+        if (!track_known) return error.UnknownTrack;
+        try checkTagCategory(e, state, category_id);
 
         // Order-preserving dedup: `seen` answers membership, `kept`
         // carries the surviving labels in first-seen order.
@@ -5035,7 +5087,7 @@ pub const DeviceExport = struct {
 
     /// Renames a tag or a tag category; its id, position and the tracks
     /// carrying it stay. `tag` must name an existing tag or category,
-    /// else `UnknownForeignKey`. A tag cannot take a name another tag of
+    /// else `UnknownTag`. A tag cannot take a name another tag of
     /// its category already carries, nor a category the name of another
     /// category (`DuplicateName`). The OneLibrary `myTag` row follows.
     pub fn renameTag(e: *DeviceExport, tag: TagId, name: []const u8) RenameTagError!void {
@@ -5043,9 +5095,9 @@ pub const DeviceExport = struct {
         const state = try e.tagStateMut();
         try e.primeOlStore();
         try e.ensureExtLoaded();
-        if (e.ext_pdb_state != .loaded) return error.UnknownForeignKey;
+        if (e.ext_pdb_state != .loaded) return error.UnknownTag;
         const db = &e.ext_pdb_state.loaded;
-        const old = (try findTagRow(db, id)) orelse return error.UnknownForeignKey;
+        const old = (try findTagRow(db, id)) orelse return error.UnknownTag;
         const is_leaf = old.raw_is_category == 0;
 
         const sa = state.arena.allocator();
@@ -5111,16 +5163,16 @@ pub const DeviceExport = struct {
     /// category
     /// ([moveTagToCategory](#rekordlib.device_export.DeviceExport.moveTagToCategory)
     /// changes it). `tag` must name an existing tag or category, else
-    /// `UnknownForeignKey`. The siblings renumber densely. The
+    /// `UnknownTag`. The siblings renumber densely. The
     /// OneLibrary `myTag` rows follow.
     pub fn moveTag(e: *DeviceExport, tag: TagId, position: usize) TagEditError!void {
         const id = tag.int();
         const state = try e.tagStateMut();
         try e.primeOlStore();
         try e.ensureExtLoaded();
-        if (e.ext_pdb_state != .loaded) return error.UnknownForeignKey;
+        if (e.ext_pdb_state != .loaded) return error.UnknownTag;
         const db = &e.ext_pdb_state.loaded;
-        const target = (try findTagRow(db, id)) orelse return error.UnknownForeignKey;
+        const target = (try findTagRow(db, id)) orelse return error.UnknownTag;
         const is_category = target.raw_is_category != 0;
 
         var siblings = std.ArrayList(*pdb.TagOrCategory).empty;
@@ -5151,7 +5203,9 @@ pub const DeviceExport = struct {
     /// `position` among that category's other tags, counted from 0; a
     /// position past the end appends. The tag keeps its id and the
     /// tracks carrying it. `tag` must name an existing tag and
-    /// `category` an existing category, else `UnknownForeignKey`; a tag
+    /// `category` an existing category — `UnknownTag` or
+    /// `UnknownTagCategory` when the id names nothing, `NotATag` or
+    /// `NotATagCategory` when it names the other kind; a tag
     /// cannot move into a category that already has one of its label
     /// (`DuplicateName`). The tags of both categories renumber densely.
     /// The OneLibrary `myTag` rows follow.
@@ -5166,11 +5220,11 @@ pub const DeviceExport = struct {
         const state = try e.tagStateMut();
         try e.primeOlStore();
         try e.ensureExtLoaded();
-        if (e.ext_pdb_state != .loaded) return error.UnknownForeignKey;
+        if (e.ext_pdb_state != .loaded) return error.UnknownTag;
         const db = &e.ext_pdb_state.loaded;
-        const target = (try findTagRow(db, id)) orelse return error.UnknownForeignKey;
-        if (target.raw_is_category != 0) return error.UnknownForeignKey;
-        if (!state.tag_categories.contains(category_id)) return error.UnknownForeignKey;
+        const target = (try findTagRow(db, id)) orelse return error.UnknownTag;
+        if (target.raw_is_category != 0) return error.NotATag;
+        try checkTagCategory(e, state, category_id);
         const old_category = target.parent_id;
         if (old_category == category_id) return e.moveTag(tag, position);
 
@@ -5252,7 +5306,7 @@ pub const DeviceExport = struct {
 
     /// Removes a tag, taking it off every track that carries it, or a
     /// tag category with all of its tags. `tag` must name an existing
-    /// tag or category, else `UnknownForeignKey`. The ids are not reused
+    /// tag or category, else `UnknownTag`. The ids are not reused
     /// within the session, and the tags left keep their positions. The
     /// OneLibrary `myTag` rows and their junctions follow.
     pub fn removeTag(e: *DeviceExport, tag: TagId) TagEditError!void {
@@ -5260,9 +5314,9 @@ pub const DeviceExport = struct {
         const state = try e.tagStateMut();
         try e.primeOlStore();
         try e.ensureExtLoaded();
-        if (e.ext_pdb_state != .loaded) return error.UnknownForeignKey;
+        if (e.ext_pdb_state != .loaded) return error.UnknownTag;
         const db = &e.ext_pdb_state.loaded;
-        const target = (try findTagRow(db, id)) orelse return error.UnknownForeignKey;
+        const target = (try findTagRow(db, id)) orelse return error.UnknownTag;
         const is_category = target.raw_is_category != 0;
 
         var doomed = std.AutoArrayHashMapUnmanaged(i64, void).empty;
@@ -6079,6 +6133,20 @@ fn liesWithin(parents: *const std.AutoHashMapUnmanaged(i64, i64), start: i64, an
         current = parents.get(current) orelse return false;
     }
     return false;
+}
+
+/// Fails unless `id` names a tag category: `NotATagCategory` when it
+/// names a tag, `UnknownTagCategory` when it names nothing.
+fn checkTagCategory(
+    e: *DeviceExport,
+    state: *const WriterState,
+    id: u32,
+) (ScanError || error{ UnknownTagCategory, NotATagCategory })!void {
+    if (state.tag_categories.contains(id)) return;
+    if (e.ext_pdb_state == .loaded) {
+        if ((try findTagRow(&e.ext_pdb_state.loaded, id)) != null) return error.NotATagCategory;
+    }
+    return error.UnknownTagCategory;
 }
 
 /// The tag-database row of tag or category `id`: its boxed payload, the
@@ -8203,8 +8271,8 @@ fn createPlaylistNodeOl(
     // The root (id 0) is always a valid parent; any other id must name
     // an existing folder — a playlist cannot hold children.
     if (parent_id != 0) {
-        const parent_is_folder = store.playlist_is_folder.get(parent_id) orelse false;
-        if (!parent_is_folder) return error.UnknownForeignKey;
+        const parent_is_folder = store.playlist_is_folder.get(parent_id) orelse return error.UnknownPlaylist;
+        if (!parent_is_folder) return error.NotAFolder;
     }
     const id = try store.next_playlist_id.mint();
     try mirrorPlaylistRow(store, name, parent_id, id, is_folder);
@@ -8242,7 +8310,7 @@ fn mirrorHistoryRow(
 
 /// The OL-only body of [createHistorySession](#rekordlib.device_export.DeviceExport.createHistorySession):
 /// mints the id in the u32 space.
-fn createHistorySessionOl(store: *OlStore, name: []const u8) PlaylistError!u32 {
+fn createHistorySessionOl(store: *OlStore, name: []const u8) HistoryError!u32 {
     const id = try store.next_history_id.mint();
     try mirrorHistoryRow(store, name, id);
     return id;
