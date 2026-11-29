@@ -152,4 +152,5 @@ const sqlcipher_flags = [_][]const u8{
     "-DSQLITE_OMIT_LOAD_EXTENSION",
     "-DSQLCIPHER_OMIT_DLLMAIN",
     "-DSQLCIPHER_OMIT_LOG_DEVICE",
+    "-DSQLCIPHER_OMIT_LOG",
 };

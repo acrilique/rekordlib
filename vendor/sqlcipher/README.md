@@ -55,6 +55,9 @@ anyway). Flags:
     -DSQLCIPHER_OMIT_DLLMAIN      (windows: no DllMain from a static lib)
     -DSQLCIPHER_OMIT_LOG_DEVICE   (macos: avoids <os/log.h>, absent from
                                    zig's cross headers)
+    -DSQLCIPHER_OMIT_LOG          (no error lines on the consumer's stderr;
+                                   the failure reaches the caller through
+                                   the result code and message instead)
 
 ## Symbol prefixing
 
