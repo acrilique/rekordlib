@@ -392,7 +392,8 @@ pub const SqlError = error{ Sqlite, OutOfMemory };
 
 /// What SQLite said about a failure that surfaced as `error.Sqlite`,
 /// copied out of the connection so it outlives it. Filled by the opens
-/// that take one and by [Db.diagnose](#rekordlib.onelibrary.Db.diagnose).
+/// that take one, and from then on by every failing call on the
+/// connection or one of its statements.
 pub const Diagnostic = struct {
     /// SQLite's extended result code; 0 when nothing was captured or
     /// SQLite itself reported no error (a failure this library raised
@@ -419,12 +420,20 @@ pub const StepResult = enum { row, done };
 /// One prepared statement over an open [Db](#rekordlib.onelibrary.Db).
 pub const Stmt = struct {
     handle: *cStmt,
+    /// The connection that prepared the statement; its diagnostic takes
+    /// the statement's failures.
+    db: Db,
+
+    fn fail(self: Stmt) SqlError {
+        self.db.note();
+        return error.Sqlite;
+    }
 
     pub fn step(self: Stmt) SqlError!StepResult {
         return switch (api.step(self.handle)) {
             c.SQLITE_ROW => .row,
             c.SQLITE_DONE => .done,
-            else => error.Sqlite,
+            else => self.fail(),
         };
     }
 
@@ -433,7 +442,7 @@ pub const Stmt = struct {
     }
 
     pub fn resetAndClear(self: Stmt) SqlError!void {
-        if (api.reset(self.handle) != c.SQLITE_OK) return error.Sqlite;
+        if (api.reset(self.handle) != c.SQLITE_OK) return self.fail();
         _ = api.clear_bindings(self.handle);
     }
 
@@ -474,21 +483,21 @@ pub const Stmt = struct {
     }
 
     pub fn bindNull(self: Stmt, i: usize) SqlError!void {
-        if (api.bind_null(self.handle, @intCast(i)) != c.SQLITE_OK) return error.Sqlite;
+        if (api.bind_null(self.handle, @intCast(i)) != c.SQLITE_OK) return self.fail();
     }
 
     pub fn bindInt(self: Stmt, i: usize, v: i64) SqlError!void {
-        if (api.bind_int64(self.handle, @intCast(i), v) != c.SQLITE_OK) return error.Sqlite;
+        if (api.bind_int64(self.handle, @intCast(i), v) != c.SQLITE_OK) return self.fail();
     }
 
     pub fn bindFloat(self: Stmt, i: usize, v: f64) SqlError!void {
-        if (api.bind_double(self.handle, @intCast(i), v) != c.SQLITE_OK) return error.Sqlite;
+        if (api.bind_double(self.handle, @intCast(i), v) != c.SQLITE_OK) return self.fail();
     }
 
     /// `text` is copied by SQLite before the call returns (SQLITE_TRANSIENT).
     pub fn bindText(self: Stmt, i: usize, text: []const u8) SqlError!void {
         const rc = api.bind_text(self.handle, @intCast(i), text.ptr, @intCast(text.len), sqlite_transient());
-        if (rc != c.SQLITE_OK) return error.Sqlite;
+        if (rc != c.SQLITE_OK) return self.fail();
     }
 
     /// `text` is read by SQLite when the statement is next stepped, not
@@ -497,13 +506,13 @@ pub const Stmt = struct {
     /// copy [bindText](#rekordlib.onelibrary.Stmt.bindText) pays is pure overhead there.
     fn bindTextStatic(self: Stmt, i: usize, text: []const u8) SqlError!void {
         const rc = api.bind_text(self.handle, @intCast(i), text.ptr, @intCast(text.len), null);
-        if (rc != c.SQLITE_OK) return error.Sqlite;
+        if (rc != c.SQLITE_OK) return self.fail();
     }
 
     /// `blob` is copied by SQLite before the call returns (SQLITE_TRANSIENT).
     pub fn bindBlob(self: Stmt, i: usize, blob: []const u8) SqlError!void {
         const rc = api.bind_blob(self.handle, @intCast(i), blob.ptr, @intCast(blob.len), sqlite_transient());
-        if (rc != c.SQLITE_OK) return error.Sqlite;
+        if (rc != c.SQLITE_OK) return self.fail();
     }
 };
 
@@ -525,8 +534,8 @@ pub const Db = struct {
     /// value; see it for why the clamp is needed.
     physical_bytes: u64 = 0,
     /// Where this connection's failures are recorded as they happen,
-    /// so the detail survives a rollback and the close; set by the
-    /// opens that take one.
+    /// its statements' included, so the detail survives a rollback and
+    /// the close; set by the opens that take one.
     diagnostic: ?*Diagnostic = null,
 
     pub const OpenError = SqlError;
@@ -651,7 +660,7 @@ pub const Db = struct {
     /// read after the connection is closed. Leaves `diag` as it is when
     /// the connection reports none — a rollback clears it, and an
     /// earlier capture is the better record.
-    pub fn diagnose(self: Db, diag: *Diagnostic) void {
+    fn diagnose(self: Db, diag: *Diagnostic) void {
         const code = api.extended_errcode(self.handle);
         if (code != c.SQLITE_OK) diag.set(code, self.lastError());
     }
@@ -679,7 +688,7 @@ pub const Db = struct {
             self.note();
             return error.Sqlite;
         }
-        return .{ .handle = stmt.? };
+        return .{ .handle = stmt.?, .db = self };
     }
 
     /// Convenience one-shot scalar (COUNT(*) etc.).
@@ -2167,4 +2176,21 @@ fn hex(comptime s: []const u8) [s.len / 2]u8 {
     var out: [s.len / 2]u8 = undefined;
     _ = std.fmt.hexToBytes(&out, s) catch unreachable;
     return out;
+}
+
+test "a failed static text bind lands in the diagnostic" {
+    if (mode == .off) return;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrintSentinel(&buf, ".zig-cache/tmp/{s}/a.db", .{&tmp.sub_path}, 0);
+
+    var diag: Diagnostic = .{};
+    var w = try Writer.create(io, path, .{ .plaintext = true, .created_date = "2026-11-29", .diagnostic = &diag });
+    defer w.close() catch {};
+    var stmt = try w.db.prepare("SELECT ?1;");
+    defer stmt.finalize();
+    try testing.expectError(error.Sqlite, stmt.bindTextStatic(2, "x"));
+    try testing.expectEqualStrings("column index out of range", diag.message());
 }

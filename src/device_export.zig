@@ -2413,7 +2413,6 @@ pub const DeviceExport = struct {
     fn loadOlLibrary(e: *DeviceExport, path: [:0]const u8) OpenOLError!onelibrary.Library {
         var db = try onelibrary.Db.openReadOnly(e.io, path, e.sqliteDiagnostic());
         defer db.close();
-        errdefer db.diagnose(&e.sqlite_diagnostic);
         return try onelibrary.Library.load(e.alloc, db);
     }
 
@@ -5739,7 +5738,6 @@ pub const DeviceExport = struct {
             w = try onelibrary.Writer.open(e.io, path, e.sqliteDiagnostic());
         }
         errdefer w.db.close();
-        errdefer w.db.diagnose(&e.sqlite_diagnostic);
 
         // Dimensions before content and junctions — no FK makes it
         // necessary, but the insert order stays deterministic.

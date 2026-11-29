@@ -427,6 +427,56 @@ test "a failed open leaves SQLite's detail in the diagnostic" {
     try testing.expectEqualStrings("unable to open database file", diag.message());
 }
 
+test "a failed statement leaves SQLite's detail in the diagnostic" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const db_path = try tmpDbPath(&tmp, alloc, "a.db");
+    defer alloc.free(db_path);
+
+    var diag: onelibrary.Diagnostic = .{};
+    var w = try onelibrary.Writer.create(io, db_path, .{ .plaintext = true, .created_date = "2026-11-29", .diagnostic = &diag });
+    defer w.close() catch {};
+    try w.db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY);");
+
+    // A step: the second insert of one key.
+    var insert = try w.db.prepare("INSERT INTO t VALUES (1);");
+    defer insert.finalize();
+    try testing.expectEqual(.done, try insert.step());
+    try insert.resetAndClear();
+    try testing.expectEqualStrings("", diag.message());
+    try testing.expectError(error.Sqlite, insert.step());
+    try testing.expectEqualStrings("UNIQUE constraint failed: t.id", diag.message());
+
+    // The reset after it reports the same failure.
+    diag = .{};
+    try testing.expectError(error.Sqlite, insert.resetAndClear());
+    try testing.expectEqualStrings("UNIQUE constraint failed: t.id", diag.message());
+
+    // Each bind: a parameter the statement does not have.
+    var select = try w.db.prepare("SELECT ?1;");
+    defer select.finalize();
+    const range = "column index out of range";
+    diag = .{};
+    try testing.expectError(error.Sqlite, select.bindNull(2));
+    try testing.expectEqualStrings(range, diag.message());
+    diag = .{};
+    try testing.expectError(error.Sqlite, select.bindInt(2, 1));
+    try testing.expectEqualStrings(range, diag.message());
+    diag = .{};
+    try testing.expectError(error.Sqlite, select.bindFloat(2, 1.0));
+    try testing.expectEqualStrings(range, diag.message());
+    diag = .{};
+    try testing.expectError(error.Sqlite, select.bindText(2, "x"));
+    try testing.expectEqualStrings(range, diag.message());
+    diag = .{};
+    try testing.expectError(error.Sqlite, select.bindBlob(2, "x"));
+    try testing.expectEqualStrings(range, diag.message());
+}
+
 test "O2 keyed: by-id maps and the path join" {
     if (onelibrary.mode == .off) return;
     const alloc = testing.allocator;
