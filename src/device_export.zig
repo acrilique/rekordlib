@@ -424,7 +424,7 @@ const dat_limit = std.Io.Limit.limited(1 << 16);
 
 /// Error of
 /// [DeviceExport.loadSettings](#rekordlib.device_export.DeviceExport.loadSettings):
-/// opening the pinned working directory, or a setting file that exists
+/// opening the root directory, or a setting file that exists
 /// but could not be examined — unreadable, over the read cap, or memory
 /// ran out.
 pub const LoadSettingsError = std.Io.Dir.ReadFileAllocError || std.Io.Dir.OpenError;
@@ -463,7 +463,7 @@ fn loadSettingFile(
     return parsed.data;
 }
 
-/// Error of loading the export's `export.pdb`: opening the pinned working
+/// Error of loading the export's `export.pdb`: opening the root
 /// directory, reading it off disk, parsing it, or `NotAnExport` — the root
 /// carries no `PIONEER` directory (or not a directory), so no readable
 /// structure exists anywhere under it.
@@ -490,7 +490,7 @@ pub const ol_db_limit = std.Io.Limit.limited(1 << 26);
 pub const anlz_limit = std.Io.Limit.limited(1 << 26);
 
 /// Error of [DeviceExport.open](#rekordlib.device_export.DeviceExport.open):
-/// opening the pinned working directory, statting the root's `PIONEER`
+/// opening the directory it is given, statting the root's `PIONEER`
 /// directory, or `NotAnExport` — the root carries no `PIONEER` directory
 /// (or a non-directory there), so no readable structure exists anywhere
 /// under it.
@@ -512,7 +512,7 @@ pub const CreateOptions = struct {
 /// Error of [DeviceExport.create](#rekordlib.device_export.DeviceExport.create):
 /// `ExportAlreadyExists` is the exists-guard refusing a root that already
 /// carries a `PIONEER/rekordbox/export.pdb` or `exportLibrary.db`; the rest is opening the
-/// working directory to pin it, the exists-guard's access check, and
+/// directory it is given, the exists-guard's access check, and
 /// building the in-memory database and setting images.
 pub const CreateError =
     std.Io.Dir.AccessError ||
@@ -576,7 +576,7 @@ pub const SaveError =
     onelibrary.Writer.CreateError ||
     onelibrary.SqlError ||
     OlMirrorError ||
-    error{CwdUnavailable};
+    error{RootPathUnavailable};
 
 /// Error of building the writer's cached scan of the export: reading
 /// or parsing `export.pdb`, or scanning it.
@@ -584,18 +584,19 @@ pub const WriterStateError = OpenPdbError || ScanError;
 
 /// Error of
 /// [DeviceExport.openOneLibrary](#rekordlib.device_export.DeviceExport.openOneLibrary):
-/// pinning the working directory, examining or opening `exportLibrary.db`
+/// opening the root directory, examining or opening `exportLibrary.db`
 /// (a file over the read cap is `LibraryTooLarge`), loading its models
 /// (a drifted schema is `SchemaMismatch`, a disproportionate decode also
-/// `LibraryTooLarge`), or building its path (the process cwd was
-/// unreadable when the handle pinned it).
+/// `LibraryTooLarge`), or building its path (`RootPathUnavailable`: the
+/// root is relative and the platform could not resolve the absolute
+/// path of the directory the handle was given).
 pub const OpenOLError =
     std.Io.Dir.OpenError ||
     std.Io.Dir.StatFileError ||
     onelibrary.LoadError ||
-    error{ CwdUnavailable, OutOfMemory };
+    error{ RootPathUnavailable, OutOfMemory };
 
-/// Error of the OneLibrary (OL) mirroring helpers: pinning the working
+/// Error of the OneLibrary (OL) mirroring helpers: opening the root
 /// directory, examining or loading the existing `exportLibrary.db` (a
 /// drifted schema is `SchemaMismatch`), building its path or a device
 /// ANLZ path, allocating, or an OL-side id that exhausts its space.
@@ -605,7 +606,7 @@ pub const OlMirrorError =
     OpenOLError ||
     onelibrary.LoadError ||
     std.mem.Allocator.Error ||
-    error{ CwdUnavailable, InvalidUtf8, IdSpaceExhausted };
+    error{ RootPathUnavailable, InvalidUtf8, IdSpaceExhausted };
 
 /// `bitmask` value on fresh Rekordbox Track rows (`0x000c0700`); the
 /// OneLibrary db mirrors it as `contentLink`. Copy exactly.
@@ -1232,15 +1233,14 @@ const AnlzRelocation = struct {
     }
 };
 
-/// Reads the process working directory through libc. Only called in
-/// `-Donelibrary` builds (which link libc) to snapshot the cwd a SQLite path can
-/// be made absolute against; a cwd longer than the path buffer, or one
-/// that cannot be read at all, reports `OutOfMemory` — callers treat that
-/// as "no snapshot" and fail later at path-build time.
-fn captureCwd(alloc: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
+/// The absolute path of `dir`, the prefix a SQLite path is built on.
+/// Only called in `-Donelibrary` builds. A path the platform cannot
+/// resolve reports `OutOfMemory` like one that fails to allocate —
+/// callers treat both as "no path" and fail later at path-build time.
+fn dirRealPath(alloc: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) std.mem.Allocator.Error![]u8 {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const p = std.c.getcwd(&buf, buf.len) orelse return error.OutOfMemory;
-    return alloc.dupe(u8, std.mem.sliceTo(@as([*:0]u8, @ptrCast(p)), 0));
+    const n = dir.realPath(io, &buf) catch return error.OutOfMemory;
+    return alloc.dupe(u8, buf[0..n]);
 }
 
 /// A handle to a Rekordbox device export on disk: the setting files and
@@ -1285,18 +1285,18 @@ pub const DeviceExport = struct {
     layout: Layout,
     io: std.Io,
     alloc: std.mem.Allocator,
-    /// Directory every path is resolved against — the process working
-    /// directory, opened as a real handle at construction
-    /// ([open](#rekordlib.device_export.DeviceExport.open) and
-    /// [create](#rekordlib.device_export.DeviceExport.create) both pin
-    /// it immediately) so a later cwd change cannot reinterpret a
-    /// relative root between calls. Closed by
+    /// Directory every path is resolved against — the handle's own
+    /// opening of the directory
+    /// [open](#rekordlib.device_export.DeviceExport.open) or
+    /// [create](#rekordlib.device_export.DeviceExport.create) was given,
+    /// so the caller may close theirs and a later cwd change cannot
+    /// reinterpret a relative root between calls. Closed by
     /// [deinit](#rekordlib.device_export.DeviceExport.deinit).
     dir: std.Io.Dir,
-    /// The process cwd at the moment `dir` was pinned — the absolute
-    /// prefix SQLite paths are built on (they resolve against the
-    /// process cwd, not the pinned handle). Null in `-Donelibrary=off` builds
-    /// (nothing needs it) or when the cwd was unreadable.
+    /// The absolute path of `dir`, resolved when it was opened — the
+    /// prefix SQLite paths are built on (SQLite takes a path, not a
+    /// handle). Null in `-Donelibrary=off` builds (nothing needs it) or
+    /// when the platform could not resolve it.
     dir_path: ?[]u8 = null,
     /// Set by [create](#rekordlib.device_export.DeviceExport.create):
     /// this handle builds a fresh export, so its first
@@ -1450,17 +1450,24 @@ pub const DeviceExport = struct {
     /// [loadSettings](#rekordlib.device_export.DeviceExport.loadSettings)
     /// and
     /// [openOneLibrary](#rekordlib.device_export.DeviceExport.openOneLibrary)
-    /// stay quiet on exports lacking their files. The root path is
-    /// copied.
-    pub fn open(alloc: std.mem.Allocator, io: std.Io, root_path: []const u8) OpenError!DeviceExport {
+    /// stay quiet on exports lacking their files. `root_path` is the
+    /// device root relative to `root_dir` (`std.Io.Dir.cwd()` for a
+    /// path relative to the working directory), or absolute, in which
+    /// case `root_dir` is not consulted. The handle opens `root_dir`
+    /// again for itself and copies the path, so the caller keeps
+    /// ownership of both.
+    pub fn open(
+        alloc: std.mem.Allocator,
+        io: std.Io,
+        root_dir: std.Io.Dir,
+        root_path: []const u8,
+    ) OpenError!DeviceExport {
         const layout = Layout{ .root = try alloc.dupe(u8, root_path) };
         errdefer alloc.free(layout.root);
-        // Pin the working directory now, like `create`: open is the
-        // handle's first I/O.
-        const dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
+        const dir = try root_dir.openDir(io, ".", .{});
         errdefer dir.close(io);
         const dir_path: ?[]u8 = if (onelibrary.mode != .off)
-            captureCwd(alloc) catch null
+            dirRealPath(alloc, io, dir) catch null
         else
             null;
         errdefer if (dir_path) |p| alloc.free(p);
@@ -1492,20 +1499,21 @@ pub const DeviceExport = struct {
     /// [updateSettings](#rekordlib.device_export.DeviceExport.updateSettings)
     /// patch did not name, and
     /// [save](#rekordlib.device_export.DeviceExport.save) did not land.
-    /// The root path is copied.
+    /// `root_dir` and `root_path` are as in
+    /// [open](#rekordlib.device_export.DeviceExport.open).
     pub fn create(
         alloc: std.mem.Allocator,
         io: std.Io,
+        root_dir: std.Io.Dir,
         root_path: []const u8,
         options: CreateOptions,
     ) CreateError!DeviceExport {
         const layout = Layout{ .root = try alloc.dupe(u8, root_path) };
         errdefer alloc.free(layout.root);
-        // Pin the working directory now, like `open`.
-        const dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
+        const dir = try root_dir.openDir(io, ".", .{});
         errdefer dir.close(io);
         const dir_path: ?[]u8 = if (onelibrary.mode != .off)
-            captureCwd(alloc) catch null
+            dirRealPath(alloc, io, dir) catch null
         else
             null;
         errdefer if (dir_path) |p| alloc.free(p);
@@ -2410,11 +2418,10 @@ pub const DeviceExport = struct {
     }
 
     /// The absolute, NUL-terminated path of `exportLibrary.db`. SQLite
-    /// resolves file names against the process cwd, not the pinned
-    /// directory handle, so the cwd snapshot taken at pin time prefixes a
-    /// relative root; the caller owns the result.
-    fn olDbPath(e: *DeviceExport) error{ CwdUnavailable, OutOfMemory }![:0]u8 {
-        const prefix = e.dir_path orelse return error.CwdUnavailable;
+    /// takes a path, not a directory handle, so the path resolved when
+    /// the handle opened its directory prefixes a relative root; the
+    /// caller owns the result.
+    fn olDbPath(e: *DeviceExport) error{ RootPathUnavailable, OutOfMemory }![:0]u8 {
         if (std.fs.path.isAbsolute(e.layout.root)) {
             return std.fmt.allocPrintSentinel(
                 e.alloc,
@@ -2423,6 +2430,7 @@ pub const DeviceExport = struct {
                 0,
             );
         }
+        const prefix = e.dir_path orelse return error.RootPathUnavailable;
         return std.fmt.allocPrintSentinel(
             e.alloc,
             "{s}/{s}/PIONEER/rekordbox/exportLibrary.db",

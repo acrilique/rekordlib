@@ -281,7 +281,7 @@ test "reader loads all four settings of every fixture" {
     for (fixtures) |fixture| {
         const path = try std.fmt.allocPrint(alloc, "testdata/complete_export/{s}", .{fixture.name});
         defer alloc.free(path);
-        var ex = try device_export.DeviceExport.open(alloc, io, path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), path);
         defer ex.deinit();
         const settings = try ex.loadSettings();
         try testing.expect(settings.dev_setting != null);
@@ -311,7 +311,7 @@ test "settings loading tolerates missing and invalid files" {
     try tmp.dir.writeFile(io, .{ .sub_path = "PIONEER/MYSETTING.DAT", .data = good });
     try tmp.dir.writeFile(io, .{ .sub_path = "PIONEER/DJMMYSETTING.DAT", .data = "garbage" });
 
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     const settings = try ex.loadSettings();
     try testing.expect(settings.my_setting != null);
@@ -322,7 +322,7 @@ test "settings loading tolerates missing and invalid files" {
     // A root without any export content at all fails classification.
     try testing.expectError(
         error.NotAnExport,
-        device_export.DeviceExport.open(alloc, io, ".zig-cache/definitely-not-here"),
+        device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), ".zig-cache/definitely-not-here"),
     );
 }
 
@@ -343,7 +343,7 @@ test "loadSettings propagates a file that is not absence-shaped" {
     @memset(big, 0);
     try tmp.dir.writeFile(io, .{ .sub_path = "PIONEER/DEVSETTING.DAT", .data = big });
 
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     try testing.expectError(error.StreamTooLong, ex.loadSettings());
 }
@@ -368,7 +368,7 @@ test "updateSettings lands exactly the patched files at save" {
     try tmp.dir.createDirPath(io, "PIONEER");
     try tmp.dir.writeFile(io, .{ .sub_path = "PIONEER/MYSETTING.DAT", .data = good });
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     var my_setting = (try ex.loadSettings()).my_setting.?;
     my_setting.quantize = .off;
@@ -376,7 +376,7 @@ test "updateSettings lands exactly the patched files at save" {
     try ex.save();
 
     // The patched file changed; the unpatched absences stayed absent.
-    var reopened = try device_export.DeviceExport.open(alloc, io, root);
+    var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer reopened.deinit();
     const reread = try reopened.loadSettings();
     try testing.expect(reread.my_setting.?.quantize == .off);
@@ -407,18 +407,18 @@ test "updateSettings patches fields without resetting the file" {
     try tmp.dir.writeFile(io, .{ .sub_path = "PIONEER/MYSETTING.DAT", .data = good });
 
     // What the disk carries, read through an independent handle.
-    var probe = try device_export.DeviceExport.open(alloc, io, root);
+    var probe = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer probe.deinit();
     const orig = (try probe.loadSettings()).my_setting.?;
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     try ex.updateSettings(.{ .my_setting = .{ .quantize = .off } });
     // The queued patch reads back before it lands.
     try testing.expect((try ex.loadSettings()).my_setting.?.quantize == .off);
     try ex.save();
 
-    var reopened = try device_export.DeviceExport.open(alloc, io, root);
+    var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer reopened.deinit();
     const reread = try reopened.loadSettings();
     try testing.expect(reread.my_setting.?.quantize == .off);
@@ -438,13 +438,13 @@ test "successive updateSettings patches to one file overlay" {
     const root = try tmpExportPath(&tmp, alloc);
     defer alloc.free(root);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, root, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), root, .{});
     defer ex.deinit();
     try ex.updateSettings(.{ .my_setting = .{ .quantize = .off } });
     try ex.updateSettings(.{ .my_setting = .{ .jog_mode = .cdj } });
     try ex.save();
 
-    var reopened = try device_export.DeviceExport.open(alloc, io, root);
+    var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer reopened.deinit();
     const settings = try reopened.loadSettings();
     // The second patch applied on top of the first, not over it.
@@ -462,14 +462,14 @@ test "updateSettings patches a missing file onto its default" {
     defer alloc.free(root);
     try tmp.dir.createDirPath(io, "PIONEER");
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     // No loadSettings round-trip needed on a file the export does not
     // carry — the patch seeds from the default.
     try ex.updateSettings(.{ .my_setting = .{ .quantize = .off } });
     try ex.save();
 
-    var reopened = try device_export.DeviceExport.open(alloc, io, root);
+    var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer reopened.deinit();
     const settings = try reopened.loadSettings();
     try testing.expect(settings.my_setting.?.quantize == .off);
@@ -486,12 +486,12 @@ test "updateSettings overrides a created export's default" {
     const root = try tmpExportPath(&tmp, alloc);
     defer alloc.free(root);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, root, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), root, .{});
     defer ex.deinit();
     try ex.updateSettings(.{ .my_setting = .{ .quantize = .off } });
     try ex.save();
 
-    var reopened = try device_export.DeviceExport.open(alloc, io, root);
+    var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer reopened.deinit();
     const settings = try reopened.loadSettings();
     // All four defaults landed; the patch won where it named a file.
@@ -524,7 +524,7 @@ test "playlist trees match the fixtures" {
     for (fixtures) |fixture| {
         const path = try std.fmt.allocPrint(alloc, "testdata/complete_export/{s}", .{fixture.name});
         defer alloc.free(path);
-        var ex = try device_export.DeviceExport.open(alloc, io, path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), path);
         defer ex.deinit();
 
         var playlists = try ex.playlists();
@@ -547,7 +547,7 @@ test "OL reader hook loads with_anlz and joins tracks by path" {
     const alloc = testing.allocator;
     const io = testing.io;
 
-    var ex = try device_export.DeviceExport.open(alloc, io, "testdata/complete_export/with_anlz");
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), "testdata/complete_export/with_anlz");
     defer ex.deinit();
 
     const lib = (try ex.openOneLibrary()).?;
@@ -572,7 +572,7 @@ test "OL reader hook is null without an exportLibrary.db" {
     const alloc = testing.allocator;
     const io = testing.io;
 
-    var ex = try device_export.DeviceExport.open(alloc, io, "testdata/complete_export/demo_tracks");
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), "testdata/complete_export/demo_tracks");
     defer ex.deinit();
     try testing.expect((try ex.openOneLibrary()) == null);
     // The absent verdict is cached too.
@@ -598,7 +598,7 @@ test "reading the OL db works on a write-protected export and writes nothing" {
     try db_dir.setPermissions(io, .fromMode(0o555));
     defer db_dir.setPermissions(io, .fromMode(0o755)) catch {};
 
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     try testing.expectEqual(@as(usize, 2), (try ex.openOneLibrary()).?.contents.len);
     var it = try ex.tracks();
@@ -634,7 +634,7 @@ test "reading the OL db recovers a non-empty WAL left beside it" {
     try writer.exec("UPDATE content SET title = 'from the wal' WHERE content_id = 2;");
     try testing.expect((try tmp.dir.statFile(io, "PIONEER/rekordbox/exportLibrary.db-wal", .{})).size != 0);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     const lib = (try ex.openOneLibrary()).?;
     try testing.expectEqualStrings("from the wal", lib.byId(onelibrary.Content, 2).?.title.?);
@@ -653,7 +653,7 @@ test "lastSqliteError says why an OL read failed" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     try testing.expect(ex.lastSqliteError() == null);
     try testing.expectError(error.Sqlite, ex.openOneLibrary());
@@ -686,7 +686,7 @@ test "lastSqliteError covers a failure partway through an OL read" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     try testing.expectError(error.Sqlite, ex.openOneLibrary());
     try testing.expect(ex.lastSqliteError() != null);
@@ -705,7 +705,7 @@ test "lastSqliteError says why an OL write failed" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     _ = try ex.addTrack(.{ .title = "new", .file_path = "/Contents/new.mp3" });
 
@@ -779,7 +779,7 @@ test "create saves an OL db with defaults and zero contents" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     try ex.save();
 
@@ -846,13 +846,13 @@ test "create stamps the given createdDate into the OL db" {
         const date = try alloc.dupe(u8, "2026-07-16");
         var ex = blk: {
             defer alloc.free(date);
-            break :blk try device_export.DeviceExport.create(alloc, io, tmp_path, .{ .created_date = date });
+            break :blk try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{ .created_date = date });
         };
         defer ex.deinit();
         try ex.save();
     }
 
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     const lib = (try ex.openOneLibrary()).?;
     try testing.expectEqualStrings("2026-07-16", lib.property.?.createdDate.?);
@@ -868,7 +868,7 @@ test "off builds write no exportLibrary.db" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{ .title = "song", .file_path = "/Contents/song.mp3" });
     try ex.save();
@@ -889,7 +889,7 @@ test "addTrack mirrors a content row and its dimensions" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const first = try ex.addTrack(.{
         .title = "Bako",
@@ -1011,7 +1011,7 @@ test "addTrack authors OL-only columns and mints a lyricist artist" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "Cirrus",
@@ -1079,7 +1079,7 @@ test "a lyricist sharing the track artist resolves, never mints" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "Kite",
@@ -1112,7 +1112,7 @@ test "a failed OL batch rolls back whole and stays pending" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{ .title = "a", .artist = "Ar", .file_path = "/Contents/a.mp3" });
     try ex.save();
@@ -1166,7 +1166,7 @@ test "a save blocked at the first OL batch recovers whole on retry" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const first = try ex.addTrack(.{
         .title = "first",
@@ -1227,7 +1227,7 @@ test "addTrack mirrors the analysis path when analysis pends" {
     var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 12_800, .time = 0 }};
     const input = anlz.Analysis{ .beats = &beats };
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "analyzed",
@@ -1261,7 +1261,7 @@ test "mirroring dedups against an existing OL db" {
     try copyFixturePdb(&tmp, io, alloc, "with_anlz");
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     // The fixture's own artist and genre, a new path: the mirror must
     // reuse the db's rows (artist 1 "Reboot", genre 2 "Tech House")
@@ -1295,7 +1295,7 @@ test "mirroring dedups against an existing OL db" {
 
     // Across the save/reopen boundary the pdb-side path dedup still
     // gates the mirror: re-adding inserts nothing anywhere.
-    var reopened = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer reopened.deinit();
     const again = try reopened.addTrack(.{
         .title = "new song",
@@ -1325,7 +1325,7 @@ test "created playlist nodes number their siblings densely" {
 
     var folder: device_export.PlaylistNodeId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         folder = try ex.createPlaylistFolder("F", .root);
         _ = try ex.createPlaylist("A", folder);
@@ -1334,7 +1334,7 @@ test "created playlist nodes number their siblings densely" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         _ = try ex.createPlaylist("C", folder);
         try ex.save();
@@ -1417,7 +1417,7 @@ test "create saves an export shaped like the empty fixture" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     try ex.save();
 
@@ -1488,7 +1488,7 @@ test "create without save leaves nothing on disk" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     ex.deinit();
 
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, "PIONEER", .{}));
@@ -1504,7 +1504,7 @@ test "a save that fails validation writes nothing" {
     defer alloc.free(tmp_path);
 
     // A valid export on disk.
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{ .title = "Music", .file_path = "/Contents/music.mp3" });
     try ex.save();
@@ -1531,7 +1531,7 @@ test "a save that fails validation writes nothing" {
         .limited(1 << 26),
     );
     defer alloc.free(before);
-    var reopened = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer reopened.deinit();
     try testing.expectError(error.TrackRowTooSmall, reopened.save());
     const after = try tmp.dir.readFileAlloc(
@@ -1557,7 +1557,7 @@ test "create refuses a root that already has an export" {
 
     try testing.expectError(
         error.ExportAlreadyExists,
-        device_export.DeviceExport.create(alloc, io, tmp_path, .{}),
+        device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{}),
     );
 }
 
@@ -1573,7 +1573,7 @@ test "create refuses a root that only has a OneLibrary db" {
 
     try testing.expectError(
         error.ExportAlreadyExists,
-        device_export.DeviceExport.create(alloc, io, root, .{}),
+        device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), root, .{}),
     );
 }
 
@@ -1586,7 +1586,7 @@ test "save is byte-stable" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     try ex.save();
 
@@ -1640,7 +1640,7 @@ test "opened export edits persist through save" {
         try device_export.writeFileAtomic(io, tmp.dir, "PIONEER/rekordbox/export.pdb", image);
     }
 
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
 
     // An opened export never rewrites its setting files.
@@ -1678,7 +1678,7 @@ test "a failed first save keeps the OL tables it landed" {
     const root = try tmpExportPath(&tmp, alloc);
     defer alloc.free(root);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, root, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), root, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "Bako",
@@ -1714,7 +1714,7 @@ test "open and create copy the root path" {
 
     const fixture = "testdata/complete_export/with_anlz";
     var path_buf: [fixture.len]u8 = fixture.*;
-    var ex = try device_export.DeviceExport.open(alloc, io, &path_buf);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), &path_buf);
     defer ex.deinit();
     @memset(&path_buf, 'x');
     try testing.expectEqualStrings(fixture, ex.root());
@@ -1726,7 +1726,7 @@ test "open and create copy the root path" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     var created = blk: {
         defer alloc.free(tmp_path);
-        break :blk try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        break :blk try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     };
     defer created.deinit();
     try created.save();
@@ -1737,7 +1737,7 @@ test "writer state is built by the first mutation and pre-built by create" {
     const alloc = testing.allocator;
     const io = testing.io;
 
-    var ex = try device_export.DeviceExport.open(alloc, io, "testdata/complete_export/with_anlz");
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), "testdata/complete_export/with_anlz");
     defer ex.deinit();
     var tree = try ex.playlists();
     tree.deinit();
@@ -1750,7 +1750,7 @@ test "writer state is built by the first mutation and pre-built by create" {
     defer tmp.cleanup();
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
-    var created = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var created = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer created.deinit();
     const fresh = &created.writer_state.?;
     // Fresh counters — id 0 is the null FK — and empty maps; the default
@@ -1814,7 +1814,7 @@ test "add track dedups on file path" {
         .file_path = "/Contents/song.mp3",
     };
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const first = try ex.addTrack(song);
     const second = try ex.addTrack(song);
@@ -1825,7 +1825,7 @@ test "add track dedups on file path" {
 
     // Across save/open: the scan reads the path back, so re-adding still
     // dedups instead of inserting a second row.
-    var reopened = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer reopened.deinit();
     const third = try reopened.addTrack(song);
     try testing.expectEqual(first.id, third.id);
@@ -1846,7 +1846,7 @@ test "add track auto-pads under the minimum row size" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const outcome = try ex.addTrack(.{
         .title = "tiny",
@@ -1874,7 +1874,7 @@ test "a string that fails to encode leaves the export untouched" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
 
     // One byte over the long-form body cap: encoding fails before any id
@@ -1909,7 +1909,7 @@ test "add track stores the caller artwork path verbatim" {
     defer alloc.free(tmp_path);
 
     const caller_path = "/PIONEER/Artwork/00007/a137.jpg";
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "song",
@@ -1967,12 +1967,12 @@ test "open then add does not duplicate a named row" {
             .filename = "song.mp3",
             .file_path = "/Contents/song.mp3",
         };
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         _ = try ex.addTrack(song);
         try ex.save();
 
-        var reopened = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer reopened.deinit();
         _ = try reopened.addTrack(song);
         try reopened.save();
@@ -1998,7 +1998,7 @@ test "open then add does not duplicate a named row" {
         defer alloc.free(tmp_path);
         try copyFixturePdb(&tmp, io, alloc, fixture.name);
 
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         const outcome = try ex.addTrack(.{
             .title = "new song",
@@ -2050,7 +2050,7 @@ test "add track with analysis writes anlz files" {
         .color_preview = &color_preview,
     };
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const outcome = try ex.addTrack(.{
         .title = "test",
@@ -2136,7 +2136,7 @@ test "2EX sections follow the writer's order and carry the scales" {
         .band3_scales = .{ 300, 300, 470 },
     };
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "test",
@@ -2182,7 +2182,7 @@ test "playlist methods reject unknown foreign keys" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
 
     // The root (0) is always a valid parent; a folder groups a playlist.
@@ -2220,7 +2220,7 @@ test "history and tag methods name the id that does not fit" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const track = (try ex.addTrack(.{ .title = "song", .file_path = "/Contents/song.mp3" })).id;
     const session = try ex.createHistorySession("HISTORY 001");
@@ -2244,7 +2244,7 @@ test "playlist tree enforces folder vs playlist roles" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const folder = try ex.createPlaylistFolder("Folder", .root);
     const playlist = try ex.createPlaylist("Playlist", folder);
@@ -2264,7 +2264,7 @@ test "playlist tree enforces folder vs playlist roles" {
     // playlist, so `node_is_folder` was written the way the reader (and
     // players) interpret it.
     try ex.save();
-    var check = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var check = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer check.deinit();
     var playlists = try check.playlists();
     defer playlists.deinit();
@@ -2287,7 +2287,7 @@ test "add track to playlist auto-indexes" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const playlist = try ex.createPlaylist("P", .root);
     const t0 = (try ex.addTrack(.{
@@ -2312,7 +2312,7 @@ test "add track to playlist auto-indexes" {
 
     // After a save/open the entry counter is rebuilt from the rows, so
     // one more append lands at index 4; real exports number entries from 1.
-    var reopened = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer reopened.deinit();
     const t3 = (try reopened.addTrack(.{
         .title = "song3",
@@ -2383,7 +2383,7 @@ test "tags are not written when unused" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "song",
@@ -2407,7 +2407,7 @@ test "add tags creates category leaves and junctions" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const id1 = (try ex.addTrack(.{
         .title = "a",
@@ -2500,7 +2500,7 @@ test "repeated tag calls add no second category or junction" {
     var mood: device_export.TagId = undefined;
     var track: device_export.TrackId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
 
@@ -2513,7 +2513,7 @@ test "repeated tag calls add no second category or junction" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         try testing.expectEqual(mood, try ex.getOrCreateTagCategory("Mood"));
         try ex.addTagsToTrack(track, mood, &.{"Dark"});
@@ -2532,7 +2532,7 @@ test "repeated tag calls add no second category or junction" {
     try testing.expectEqual(@as(usize, 1), rows.track_tags.items.len);
 
     if (onelibrary.mode == .off) return;
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     const lib = (try ex.openOneLibrary()).?;
     try testing.expectEqual(@as(usize, 1), lib.my_tag_contents.len);
@@ -2552,7 +2552,7 @@ test "a category cannot take another category's name" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const mood = try ex.getOrCreateTagCategory("Mood");
     const energy = try ex.getOrCreateTagCategory("Energy");
@@ -2603,7 +2603,7 @@ test "tags and categories can be moved among their siblings" {
     defer alloc.free(tmp_path);
 
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         const track = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
         const mood = try ex.getOrCreateTagCategory("Mood");
@@ -2627,7 +2627,7 @@ test "tags and categories can be moved among their siblings" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         try expectTagOrder(&ex, &.{
             .{ .name = "Energy", .names = &.{ "High", "Low" } },
@@ -2640,7 +2640,7 @@ test "tags and categories can be moved among their siblings" {
         try ex.moveTag(try tagIdOf(&ex, "Last"), 0);
         try ex.save();
     }
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     try expectTagOrder(&ex, &.{
         .{ .name = "Last", .names = &.{} },
@@ -2692,7 +2692,7 @@ test "tags can be moved to another category" {
     var warm: device_export.TagId = undefined;
     var high: device_export.TagId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
         const mood = try ex.getOrCreateTagCategory("Mood");
@@ -2735,7 +2735,7 @@ test "tags can be moved to another category" {
         try expectDenseTagPositions(rows.tags.items);
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         try expectTagOrder(&ex, &.{
             .{ .name = "Mood", .names = &.{ "Dark", "Hazy", "Warm" } },
@@ -2756,7 +2756,7 @@ test "tags can be moved to another category" {
         _ = try ex.getOrCreateTag(try ex.getOrCreateTagCategory("Energy"), "Top");
         try ex.save();
     }
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     try expectTagOrder(&ex, &.{
         .{ .name = "Mood", .names = &.{ "High", "Dark", "Hazy", "Warm", "Late" } },
@@ -2791,7 +2791,7 @@ test "tag reads list categories, tags, and a track's tags" {
     var mood: device_export.TagId = undefined;
     var id1: device_export.TrackId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         id1 = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
         const id2 = (try ex.addTrack(.{ .title = "b", .file_path = "/Contents/b.mp3" })).id;
@@ -2838,7 +2838,7 @@ test "tag reads list categories, tags, and a track's tags" {
     }
 
     // A reopened export finds its categories by name and tags under them.
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     var tree = try ex.tags();
     defer tree.deinit();
@@ -2861,7 +2861,7 @@ test "tag reads leave exportExt.pdb unwritten" {
         const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
         defer alloc.free(tmp_path);
 
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         const id = (try ex.addTrack(.{ .title = "a", .file_path = "/Contents/a.mp3" })).id;
         var tree = try ex.tags();
@@ -2886,7 +2886,7 @@ test "tag reads leave exportExt.pdb unwritten" {
         defer alloc.free(sub);
         try copyFixtureFile(&tmp, io, alloc, "with_anlz", sub);
     }
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
 
     var tree = try ex.tags();
@@ -2949,7 +2949,7 @@ test "tags can be taken off a track" {
     var t2: device_export.TrackId = undefined;
     var category: device_export.TagId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         t1 = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
         t2 = (try ex.addTrack(.{ .title = "two", .file_path = "/Contents/two.mp3" })).id;
@@ -2969,7 +2969,7 @@ test "tags can be taken off a track" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         const warm = try tagIdByName(&ex, "Warm");
         const vocal = try tagIdByName(&ex, "Vocal");
@@ -2986,7 +2986,7 @@ test "tags can be taken off a track" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         const warm = try tagIdByName(&ex, "Warm");
         const vocal = try tagIdByName(&ex, "Vocal");
@@ -3028,7 +3028,7 @@ test "OL-only roots take tags off a track" {
     const track = device_export.TrackId.fromInt(1);
     var category: device_export.TagId = undefined;
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         category = try ex.getOrCreateTagCategory("Mood");
         try ex.addTagsToTrack(track, category, &.{ "Warm", "Hazy" });
@@ -3042,7 +3042,7 @@ test "OL-only roots take tags off a track" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         const hazy = try tagIdByName(&ex, "Hazy");
         const warm = try tagIdByName(&ex, "Warm");
@@ -3055,7 +3055,7 @@ test "OL-only roots take tags off a track" {
         try expectTrackTags(&ex, track, &.{warm});
         try ex.save();
     }
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     try expectTrackTags(&ex, track, &.{try tagIdByName(&ex, "Warm")});
     _ = try tagIdByName(&ex, "Hazy");
@@ -3093,7 +3093,7 @@ test "tags can be created before any track carries them" {
     var warm: device_export.TagId = undefined;
     var dark: device_export.TagId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         category = try ex.getOrCreateTagCategory("Mood");
         warm = try ex.getOrCreateTag(category, "Warm");
@@ -3111,7 +3111,7 @@ test "tags can be created before any track carries them" {
     // from an untouched file even when the bytes come out the same.
     const ext_before = try tmp.dir.statFile(io, "PIONEER/rekordbox/exportExt.pdb", .{});
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         try expectTagLabels(&ex, category, "Mood", &.{ "Warm", "Dark" });
         // Finding an existing tag queues no write.
@@ -3128,7 +3128,7 @@ test "tags can be created before any track carries them" {
     }
 
     if (onelibrary.mode == .off) return;
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     const lib = (try ex.openOneLibrary()).?;
     try testing.expectEqual(@as(usize, 3), lib.my_tags.len);
@@ -3148,7 +3148,7 @@ test "OL-only roots create tags before any track carries them" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     const pairs_before = (try ex.openOneLibrary()).?.my_tag_contents.len;
     const category = try ex.getOrCreateTagCategory("Mood");
@@ -3177,7 +3177,7 @@ test "tags and categories can be renamed" {
     var warm: device_export.TagId = undefined;
     var dark: device_export.TagId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
         category = try ex.getOrCreateTagCategory("Mood");
@@ -3195,7 +3195,7 @@ test "tags and categories can be renamed" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         try expectTagLabels(&ex, category, "Feel", &.{ "Hot", "Dark" });
         try expectTrackTags(&ex, track, &.{ warm, dark });
@@ -3211,7 +3211,7 @@ test "tags and categories can be renamed" {
     }
     var hot: device_export.TagId = undefined;
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         try expectTagLabels(&ex, category, "A longer category name", &.{ "Hotter than before", "Dark", "Hot" });
         try testing.expectEqual(warm, try tagIdByName(&ex, "Hotter than before"));
@@ -3250,7 +3250,7 @@ test "OL-only roots rename tags" {
     var techno: device_export.TagId = undefined;
     var fresh: device_export.TagId = undefined;
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         techno = try tagIdByName(&ex, "Techno");
         const trap = try tagIdByName(&ex, "Trap");
@@ -3265,7 +3265,7 @@ test "OL-only roots rename tags" {
         try testing.expectEqual(fresh, try tagIdByName(&ex, "Hardcore"));
         try ex.save();
     }
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     try testing.expectEqual(techno, try tagIdByName(&ex, "Tekno"));
     try testing.expectEqual(fresh, try tagIdByName(&ex, "Hardcore"));
@@ -3292,7 +3292,7 @@ test "tags and categories can be removed" {
     var mood: device_export.TagId = undefined;
     var energy: device_export.TagId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         t1 = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
         t2 = (try ex.addTrack(.{ .title = "two", .file_path = "/Contents/two.mp3" })).id;
@@ -3306,7 +3306,7 @@ test "tags and categories can be removed" {
     var warm_again: device_export.TagId = undefined;
     var dark: device_export.TagId = undefined;
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         const warm = try tagIdByName(&ex, "Warm");
         dark = try tagIdByName(&ex, "Dark");
@@ -3341,7 +3341,7 @@ test "tags and categories can be removed" {
     }
     {
         // Nothing comes back on reopen.
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         var tree = try ex.tags();
         defer tree.deinit();
@@ -3389,7 +3389,7 @@ test "OL-only roots remove tags" {
     const components = device_export.TagId.fromInt(2);
     var trap: device_export.TagId = undefined;
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         trap = try tagIdByName(&ex, "Trap");
         try ex.addTagsToTrack(track, genre, &.{ "Techno", "Trap" });
@@ -3397,7 +3397,7 @@ test "OL-only roots remove tags" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         const techno = try tagIdByName(&ex, "Techno");
         try ex.removeTag(techno);
@@ -3411,7 +3411,7 @@ test "OL-only roots remove tags" {
         try expectTrackTags(&ex, track, &.{trap});
         try ex.save();
     }
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     try expectTrackTags(&ex, track, &.{trap});
     try testing.expectError(error.TestUnexpectedResult, tagIdByName(&ex, "Techno"));
@@ -3433,7 +3433,7 @@ test "add tags rejects unknown track" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const cat = try ex.getOrCreateTagCategory("My Tags");
     try testing.expectError(error.UnknownTrack, ex.addTagsToTrack(.fromInt(999), cat, &.{"x"}));
@@ -3448,7 +3448,7 @@ test "add tags rejects unknown category" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const id = (try ex.addTrack(.{
         .title = "a",
@@ -3471,7 +3471,7 @@ test "tag calls reject an empty name" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const id = (try ex.addTrack(.{
         .title = "a",
@@ -3508,7 +3508,7 @@ test "open preserves existing tags" {
     defer alloc.free(tmp_path);
 
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         const id = (try ex.addTrack(.{
             .title = "a",
@@ -3525,7 +3525,7 @@ test "open preserves existing tags" {
     // at all is the assertion that the tag state was recovered) plus a
     // brand-new category. The leaf call runs first, so the opened tag
     // database must load before the category key is even checked.
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     const id = (try ex.addTrack(.{
         .title = "a",
@@ -3612,7 +3612,7 @@ test "tag calls bridge a myTag tree with no exportExt.pdb" {
         try copyFixtureFile(&tmp, io, alloc, "with_anlz", sub);
     }
 
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
 
     var rec = (try ex.trackByPath(with_anlz_tracks[0].audio_path)).?;
@@ -3683,7 +3683,7 @@ test "a lockstep myTag tree bridges without duplicating" {
         try copyFixtureFile(&tmp, io, alloc, "with_anlz", sub);
     }
 
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
 
     var rec = (try ex.trackByPath(with_anlz_tracks[0].audio_path)).?;
@@ -3746,7 +3746,7 @@ test "a relative root stays pinned to the working directory of first use" {
     // moved and must still land the export under "a" — an unpinned
     // AT_FDCWD would resolve "root" under "b".
     try std.Io.Threaded.chdir(a);
-    var ex = try device_export.DeviceExport.create(alloc, io, "root", .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), "root", .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{ .title = "Pinned" });
 
@@ -3780,7 +3780,7 @@ test "playlist operations mirror into the OL db" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const folder = try ex.createPlaylistFolder("Folder", .root);
     const inside = try ex.createPlaylist("Inside", folder);
@@ -3840,7 +3840,7 @@ test "history operations mirror into the OL db and continue on reopen" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const t1 = (try ex.addTrack(.{
         .title = "one",
@@ -3882,7 +3882,7 @@ test "history operations mirror into the OL db and continue on reopen" {
 
     // Reopen: the session and its entries read back through the pdb,
     // and a further append continues past the landed indices.
-    var ex2 = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex2 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex2.deinit();
     {
         var list = try ex2.historySessions();
@@ -3903,7 +3903,7 @@ test "history operations mirror into the OL db and continue on reopen" {
     try ex2.addTrackToHistory(session, t3);
     try ex2.save();
 
-    var ex3 = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex3 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex3.deinit();
     const played2 = try ex3.historyTrackIds(alloc, session);
     defer alloc.free(played2);
@@ -3929,7 +3929,7 @@ test "removeTrack drops the track's history entries" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const t1 = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
     const t2 = (try ex.addTrack(.{ .title = "two", .file_path = "/Contents/two.mp3" })).id;
@@ -3949,7 +3949,7 @@ test "removeTrack drops the track's history entries" {
     try ex.save();
 
     // So does one already on disk.
-    var ex2 = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex2 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex2.deinit();
     try ex2.removeTrack(t1, .{});
     {
@@ -4000,7 +4000,7 @@ test "history sessions can be removed" {
     var first: device_export.HistoryId = undefined;
     var second: device_export.HistoryId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
         first = try ex.createHistorySession("HISTORY 001");
@@ -4011,7 +4011,7 @@ test "history sessions can be removed" {
     }
     var third: device_export.HistoryId = undefined;
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         try ex.removeHistorySession(first);
         try expectHistoryNames(&ex, &.{"HISTORY 002"});
@@ -4029,7 +4029,7 @@ test "history sessions can be removed" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         try expectHistoryNames(&ex, &.{ "HISTORY 002", "HISTORY 003" });
         try expectHistoryTracks(&ex, second, &.{track});
@@ -4073,7 +4073,7 @@ test "history sessions can be renamed" {
     var first: device_export.HistoryId = undefined;
     var second: device_export.HistoryId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
         first = try ex.createHistorySession("HISTORY 001");
@@ -4088,7 +4088,7 @@ test "history sessions can be renamed" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         try expectHistoryNames(&ex, &.{ "Friday", "HISTORY 002" });
 
@@ -4101,7 +4101,7 @@ test "history sessions can be renamed" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         try expectHistoryNames(&ex, &.{"A much longer session name"});
         try expectHistoryTracks(&ex, first, &.{track});
@@ -4134,7 +4134,7 @@ test "OL-only roots rename history sessions" {
     var first: device_export.HistoryId = undefined;
     var second: device_export.HistoryId = undefined;
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         first = try ex.createHistorySession("HISTORY 001");
         second = try ex.createHistorySession("HISTORY 002");
@@ -4144,7 +4144,7 @@ test "OL-only roots rename history sessions" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         try ex.renameHistorySession(first, "Friday");
         try ex.renameHistorySession(first, "Saturday");
@@ -4152,7 +4152,7 @@ test "OL-only roots rename history sessions" {
         try testing.expectError(error.UnknownHistorySession, ex.renameHistorySession(.fromInt(999), "x"));
         try ex.save();
     }
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     try expectHistoryNames(&ex, &.{ "Saturday", "Unsaved rename" });
     try expectHistoryTracks(&ex, first, &.{track});
@@ -4173,7 +4173,7 @@ test "OL-only roots remove history sessions" {
     var first: device_export.HistoryId = undefined;
     var second: device_export.HistoryId = undefined;
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         first = try ex.createHistorySession("HISTORY 001");
         second = try ex.createHistorySession("HISTORY 002");
@@ -4182,7 +4182,7 @@ test "OL-only roots remove history sessions" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         try ex.removeHistorySession(first);
         try expectHistoryNames(&ex, &.{"HISTORY 002"});
@@ -4197,7 +4197,7 @@ test "OL-only roots remove history sessions" {
         try testing.expectError(error.UnknownHistorySession, ex.historyTrackIds(alloc, unsaved));
         try ex.save();
     }
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     try expectHistoryNames(&ex, &.{"HISTORY 002"});
     try expectHistoryTracks(&ex, second, &.{track});
@@ -4217,7 +4217,7 @@ test "OL-only roots round-trip history" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
 
     // The fixture db carries no history rows: the reads start empty and
@@ -4238,7 +4238,7 @@ test "OL-only roots round-trip history" {
     try ex.addTrackToHistory(session, .fromInt(2));
     try ex.save();
 
-    var ex2 = try device_export.DeviceExport.open(alloc, io, root);
+    var ex2 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex2.deinit();
     {
         var list = try ex2.historySessions();
@@ -4258,7 +4258,7 @@ test "OL-only roots round-trip history" {
     try ex2.addTrackToHistory(second, .fromInt(2));
     try ex2.save();
 
-    var ex3 = try device_export.DeviceExport.open(alloc, io, root);
+    var ex3 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex3.deinit();
     {
         var list = try ex3.historySessions();
@@ -4281,7 +4281,7 @@ test "tag operations mirror into the OL db" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     const track = (try ex.addTrack(.{
         .title = "a",
@@ -4350,7 +4350,7 @@ test "playlist and tag mirroring continues an existing OL db" {
     try copyFixtureFile(&tmp, io, alloc, "with_anlz", "PIONEER/rekordbox/exportExt.pdb");
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     const track = (try ex.addTrack(.{
         .title = "new song",
@@ -4420,12 +4420,97 @@ fn tmpExportPath(tmp: *testing.TmpDir, alloc: std.mem.Allocator) ![]u8 {
     return std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
 }
 
+test "open and create resolve the root against the directory given" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // A root name the working directory cannot already carry.
+    const root: []const u8 = &tmp.sub_path;
+    const pdb_path = try std.fs.path.join(alloc, &.{ root, "PIONEER/rekordbox/export.pdb" });
+    defer alloc.free(pdb_path);
+    const ol_path = try std.fs.path.join(alloc, &.{ root, "PIONEER/rekordbox/exportLibrary.db" });
+    defer alloc.free(ol_path);
+    const path = "/Contents/one.mp3";
+    {
+        // The handle keeps its own opening: the caller's can go first.
+        var given = try tmp.dir.openDir(io, ".", .{});
+        var ex = device_export.DeviceExport.create(alloc, io, given, root, .{}) catch |err| {
+            given.close(io);
+            return err;
+        };
+        defer ex.deinit();
+        given.close(io);
+        _ = try ex.addTrack(.{ .title = "one", .file_path = path });
+        try ex.save();
+    }
+    try tmp.dir.access(io, pdb_path, .{});
+    try testing.expectError(
+        error.ExportAlreadyExists,
+        device_export.DeviceExport.create(alloc, io, tmp.dir, root, .{}),
+    );
+    try testing.expectError(
+        error.NotAnExport,
+        device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root),
+    );
+    {
+        var ex = try device_export.DeviceExport.open(alloc, io, tmp.dir, root);
+        defer ex.deinit();
+        var track = (try ex.trackByPath(path)).?;
+        defer track.deinit();
+        try testing.expectEqualStrings("one", track.view.title);
+    }
+
+    if (onelibrary.mode == .off) return;
+    // SQLite takes a path, not a handle: the OL db lands under the
+    // given directory too, and reads back from there once it is the
+    // only database.
+    try tmp.dir.access(io, ol_path, .{});
+    try tmp.dir.deleteFile(io, pdb_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, tmp.dir, root);
+    defer ex.deinit();
+    var track = (try ex.trackByPath(path)).?;
+    defer track.deinit();
+    try testing.expectEqualStrings("one", track.view.title);
+}
+
+test "an absolute root needs no resolved directory path" {
+    if (onelibrary.mode == .off) return;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try copyFixtureOlDb(&tmp, io, alloc);
+    const absolute = try tmp.dir.realPathFileAlloc(io, ".", alloc);
+    defer alloc.free(absolute);
+
+    // A platform that cannot resolve the directory leaves `dir_path`
+    // null; the test stands in for one.
+    {
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), absolute);
+        defer ex.deinit();
+        if (ex.dir_path) |p| alloc.free(p);
+        ex.dir_path = null;
+        try testing.expect((try ex.openOneLibrary()) != null);
+    }
+    {
+        var ex = try device_export.DeviceExport.open(alloc, io, tmp.dir, ".");
+        defer ex.deinit();
+        if (ex.dir_path) |p| alloc.free(p);
+        ex.dir_path = null;
+        try testing.expectError(error.RootPathUnavailable, ex.openOneLibrary());
+    }
+}
+
 test "track views join both databases by path" {
     if (onelibrary.mode == .off) return;
     const alloc = testing.allocator;
     const io = testing.io;
 
-    var ex = try device_export.DeviceExport.open(alloc, io, "testdata/complete_export/with_anlz");
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), "testdata/complete_export/with_anlz");
     defer ex.deinit();
 
     var it = try ex.tracks();
@@ -4462,7 +4547,7 @@ test "track views are pdb_only without an OL db" {
     const alloc = testing.allocator;
     const io = testing.io;
 
-    var ex = try device_export.DeviceExport.open(alloc, io, "testdata/complete_export/demo_tracks");
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), "testdata/complete_export/demo_tracks");
     defer ex.deinit();
 
     var it = try ex.tracks();
@@ -4481,7 +4566,7 @@ test "trackByPath resolves and misses" {
     const alloc = testing.allocator;
     const io = testing.io;
 
-    var ex = try device_export.DeviceExport.open(alloc, io, "testdata/complete_export/with_anlz");
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), "testdata/complete_export/with_anlz");
     defer ex.deinit();
 
     var record = (try ex.trackByPath(
@@ -4499,7 +4584,7 @@ test "trackById resolves and misses" {
     const alloc = testing.allocator;
     const io = testing.io;
 
-    var ex = try device_export.DeviceExport.open(alloc, io, "testdata/complete_export/with_anlz");
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), "testdata/complete_export/with_anlz");
     defer ex.deinit();
 
     var tree = try ex.playlists();
@@ -4529,7 +4614,7 @@ test "trackByTitle resolves and misses" {
     const alloc = testing.allocator;
     const io = testing.io;
 
-    var ex = try device_export.DeviceExport.open(alloc, io, "testdata/complete_export/with_anlz");
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), "testdata/complete_export/with_anlz");
     defer ex.deinit();
 
     var record = (try ex.trackByTitle("Bako (Original Mix)")).?;
@@ -4550,7 +4635,7 @@ test "addTrack derives filename from the file path basename" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{
         .title = "test",
@@ -4558,7 +4643,7 @@ test "addTrack derives filename from the file path basename" {
     });
     try ex.save();
 
-    var reopened = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer reopened.deinit();
     var record = (try reopened.trackByPath("/Contents/Some artist/01 Some track.mp3")).?;
     defer record.deinit();
@@ -4576,7 +4661,7 @@ test "open classifies a root with no PIONEER as NotAnExport" {
     const root = try tmpExportPath(&tmp, alloc);
     defer alloc.free(root);
 
-    try testing.expectError(error.NotAnExport, device_export.DeviceExport.open(alloc, io, root));
+    try testing.expectError(error.NotAnExport, device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root));
 }
 
 test "a PIONEER regular file is NotAnExport" {
@@ -4589,7 +4674,7 @@ test "a PIONEER regular file is NotAnExport" {
     defer alloc.free(root);
     try tmp.dir.writeFile(io, .{ .sub_path = "PIONEER", .data = "not a directory" });
 
-    try testing.expectError(error.NotAnExport, device_export.DeviceExport.open(alloc, io, root));
+    try testing.expectError(error.NotAnExport, device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root));
 }
 
 test "a PIONEER-only root carries no database" {
@@ -4602,7 +4687,7 @@ test "a PIONEER-only root carries no database" {
     defer alloc.free(root);
     try tmp.dir.createDirPath(io, "PIONEER");
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     // The same verdict in every build: an off build has no OL fallback,
     // but the caller still sees a root with no database.
@@ -4637,7 +4722,7 @@ test "OL-only roots read tracks through the OL db" {
     // PIONEER/rekordbox/exportLibrary.db and nothing else — no pdb.
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
 
     const bako_path = with_anlz_tracks[0].audio_path;
@@ -4711,7 +4796,7 @@ test "off builds read OL-only roots as DatabaseNotFound" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     // The fallback is not compiled in: no database this build can read.
     try testing.expectError(error.DatabaseNotFound, ex.tracks());
@@ -4737,7 +4822,7 @@ test "OL-only roots add tracks through the OL db" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
 
     // The db's own high-water ids, for the mint assertions.
@@ -4777,7 +4862,7 @@ test "OL-only roots add tracks through the OL db" {
     try ex.save();
 
     // Reopen: the row landed with stable ids.
-    var ex2 = try device_export.DeviceExport.open(alloc, io, root);
+    var ex2 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex2.deinit();
     const lib2 = (try ex2.openOneLibrary()).?;
     const c = lib2.contentByPath("/Contents/new.mp3").?;
@@ -4822,7 +4907,7 @@ test "OL-only add then remove before save lands nothing" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     const added = try ex.addTrack(.{
         .title = "Gone",
@@ -4832,7 +4917,7 @@ test "OL-only add then remove before save lands nothing" {
     try ex.removeTrack(added.id, .{});
     try ex.save();
 
-    var ex2 = try device_export.DeviceExport.open(alloc, io, root);
+    var ex2 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex2.deinit();
     try testing.expect((try ex2.openOneLibrary()).?.contentByPath("/Contents/gone.mp3") == null);
 }
@@ -4848,7 +4933,7 @@ test "OL-only roots resolve unsaved dimension names in track views" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
 
     const count = 6;
@@ -4897,7 +4982,7 @@ test "OL-only roots update, rename, and remove tracks" {
     try copyFixtureFile(&tmp, io, alloc, "with_anlz", "PIONEER/USBANLZ/P01F/00004BC5/ANLZ0000.DAT");
     try copyFixtureFile(&tmp, io, alloc, "with_anlz", "PIONEER/USBANLZ/P01F/00004BC5/ANLZ0000.EXT");
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
 
     try testing.expectError(error.UnknownTrack, ex.updateTrack(.fromInt(99), .{ .title = "x" }));
@@ -4941,7 +5026,7 @@ test "OL-only roots update, rename, and remove tracks" {
     try testing.expectEqualStrings(new_path, ppth.?);
 
     // The row landed with the stable id and the patched values.
-    var ex2 = try device_export.DeviceExport.open(alloc, io, root);
+    var ex2 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex2.deinit();
     const lib2 = (try ex2.openOneLibrary()).?;
     const c = lib2.contentByPath(new_path).?;
@@ -4963,7 +5048,7 @@ test "OL-only roots update, rename, and remove tracks" {
     try testing.expect((try ex2.trackById(.fromInt(2))) == null);
     try testing.expectError(error.UnknownTrack, ex2.removeTrack(.fromInt(2), .{}));
     try ex2.save();
-    var ex3 = try device_export.DeviceExport.open(alloc, io, root);
+    var ex3 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex3.deinit();
     try testing.expect((try ex3.openOneLibrary()).?.contentByPath(new_path) == null);
 }
@@ -4979,7 +5064,7 @@ test "OL-only roots round-trip playlists" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
 
     // The db's own node reads back: one root-level leaf playlist.
@@ -5019,7 +5104,7 @@ test "OL-only roots round-trip playlists" {
 
     // Reopen: the tree and the entries landed with stable ids, and the
     // fixture's own playlist is untouched.
-    var ex2 = try device_export.DeviceExport.open(alloc, io, root);
+    var ex2 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex2.deinit();
     {
         var tree = try ex2.playlists();
@@ -5047,7 +5132,7 @@ test "OL-only roots round-trip playlists" {
     defer alloc.free(tombstoned);
     try testing.expectEqualSlices(device_export.TrackId, &.{.fromInt(2)}, tombstoned);
     try ex2.save();
-    var ex3 = try device_export.DeviceExport.open(alloc, io, root);
+    var ex3 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex3.deinit();
     const cascaded = try ex3.playlistTrackIds(alloc, .fromInt(1));
     defer alloc.free(cascaded);
@@ -5077,7 +5162,7 @@ test "playlist entries can be removed and re-listed" {
     var playlist: device_export.PlaylistNodeId = undefined;
     var folder: device_export.PlaylistNodeId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         for (&t, 0..) |*id, i| {
             const path = try std.fmt.allocPrint(alloc, "/Contents/{d}.mp3", .{i});
@@ -5090,7 +5175,7 @@ test "playlist entries can be removed and re-listed" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
 
         // Every entry of the track goes; the change reads back unsaved.
@@ -5126,7 +5211,7 @@ test "playlist entries can be removed and re-listed" {
         try testing.expectEqualSlices(u32, &.{ 1, 2, 3, 4, 5 }, &indices);
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         try expectPlaylistTracks(&ex, playlist, &.{ t[2], t[0], t[1], t[2], t[1] });
 
@@ -5165,7 +5250,7 @@ test "OL-only roots remove and re-list playlist entries" {
     const saved = device_export.PlaylistNodeId.fromInt(1);
     var fresh: device_export.PlaylistNodeId = undefined;
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
 
         // A playlist on disk loses an entry before the save lands it.
@@ -5189,7 +5274,7 @@ test "OL-only roots remove and re-list playlist entries" {
         try ex.removePlaylistNode(folder);
         try ex.save();
     }
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     try expectPlaylistTracks(&ex, saved, &.{two});
     try expectPlaylistTracks(&ex, fresh, &.{ two, one, two, one });
@@ -5217,7 +5302,7 @@ test "playlist nodes can be renamed" {
     var second: device_export.PlaylistNodeId = undefined;
     var track: device_export.TrackId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "t", .file_path = "/Contents/t.mp3" })).id;
         folder = try ex.createPlaylistFolder("F", .root);
@@ -5244,7 +5329,7 @@ test "playlist nodes can be renamed" {
         try tmp.dir.writeFile(io, .{ .sub_path = "PIONEER/rekordbox/export.pdb", .data = image });
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         try ex.renamePlaylistNode(first, "Ay");
         try ex.renamePlaylistNode(folder, "Folder");
@@ -5259,7 +5344,7 @@ test "playlist nodes can be renamed" {
         try ex.save();
     }
 
-    var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     var tree = try ex.playlists();
     defer tree.deinit();
@@ -5301,7 +5386,7 @@ test "OL-only roots rename playlist nodes" {
 
     const saved = device_export.PlaylistNodeId.fromInt(1);
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         const fresh = try ex.createPlaylist("Fresh", .root);
         try ex.renamePlaylistNode(saved, "renamed");
@@ -5313,7 +5398,7 @@ test "OL-only roots rename playlist nodes" {
         try expectChildNames(tree.roots, &.{ "renamed twice", "Fresher" });
         try ex.save();
     }
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     var tree = try ex.playlists();
     defer tree.deinit();
@@ -5337,7 +5422,7 @@ test "playlist nodes can be removed with their subtree" {
     var deep: device_export.PlaylistNodeId = undefined;
     var top: device_export.PlaylistNodeId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "t", .file_path = "/Contents/t.mp3" })).id;
         folder = try ex.createPlaylistFolder("F", .root);
@@ -5351,7 +5436,7 @@ test "playlist nodes can be removed with their subtree" {
     }
     var newer: device_export.PlaylistNodeId = undefined;
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
 
         try ex.removePlaylistNode(folder);
@@ -5424,7 +5509,7 @@ test "OL-only roots remove playlist nodes" {
     var folder: device_export.PlaylistNodeId = undefined;
     var child: device_export.PlaylistNodeId = undefined;
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         folder = try ex.createPlaylistFolder("F", .root);
         child = try ex.createPlaylist("C", folder);
@@ -5432,7 +5517,7 @@ test "OL-only roots remove playlist nodes" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         try ex.removePlaylistNode(folder);
         try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, child));
@@ -5453,7 +5538,7 @@ test "OL-only roots remove playlist nodes" {
         try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, unsaved));
         try ex.save();
     }
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     var tree = try ex.playlists();
     defer tree.deinit();
@@ -5484,7 +5569,7 @@ test "playlist nodes can be moved and reordered" {
     var z: device_export.PlaylistNodeId = undefined;
     var track: device_export.TrackId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, tmp_path, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
         track = (try ex.addTrack(.{ .title = "t", .file_path = "/Contents/t.mp3" })).id;
         folder = try ex.createPlaylistFolder("F", .root);
@@ -5497,7 +5582,7 @@ test "playlist nodes can be moved and reordered" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
 
         try ex.movePlaylistNode(z, .root, 0);
@@ -5540,7 +5625,7 @@ test "playlist nodes can be moved and reordered" {
     }
     {
         // A folder carries its subtree; new nodes land after the moved ones.
-        var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
         defer ex.deinit();
         try ex.movePlaylistNode(inner, .root, 0);
         try ex.movePlaylistNode(folder, inner, 0);
@@ -5557,7 +5642,7 @@ test "playlist nodes can be moved and reordered" {
     if (onelibrary.mode == .off) return;
     // Without its pdb the export reads through the OL db.
     try tmp.dir.deleteFile(io, "PIONEER/rekordbox/export.pdb");
-    var ol_only = try device_export.DeviceExport.open(alloc, io, tmp_path);
+    var ol_only = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ol_only.deinit();
     var tree = try ol_only.playlists();
     defer tree.deinit();
@@ -5581,7 +5666,7 @@ test "OL-only roots move playlist nodes" {
     var folder: device_export.PlaylistNodeId = undefined;
     var q: device_export.PlaylistNodeId = undefined;
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         folder = try ex.createPlaylistFolder("F", .root);
         _ = try ex.createPlaylist("P", .root);
@@ -5589,7 +5674,7 @@ test "OL-only roots move playlist nodes" {
         try ex.save();
     }
     {
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         try ex.movePlaylistNode(saved, folder, 0);
         try ex.movePlaylistNode(q, .root, 0);
@@ -5605,7 +5690,7 @@ test "OL-only roots move playlist nodes" {
         try expectChildNames(tree.roots[1].folder.children, &.{ "G", "aaaaa" });
         try ex.save();
     }
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     var tree = try ex.playlists();
     defer tree.deinit();
@@ -5618,7 +5703,7 @@ test "playlistTrackIds returns entries in order" {
     const alloc = testing.allocator;
     const io = testing.io;
 
-    var ex = try device_export.DeviceExport.open(alloc, io, "testdata/complete_export/with_anlz");
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), "testdata/complete_export/with_anlz");
     defer ex.deinit();
 
     const entries = try ex.playlistTrackIds(alloc, .fromInt(1));
@@ -5648,9 +5733,9 @@ test "list reads tell an empty list from an id that does not fit" {
         // Unsaved first, then from the files.
         for (0..2) |round| {
             var ex = if (round == 0 and kind == .pdb)
-                try device_export.DeviceExport.create(alloc, io, root, .{})
+                try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), root, .{})
             else
-                try device_export.DeviceExport.open(alloc, io, root);
+                try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
             defer ex.deinit();
             if (round == 0) {
                 track = (try ex.addTrack(.{ .title = "t", .file_path = "/Contents/list-reads.mp3" })).id;
@@ -5691,7 +5776,7 @@ test "updateTrack patches both databases and preserves untouched fields" {
     defer alloc.free(root);
     try copyWithAnlzFixture(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     try ex.updateTrack(.fromInt(2), .{
         .title = "Bako (Remaster)",
@@ -5706,7 +5791,7 @@ test "updateTrack patches both databases and preserves untouched fields" {
     try ex.save();
 
     // A fresh handle sees the landed state.
-    var reopened = try device_export.DeviceExport.open(alloc, io, root);
+    var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer reopened.deinit();
     var record = (try reopened.trackByPath(
         "/Contents/Reboot/www.electronicfresh.com/01. Reboot - Bako (Original Mix).mp3",
@@ -5777,7 +5862,7 @@ test "updateTrack grows and shrinks a string on a row read from disk" {
         }
 
         {
-            var ex = try device_export.DeviceExport.open(alloc, io, root);
+            var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
             defer ex.deinit();
             try ex.updateTrack(.fromInt(2), .{ .title = title });
             try ex.save();
@@ -5825,7 +5910,7 @@ test "updateTrack rejects an unknown track and a bad string" {
     defer alloc.free(root);
     try copyWithAnlzFixture(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     try testing.expectError(error.UnknownTrack, ex.updateTrack(.fromInt(999), .{ .rating = 5 }));
 
@@ -5855,7 +5940,7 @@ test "a file_path patch renames: the row, the mirror, and the analysis files mov
     const old_path = "/Contents/Reboot/www.electronicfresh.com/01. Reboot - Bako (Original Mix).mp3";
     const new_path = "/Contents/Renamed/Bako.mp3";
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     // The rename rides along a field patch, in one call.
     try ex.updateTrack(.fromInt(2), .{ .file_path = new_path, .title = "Bako" });
@@ -5866,7 +5951,7 @@ test "a file_path patch renames: the row, the mirror, and the analysis files mov
     try ex.save();
 
     // A fresh handle sees the landed rename.
-    var reopened = try device_export.DeviceExport.open(alloc, io, root);
+    var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer reopened.deinit();
     try testing.expect((try reopened.trackByPath(old_path)) == null);
     var record = (try reopened.trackByPath(new_path)).?;
@@ -5945,7 +6030,7 @@ test "a file_path patch rejects duplicate paths, malformed paths, and occupied t
     defer alloc.free(root);
     try copyWithAnlzFixture(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
 
     // The other track's path is taken.
@@ -5998,7 +6083,7 @@ test "a pending rename retargets queued analysis before the first save" {
     const first_path = "/Contents/test.mp3";
     const renamed_path = "/Contents/renamed.mp3";
 
-    var ex = try device_export.DeviceExport.create(alloc, io, root, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), root, .{});
     defer ex.deinit();
     _ = try ex.addTrack(.{ .title = "test", .file_path = first_path, .analysis = &input });
     try ex.updateTrack(.fromInt(1), .{ .file_path = renamed_path });
@@ -6097,7 +6182,7 @@ test "an analysis patch replaces the files and keeps the track" {
     var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 14_000, .time = 0 }};
     const input = anlz.Analysis{ .beats = &beats };
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     var before = (try ex.trackByPath(path)).?;
     defer before.deinit();
@@ -6126,7 +6211,7 @@ test "an analysis patch replaces the files and keeps the track" {
     try expectNoAnlzSibling(&tmp, io, alloc, path, "ANLZ0000.EXT");
     try expectNoAnlzSibling(&tmp, io, alloc, path, "ANLZ0000.2EX");
 
-    var reopened = try device_export.DeviceExport.open(alloc, io, root);
+    var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer reopened.deinit();
     var after = (try reopened.trackByPath(path)).?;
     defer after.deinit();
@@ -6167,7 +6252,7 @@ test "a track's analysis patched back unchanged leaves its files byte-identical"
     defer alloc.free(root);
     try copyWithAnlzFixture(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     for (with_anlz_tracks) |track| {
         const before = try readAnlzSiblings(&tmp, io, alloc, track.audio_path);
@@ -6205,7 +6290,7 @@ test "an edited analysis keeps the sections it did not touch" {
     const before = try readAnlzSiblings(&tmp, io, alloc, path);
     defer for (before) |image| alloc.free(image);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     var rec = (try ex.trackByPath(path)).?;
     defer rec.deinit();
@@ -6248,7 +6333,7 @@ test "trackAnalysis tells an unknown track from one without analysis" {
     const root = try tmpExportPath(&tmp, alloc);
     defer alloc.free(root);
 
-    var ex = try device_export.DeviceExport.create(alloc, io, root, .{});
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), root, .{});
     defer ex.deinit();
     const bare = try ex.addTrack(.{ .title = "bare", .file_path = "/Contents/bare.mp3" });
     try testing.expect((try ex.trackAnalysis(alloc, bare.id)) == null);
@@ -6293,7 +6378,7 @@ test "trackAnalysis follows an unsaved rename and an unsaved re-analysis" {
         defer alloc.free(root);
         try copyWithAnlzFixture(&tmp, io, alloc);
 
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         var rec = (try ex.trackByPath(old_path)).?;
         defer rec.deinit();
@@ -6350,7 +6435,7 @@ test "OL-only roots read a track's analysis" {
     var detail = [1]anlz.WaveformPreviewColumn{.{ .height = 3 }};
     const input = anlz.Analysis{ .beats = &beats, .detail_mono = &detail };
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     const added = try ex.addTrack(.{
         .title = "analysed",
@@ -6389,7 +6474,7 @@ test "trackAnalysis reads the siblings a track has" {
     defer alloc.free(two_ex);
     try tmp.dir.deleteFile(io, two_ex);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     var rec = (try ex.trackByPath(path)).?;
     defer rec.deinit();
@@ -6425,7 +6510,7 @@ test "an analysis patch supersedes a rename's relocation in any order" {
         defer alloc.free(root);
         try copyWithAnlzFixture(&tmp, io, alloc);
 
-        var ex = try device_export.DeviceExport.open(alloc, io, root);
+        var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
         var rec = (try ex.trackByPath(old_path)).?;
         defer rec.deinit();
@@ -6472,7 +6557,7 @@ test "a second analysis patch before save replaces the first" {
         .energy_high = 40,
     }};
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     var rec = (try ex.trackByPath(path)).?;
     defer rec.deinit();
@@ -6516,7 +6601,7 @@ test "a later analysis patch drops the siblings an earlier one queued" {
         .energy_high = 40,
     }};
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     var rec = (try ex.trackByPath(path)).?;
     defer rec.deinit();
@@ -6546,13 +6631,13 @@ test "an analysis patch gives an unanalysed track its analysis path" {
 
     var id: device_export.TrackId = undefined;
     {
-        var ex = try device_export.DeviceExport.create(alloc, io, root, .{});
+        var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), root, .{});
         defer ex.deinit();
         id = (try ex.addTrack(.{ .title = "test", .file_path = path })).id;
         try ex.save();
     }
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     {
         var rec = (try ex.trackByPath(path)).?;
@@ -6590,7 +6675,7 @@ test "OL-only roots replace a track's analysis" {
     var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 14_000, .time = 0 }};
     const input = anlz.Analysis{ .beats = &beats };
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     const path = with_anlz_tracks[0].audio_path;
     var rec = (try ex.trackByPath(path)).?;
@@ -6615,13 +6700,13 @@ test "removeTrack cascades across both databases and deletes analysis on request
 
     const bako_path = "/Contents/Reboot/www.electronicfresh.com/01. Reboot - Bako (Original Mix).mp3";
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     try ex.removeTrack(.fromInt(2), .{ .delete_analysis_files = true });
     try testing.expectError(error.UnknownTrack, ex.removeTrack(.fromInt(2), .{}));
     try ex.save();
 
-    var reopened = try device_export.DeviceExport.open(alloc, io, root);
+    var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer reopened.deinit();
     try testing.expect((try reopened.trackByPath(bako_path)) == null);
     var it = try reopened.tracks();
@@ -6681,7 +6766,7 @@ test "OL-only roots write tags through the OL db" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
 
     const track_id = (try ex.openOneLibrary()).?.contents[0].content_id;
@@ -6747,7 +6832,7 @@ test "OL-only roots read unsaved writes back" {
     defer alloc.free(root);
     try copyFixtureOlDb(&tmp, io, alloc);
 
-    var ex = try device_export.DeviceExport.open(alloc, io, root);
+    var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
 
     const disk_count = (try ex.openOneLibrary()).?.contents.len;
