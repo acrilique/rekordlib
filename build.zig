@@ -77,6 +77,9 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    // `test/usage.zig` checks the document's snippets against its own.
+    test_mod.addAnonymousImport("usage_md", .{ .root_source_file = b.path("docs/USAGE.md") });
+
     const tests = b.addTest(.{
         .root_module = test_mod,
     });

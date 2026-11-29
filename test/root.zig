@@ -5,4 +5,5 @@ test {
     _ = @import("onelibrary.zig");
     _ = @import("pdb.zig");
     _ = @import("setting.zig");
+    _ = @import("usage.zig");
 }

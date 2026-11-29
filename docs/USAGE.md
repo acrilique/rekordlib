@@ -312,4 +312,29 @@ if (file.findSection(.beat_grid)) |section| {
 }
 ```
 
-The snippets above only read, but the same tools can be used to write: parse, edit the rows, serialize, then land the image with `rekordlib.device_export.writeFileAtomic`, so a crash cannot leave a half-written database.
+`Anlz` is one file. `parseAnalysis` reads a track's siblings together into the `Analysis` that `addTrack` and `trackAnalysis` use, and `serializeAnalysis` turns one back into file images:
+
+```zig
+const ext_path = try layout.anlzExtFile(alloc, "/Contents/Some artist/01 Some track.mp3");
+defer alloc.free(ext_path);
+const ext = try dir.readFileAlloc(io, ext_path, alloc, rekordlib.device_export.anlz_limit);
+defer alloc.free(ext);
+
+// The siblings of one track as a single Analysis. A file the track
+// lacks is left null, here the .2EX.
+var parsed = try rekordlib.anlz.parseAnalysis(alloc, .{ .dat = dat, .ext = ext });
+defer parsed.deinit();
+parsed.analysis.hot_cues = &.{};
+
+// Back to one image per sibling; null where the analysis has nothing
+// for that file.
+const images = try rekordlib.anlz.serializeAnalysis(
+    alloc,
+    &parsed.analysis,
+    "/Contents/Some artist/01 Some track.mp3",
+);
+defer images.deinit(alloc);
+if (images.dat) |bytes| try rekordlib.device_export.writeFileAtomic(io, dir, dat_path, bytes);
+```
+
+The other snippets above only read, but the same tools can be used to write: parse, edit the rows, serialize, then land the image with `rekordlib.device_export.writeFileAtomic`, so a crash cannot leave a half-written database.
