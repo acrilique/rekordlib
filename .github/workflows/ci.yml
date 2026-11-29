@@ -57,6 +57,25 @@ jobs:
       - name: Test
         run: zig build test -Donelibrary=${{ matrix.onelibrary }}
 
+  windows:
+    name: build + test on Windows (${{ matrix.onelibrary }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        onelibrary: [off, vendored-sqlcipher]
+    steps:
+      # The fixtures and the USAGE.md snippets are compared byte for byte.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      # ReleaseSafe: a Debug build derives the OneLibrary key too slowly
+      # to open the db in every test.
+      - name: Test
+        run: zig build test -Donelibrary=${{ matrix.onelibrary }} -Doptimize=ReleaseSafe --summary all
+
   docs:
     name: build API docs
     runs-on: ubuntu-latest
