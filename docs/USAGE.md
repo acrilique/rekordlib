@@ -7,7 +7,7 @@ All snippets assume `root` (the export's directory, as a host path), `io: std.Io
 The library provides ways to create and open a Rekordbox USB export. For instance, you could modify a track inside an existing export:
 
 ```zig
-var ex = try rekordlib.device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
+var ex = try rekordlib.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
 defer ex.deinit();
 
 // Titles are not unique (file_path is the dedup key — trackByPath
@@ -216,7 +216,7 @@ Reading the db writes nothing, so a write-protected device reads like any other.
 A SQLite failure surfaces as `error.Sqlite` from whichever call hit it, a read or `save`. `ex.lastSqliteError()` returns SQLite's own message for the most recent one ("unable to open database file", "file is not a database", "attempt to write a readonly database"), or null when there is none; read it right after the failed call.
 
 ```zig
-var ex = try rekordlib.device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
+var ex = try rekordlib.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
 defer ex.deinit();
 
 const lib = (try ex.openOneLibrary()) orelse return;
@@ -239,7 +239,7 @@ An export with no `export.pdb` at all (an OL-only export) works too. Every track
 An export also carries the player's preference files — the four `*SETTING.DAT` under `PIONEER`. `loadSettings` parses them into typed payloads. A missing or unparseable file leaves its field null (old exports genuinely lack some of them):
 
 ```zig
-var ex = try rekordlib.device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
+var ex = try rekordlib.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
 defer ex.deinit();
 
 const settings = try ex.loadSettings();
