@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
 
 const rekordlib = @import("rekordlib");
@@ -400,7 +401,8 @@ test "openReadOnly takes a path with URI metacharacters" {
         .limited(1 << 20),
     );
     defer alloc.free(image);
-    const sub = "a#b?c%41d";
+    // Windows allows no `?` in a file name.
+    const sub = if (builtin.os.tag == .windows) "a#b%41d" else "a#b?c%41d";
     try tmp.dir.createDirPath(io, sub);
     try tmp.dir.writeFile(io, .{ .sub_path = sub ++ "/exportLibrary.db", .data = image });
     const db_path = try tmpDbPath(&tmp, alloc, sub ++ "/exportLibrary.db");

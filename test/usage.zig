@@ -536,16 +536,20 @@ test "USAGE.md shows the snippets compiled here" {
     var source = zig_std.mem.splitScalar(u8, @embedFile("usage.zig"), '\n');
 
     var blocks: usize = 0;
-    while (doc.next()) |fence| {
+    while (doc.next()) |fence_line| {
+        const fence = zig_std.mem.trimEnd(u8, fence_line, "\r");
         if (!zig_std.mem.eql(u8, fence, "```zig")) continue;
         blocks += 1;
-        const indent = while (source.next()) |line| {
+        const indent = while (source.next()) |source_line| {
+            const line = zig_std.mem.trimEnd(u8, source_line, "\r");
             const code = zig_std.mem.trimStart(u8, line, " ");
             if (zig_std.mem.eql(u8, code, begin)) break line.len - code.len;
         } else return error.SnippetNotCompiled;
 
-        while (doc.next()) |shown| {
-            const line = source.next() orelse return error.SnippetCutShort;
+        while (doc.next()) |shown_line| {
+            // A checkout that rewrites line endings leaves a `\r` on each.
+            const shown = zig_std.mem.trimEnd(u8, shown_line, "\r");
+            const line = zig_std.mem.trimEnd(u8, source.next() orelse return error.SnippetCutShort, "\r");
             const code = zig_std.mem.trimStart(u8, line, " ");
             if (zig_std.mem.eql(u8, shown, "```")) {
                 try testing.expectEqualStrings(end, code);
@@ -557,7 +561,7 @@ test "USAGE.md shows the snippets compiled here" {
     try testing.expect(blocks > 0);
 
     while (source.next()) |line| {
-        const code = zig_std.mem.trimStart(u8, line, " ");
+        const code = zig_std.mem.trim(u8, line, " \r");
         if (zig_std.mem.eql(u8, code, begin)) return error.SnippetNotInUsage;
     }
 }

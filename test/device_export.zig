@@ -97,6 +97,16 @@ test "anlz device path matches the stored analyze_path" {
     }
 }
 
+/// Compares a host path [Layout](#rekordlib.device_export.Layout) built
+/// against `want`, written with `/`: the layout joins with the platform's
+/// separator.
+fn expectHostPath(want: []const u8, got: []const u8) !void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const portable = buf[0..got.len];
+    _ = std.mem.replace(u8, got, std.fs.path.sep_str, "/", portable);
+    try testing.expectEqualStrings(want, portable);
+}
+
 test "layout paths match the with_anlz export" {
     const alloc = testing.allocator;
     const io = testing.io;
@@ -107,12 +117,12 @@ test "layout paths match the with_anlz export" {
     // fixture has it.
     const path = try layout.exportPdb(alloc);
     defer alloc.free(path);
-    try testing.expectEqualStrings("testdata/complete_export/with_anlz/PIONEER/rekordbox/export.pdb", path);
+    try expectHostPath("testdata/complete_export/with_anlz/PIONEER/rekordbox/export.pdb", path);
     _ = try dir.statFile(io, path, .{});
 
     const ext_path = try layout.exportExtPdb(alloc);
     defer alloc.free(ext_path);
-    try testing.expectEqualStrings("testdata/complete_export/with_anlz/PIONEER/rekordbox/exportExt.pdb", ext_path);
+    try expectHostPath("testdata/complete_export/with_anlz/PIONEER/rekordbox/exportExt.pdb", ext_path);
     _ = try dir.statFile(io, ext_path, .{});
 
     for (device_export.dat_files) |dat| {
@@ -127,7 +137,7 @@ test "layout paths match the with_anlz export" {
         defer alloc.free(dat);
         const want_dat = try std.fmt.allocPrint(alloc, "testdata/complete_export/with_anlz/{s}/ANLZ0000.DAT", .{track.anlz_dir});
         defer alloc.free(want_dat);
-        try testing.expectEqualStrings(want_dat, dat);
+        try expectHostPath(want_dat, dat);
         _ = try dir.statFile(io, dat, .{});
 
         const ext = try layout.anlzExtFile(alloc, track.audio_path);
@@ -143,7 +153,7 @@ test "layout paths match the with_anlz export" {
     // derivation is pinned here.
     const contents = try layout.contentsDir(alloc);
     defer alloc.free(contents);
-    try testing.expectEqualStrings("testdata/complete_export/with_anlz/Contents", contents);
+    try expectHostPath("testdata/complete_export/with_anlz/Contents", contents);
 }
 
 test "dat files are in the order rekordbox writes them" {
@@ -234,7 +244,7 @@ test "layout derives the exportLibrary.db path" {
     const layout = device_export.Layout{ .root = "testdata/complete_export/with_anlz" };
     const path = try layout.exportLibraryDb(alloc);
     defer alloc.free(path);
-    try testing.expectEqualStrings(
+    try expectHostPath(
         "testdata/complete_export/with_anlz/PIONEER/rekordbox/exportLibrary.db",
         path,
     );
