@@ -113,7 +113,7 @@ const SQLCIPHER_PBKDF2_HMAC_SHA256: c_int = 1;
 const SQLCIPHER_PBKDF2_HMAC_SHA512: c_int = 2;
 
 /// Mirrors `struct sqlcipher_provider` from sqlcipher.h.
-pub const Provider = extern struct {
+const Provider = extern struct {
     init: ?*const fn () callconv(.c) c_int = null,
     shutdown: ?*const fn () callconv(.c) void = null,
     get_provider_name: *const fn (?*anyopaque) callconv(.c) [*:0]const u8,
@@ -215,12 +215,12 @@ fn providerKdf(
     };
 }
 
-pub const CbcError = error{ BufferTooSmall, NotBlockAligned };
+const CbcError = error{ BufferTooSmall, NotBlockAligned };
 
 /// AES-256-CBC over a whole number of 16-byte blocks (pages are);
-/// std.crypto ships no CBC mode. Public and free of C types — directly
-/// testable against published vectors.
-pub fn cbc(comptime encrypt: bool, key: [32]u8, iv: [16]u8, dst: []u8, src: []const u8) CbcError!void {
+/// std.crypto ships no CBC mode. Free of C types, so it is tested
+/// against published vectors.
+fn cbc(comptime encrypt: bool, key: [32]u8, iv: [16]u8, dst: []u8, src: []const u8) CbcError!void {
     if (dst.len < src.len) return error.BufferTooSmall;
     if (src.len % 16 != 0) return error.NotBlockAligned;
     const aes = if (encrypt)
@@ -350,7 +350,7 @@ fn providerGetVersion(ctx: ?*anyopaque) callconv(.c) [*:0]const u8 {
 /// build defines SQLCIPHER_CRYPTO_CUSTOM=rl_sqlcipher_zig_provider_setup.
 /// In `system-sqlcipher` mode the consumer's own provider is used instead and this
 /// export is unreferenced.
-pub export fn rl_sqlcipher_zig_provider_setup(p: *Provider) c_int {
+export fn rl_sqlcipher_zig_provider_setup(p: *Provider) c_int {
     p.* = .{
         .init = null,
         .shutdown = null,
@@ -379,7 +379,7 @@ pub export fn rl_sqlcipher_zig_provider_setup(p: *Provider) c_int {
 // ---------------------------------------------------------------------------
 
 /// rbox 0.1.5 `conn.rs` MAGIC with each byte decremented.
-pub const passphrase = "r8gddnr4k847830ar6cqzbkk0el6qytmb3trbbx805jm74vez64i5o8fnrqryqls";
+const passphrase = "r8gddnr4k847830ar6cqzbkk0el6qytmb3trbbx805jm74vez64i5o8fnrqryqls";
 
 comptime {
     // The passphrase is inlined into the key pragma's SQL string; a
@@ -1610,8 +1610,8 @@ pub const Writer = struct {
     /// `schema_sql`), the four seeded tables' default rows, and the
     /// property singleton, all in one transaction — a failed create
     /// leaves no file behind. The db is keyed with the OL
-    /// [passphrase](#rekordlib.onelibrary.passphrase) unless `plaintext` is set, and starts in WAL
-    /// journal mode like exports Rekordbox writes.
+    /// passphrase unless `plaintext` is set, and starts in WAL journal
+    /// mode like exports Rekordbox writes.
     pub fn create(io: std.Io, path: [:0]const u8, options: CreateOptions) CreateError!Writer {
         const cwd = std.Io.Dir.cwd();
         // Claim the target exclusively: no window between an access
@@ -2131,4 +2131,40 @@ fn bindCell(stmt: Stmt, i: usize, cell: anytype) SqlError!void {
         ?[]const u8 => if (cell) |v| stmt.bindTextStatic(i, v) else stmt.bindNull(i),
         else => @compileError("unsupported OneLibrary column type: " ++ @typeName(@TypeOf(cell))),
     };
+}
+
+const testing = std.testing;
+
+test "cbc matches NIST SP 800-38A F.2.5 (AES-256-CBC)" {
+    // pure std.crypto - runs in every build mode, no sqlcipher needed
+    const key = hex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4");
+    const iv = hex("000102030405060708090a0b0c0d0e0f");
+    const pt = hex(
+        "6bc1bee22e409f96e93d7e117393172a" ++
+            "ae2d8a571e03ac9c9eb76fac45af8e51" ++
+            "30c81c46a35ce411e5fbc1191a0a52ef" ++
+            "f69f2445df4f9b17ad2b417be66c3710",
+    );
+    const ct = hex(
+        "f58c4c04d6e5f1ba779eabfb5f7bfbd6" ++
+            "9cfc4e967edb808d679f777bc6702c7d" ++
+            "39f23369a9d9bacfa530e26304231461" ++
+            "b2eb05e2c39be9fcda6c19078c6a9d1b",
+    );
+
+    var buf: [64]u8 = undefined;
+    try cbc(true, key, iv, &buf, &pt);
+    try testing.expectEqualSlices(u8, &ct, buf[0..pt.len]);
+    try cbc(false, key, iv, &buf, &ct);
+    try testing.expectEqualSlices(u8, &pt, buf[0..ct.len]);
+
+    // the preconditions are real errors, not debug asserts
+    try testing.expectError(error.BufferTooSmall, cbc(true, key, iv, buf[0..8], &pt));
+    try testing.expectError(error.NotBlockAligned, cbc(true, key, iv, &buf, pt[0..20]));
+}
+
+fn hex(comptime s: []const u8) [s.len / 2]u8 {
+    var out: [s.len / 2]u8 = undefined;
+    _ = std.fmt.hexToBytes(&out, s) catch unreachable;
+    return out;
 }
