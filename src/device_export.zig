@@ -869,7 +869,7 @@ pub const AddTrackError =
     OlMirrorError;
 
 /// What the playlist, tag and history methods share: building the writer
-/// state, loading or creating `exportExt.pdb`, encoding a name or label
+/// state, loading or creating `exportExt.pdb`, encoding a name
 /// (too long, or invalid UTF-8 where a format string requires it),
 /// inserting the rows, building the OneLibrary mirror's view of the
 /// export, or `DatabaseNotFound` — an OL-only call on a root carrying no
@@ -926,7 +926,7 @@ pub const RenameTagError = TagEditError || error{DuplicateName};
 /// [DeviceExport.moveTagToCategory](#rekordlib.device_export.DeviceExport.moveTagToCategory):
 /// the [TagEditError](#rekordlib.device_export.TagEditError) reasons, or
 /// `DuplicateName` — the destination category already has a tag of that
-/// label.
+/// name.
 pub const MoveTagError = TagEditError || error{DuplicateName};
 
 /// Error of the play-history methods: the
@@ -2076,7 +2076,7 @@ pub const DeviceExport = struct {
             var leaves = std.ArrayList(Tag).empty;
             for (leaf_rows.items) |leaf| {
                 if (leaf.parent_id != row.id) continue;
-                try leaves.append(a, .{ .id = @fromBackingInt(@intCast(leaf.id)), .label = leaf.name });
+                try leaves.append(a, .{ .id = @fromBackingInt(@intCast(leaf.id)), .name = leaf.name });
             }
             category.* = .{
                 .id = @fromBackingInt(@intCast(row.id)),
@@ -4916,25 +4916,25 @@ pub const DeviceExport = struct {
         return @fromBackingInt(@intCast(id));
     }
 
-    /// The id of the tag labelled `label` under `category`, creating it —
+    /// The id of the tag named `name` under `category`, creating it —
     /// carried by no track yet, last in the category — when the
-    /// category has none of that label. `category` must name a category
+    /// category has none of that name. `category` must name a category
     /// this handle knows (see
     /// [addTagsToTrack](#rekordlib.device_export.DeviceExport.addTagsToTrack)),
     /// else `UnknownTagCategory` (`NotATagCategory` for a tag's id).
     /// Finding an existing tag queues no
     /// write. When the export carries a OneLibrary db a new tag mirrors
     /// into its `myTag` tree under the same id.
-    pub fn getOrCreateTag(e: *DeviceExport, category: TagId, label: []const u8) TagError!TagId {
+    pub fn getOrCreateTag(e: *DeviceExport, category: TagId, name: []const u8) TagError!TagId {
         const category_id = category.int();
         const state = try e.tagStateMut();
         try e.primeOlStore();
         try e.ensureExtLoaded();
         try checkTagCategory(e, state, category_id);
-        if (state.tags_by_key.get(.{ .category_id = category_id, .label = label })) |existing|
+        if (state.tags_by_key.get(.{ .category_id = category_id, .name = name })) |existing|
             return .fromInt(existing);
         e.ext_dirty = true;
-        return .fromInt(try e.getOrCreateTagRow(state, try e.extDb(), category_id, label));
+        return .fromInt(try e.getOrCreateTagRow(state, try e.extDb(), category_id, name));
     }
 
     /// The category named `name` with the lowest position, if any.
@@ -4956,8 +4956,8 @@ pub const DeviceExport = struct {
         return if (found) |f| f.id else null;
     }
 
-    /// Associates `labels` with `track` under `category` in the tag
-    /// database. Empty labels are dropped. Duplicates — within this call
+    /// Associates `names` with `track` under `category` in the tag
+    /// database. Empty names are dropped. Duplicates — within this call
     /// or already existing under the category — collapse to one leaf
     /// row, and a tag the track already carries gains no second
     /// junction, so repeating a call changes nothing. `track_id` must name
@@ -4984,7 +4984,7 @@ pub const DeviceExport = struct {
         e: *DeviceExport,
         track: TrackId,
         category: TagId,
-        labels: []const []const u8,
+        names: []const []const u8,
     ) TagError!void {
         const track_id = track.int();
         const category_id = category.int();
@@ -5004,15 +5004,15 @@ pub const DeviceExport = struct {
         try checkTagCategory(e, state, category_id);
 
         // Order-preserving dedup: `seen` answers membership, `kept`
-        // carries the surviving labels in first-seen order.
+        // carries the surviving names in first-seen order.
         var kept = std.ArrayList([]const u8).empty;
         defer kept.deinit(e.alloc);
         var seen = std.StringHashMapUnmanaged(void).empty;
         defer seen.deinit(e.alloc);
-        for (labels) |label| {
-            if (label.len == 0) continue;
-            const gop = try seen.getOrPut(e.alloc, label);
-            if (!gop.found_existing) try kept.append(e.alloc, label);
+        for (names) |name| {
+            if (name.len == 0) continue;
+            const gop = try seen.getOrPut(e.alloc, name);
+            if (!gop.found_existing) try kept.append(e.alloc, name);
         }
         if (kept.items.len == 0) return;
 
@@ -5025,8 +5025,8 @@ pub const DeviceExport = struct {
                 if (junction.track_id == track_id) try carried.put(e.alloc, junction.tag_id, {});
             }
         }
-        for (kept.items) |label| {
-            const tag_id = try e.getOrCreateTagRow(state, ext_db, category_id, label);
+        for (kept.items) |name| {
+            const tag_id = try e.getOrCreateTagRow(state, ext_db, category_id, name);
             if (carried.contains(tag_id)) continue;
             const a = ext_db.arena.allocator();
             const boxed = try a.create(pdb.TrackTag);
@@ -5101,13 +5101,13 @@ pub const DeviceExport = struct {
         const is_leaf = old.raw_is_category == 0;
 
         const sa = state.arena.allocator();
-        var owned_label: []const u8 = &.{};
+        var owned_name: []const u8 = &.{};
         if (is_leaf) {
-            if (state.tags_by_key.get(.{ .category_id = old.parent_id, .label = name })) |other| {
+            if (state.tags_by_key.get(.{ .category_id = old.parent_id, .name = name })) |other| {
                 if (other == id) return;
                 return error.DuplicateName;
             }
-            owned_label = try sa.dupe(u8, name);
+            owned_name = try sa.dupe(u8, name);
             try state.tags_by_key.ensureUnusedCapacity(sa, 1);
         } else {
             var scratch = std.heap.ArenaAllocator.init(e.alloc);
@@ -5121,8 +5121,8 @@ pub const DeviceExport = struct {
                 if (std.mem.eql(u8, other_name, name)) return error.DuplicateName;
             }
         }
-        const old_label = try decodeOrSkip(old.offsets.inner.name, e.alloc);
-        defer if (old_label) |label| e.alloc.free(label);
+        const old_name = try decodeOrSkip(old.offsets.inner.name, e.alloc);
+        defer if (old_name) |n| e.alloc.free(n);
 
         const a = db.arena.allocator();
         const boxed = try a.create(pdb.TagOrCategory);
@@ -5139,14 +5139,14 @@ pub const DeviceExport = struct {
         try db.removeRow(pdb.TagOrCategory, old);
 
         if (is_leaf) {
-            if (old_label) |label| {
-                const old_key = TagKey{ .category_id = old.parent_id, .label = label };
+            if (old_name) |n| {
+                const old_key = TagKey{ .category_id = old.parent_id, .name = n };
                 if (state.tags_by_key.get(old_key)) |mapped| {
                     if (mapped == id) _ = state.tags_by_key.remove(old_key);
                 }
             }
             state.tags_by_key.putAssumeCapacity(
-                .{ .category_id = old.parent_id, .label = owned_label },
+                .{ .category_id = old.parent_id, .name = owned_name },
                 id,
             );
         }
@@ -5206,7 +5206,7 @@ pub const DeviceExport = struct {
     /// `category` an existing category — `UnknownTag` or
     /// `UnknownTagCategory` when the id names nothing, `NotATag` or
     /// `NotATagCategory` when it names the other kind; a tag
-    /// cannot move into a category that already has one of its label
+    /// cannot move into a category that already has one of its name
     /// (`DuplicateName`). The tags of both categories renumber densely.
     /// The OneLibrary `myTag` rows follow.
     pub fn moveTagToCategory(
@@ -5228,10 +5228,10 @@ pub const DeviceExport = struct {
         const old_category = target.parent_id;
         if (old_category == category_id) return e.moveTag(tag, position);
 
-        const label = try decodeOrSkip(target.offsets.inner.name, e.alloc);
-        defer if (label) |l| e.alloc.free(l);
-        if (label) |l| {
-            if (state.tags_by_key.contains(.{ .category_id = category_id, .label = l }))
+        const name = try decodeOrSkip(target.offsets.inner.name, e.alloc);
+        defer if (name) |n| e.alloc.free(n);
+        if (name) |n| {
+            if (state.tags_by_key.contains(.{ .category_id = category_id, .name = n }))
                 return error.DuplicateName;
         }
 
@@ -5250,7 +5250,7 @@ pub const DeviceExport = struct {
         try joined.insert(e.alloc, @min(position, joined.items.len), target);
 
         const sa = state.arena.allocator();
-        const owned_label: ?[]const u8 = if (label) |l| try sa.dupe(u8, l) else null;
+        const owned_name: ?[]const u8 = if (name) |n| try sa.dupe(u8, n) else null;
         try state.tags_by_key.ensureUnusedCapacity(sa, 1);
         try state.tag_leaf_counts.ensureUnusedCapacity(sa, 2);
 
@@ -5265,13 +5265,13 @@ pub const DeviceExport = struct {
         try e.renumberTags(left.items);
         try e.renumberTags(joined.items);
 
-        if (label) |l| {
-            const old_key = TagKey{ .category_id = old_category, .label = l };
+        if (name) |n| {
+            const old_key = TagKey{ .category_id = old_category, .name = n };
             if (state.tags_by_key.get(old_key)) |mapped| {
                 if (mapped == id) _ = state.tags_by_key.remove(old_key);
             }
             state.tags_by_key.putAssumeCapacity(
-                .{ .category_id = category_id, .label = owned_label.? },
+                .{ .category_id = category_id, .name = owned_name.? },
                 id,
             );
         }
@@ -5368,9 +5368,9 @@ pub const DeviceExport = struct {
                 _ = state.tag_leaf_counts.remove(row.id);
                 continue;
             }
-            const label = (try decodeOrSkip(row.offsets.inner.name, e.alloc)) orelse continue;
-            defer e.alloc.free(label);
-            const key = TagKey{ .category_id = row.parent_id, .label = label };
+            const name = (try decodeOrSkip(row.offsets.inner.name, e.alloc)) orelse continue;
+            defer e.alloc.free(name);
+            const key = TagKey{ .category_id = row.parent_id, .name = name };
             if (state.tags_by_key.get(key)) |mapped| {
                 if (mapped == row.id) _ = state.tags_by_key.remove(key);
             }
@@ -5413,7 +5413,7 @@ pub const DeviceExport = struct {
         }
     }
 
-    /// Resolves `(category_id, label)` to a leaf tag, inserting one when
+    /// Resolves `(category_id, name)` to a leaf tag, inserting one when
     /// no scanned or previously created leaf matches. The id, row index,
     /// and leaf position mint before the insert.
     fn getOrCreateTagRow(
@@ -5421,9 +5421,9 @@ pub const DeviceExport = struct {
         state: *WriterState,
         db: *pdb.Database,
         category_id: u32,
-        label: []const u8,
+        name: []const u8,
     ) TagError!u32 {
-        if (state.tags_by_key.get(.{ .category_id = category_id, .label = label })) |id|
+        if (state.tags_by_key.get(.{ .category_id = category_id, .name = name })) |id|
             return id;
 
         const id = try state.next_tag_id.mint();
@@ -5438,27 +5438,27 @@ pub const DeviceExport = struct {
             .id = id,
             .is_category = false,
             .row_index = row_index,
-        }, label);
+        }, name);
 
         // The map key outlives the call in the state's arena; reserve both
         // map updates before the insert so the bookkeeping after it cannot
         // fail half-applied.
         const sa = state.arena.allocator();
-        const owned_label = try sa.dupe(u8, label);
+        const owned_name = try sa.dupe(u8, name);
         try state.tags_by_key.ensureUnusedCapacity(sa, 1);
         try state.tag_leaf_counts.ensureUnusedCapacity(sa, 1);
         var row = pdb.Row{ .tag = boxed };
         _ = try db.addRow(&row);
 
         state.tags_by_key.putAssumeCapacity(
-            .{ .category_id = category_id, .label = owned_label },
+            .{ .category_id = category_id, .name = owned_name },
             id,
         );
         const gop = state.tag_leaf_counts.getOrPutAssumeCapacity(category_id);
         gop.value_ptr.* = leaf_position;
 
         if (try e.olStore()) |store|
-            try mirrorMyTagRow(store, label, id, position, false, category_id);
+            try mirrorMyTagRow(store, name, id, position, false, category_id);
         return id;
     }
 
@@ -5970,7 +5970,7 @@ pub const HistoryList = struct {
 /// One leaf tag of a [TagCategory](#rekordlib.device_export.TagCategory).
 pub const Tag = struct {
     id: TagId,
-    label: []const u8,
+    name: []const u8,
 };
 
 /// One tag category and its leaf tags, in position order.
@@ -8439,26 +8439,26 @@ const AlbumsByArtistAndName = std.HashMapUnmanaged(
     std.hash_map.default_max_load_percentage,
 );
 
-/// Dedup key of a leaf tag: the category it lives under plus its label.
+/// Dedup key of a leaf tag: the category it lives under plus its name.
 const TagKey = struct {
     category_id: u32,
-    label: []const u8,
+    name: []const u8,
 };
 
 const TagKeyContext = struct {
     pub fn hash(_: TagKeyContext, key: TagKey) u64 {
         var h = std.hash.Wyhash.init(0);
         h.update(std.mem.asBytes(&key.category_id));
-        h.update(key.label);
+        h.update(key.name);
         return h.final();
     }
 
     pub fn eql(_: TagKeyContext, a: TagKey, b: TagKey) bool {
-        return a.category_id == b.category_id and std.mem.eql(u8, a.label, b.label);
+        return a.category_id == b.category_id and std.mem.eql(u8, a.name, b.name);
     }
 };
 
-/// Leaf tags keyed by `(category, label)`.
+/// Leaf tags keyed by `(category, name)`.
 const TagsByKey = std.HashMapUnmanaged(
     TagKey,
     u32,
@@ -8575,7 +8575,7 @@ const WriterState = struct {
     /// the bridge's lockstep check for which OL myTag rows still need an
     /// ext row.
     tag_ids: std.AutoHashMapUnmanaged(u32, void) = .empty,
-    /// `(category, label) -> tag id` leaf dedup.
+    /// `(category, name) -> tag id` leaf dedup.
     tags_by_key: TagsByKey = .empty,
     /// `category -> next leaf position` (dense from 0 within a
     /// category).
@@ -8964,11 +8964,11 @@ fn visitTag(ctx: anytype, tag: *const pdb.TagOrCategory) ScanError!void {
         try ctx.state.tag_categories.put(ctx.alloc, tag.id, {});
         try ctx.state.next_category_position.raisePast(tag.position);
     } else {
-        if (try decodeOrSkip(tag.offsets.inner.name, ctx.alloc)) |label| {
+        if (try decodeOrSkip(tag.offsets.inner.name, ctx.alloc)) |name| {
             try putIfAbsent(
                 &ctx.state.tags_by_key,
                 ctx.alloc,
-                TagKey{ .category_id = tag.parent_id, .label = label },
+                TagKey{ .category_id = tag.parent_id, .name = name },
                 tag.id,
             );
         }
@@ -8986,11 +8986,11 @@ fn visitTag(ctx: anytype, tag: *const pdb.TagOrCategory) ScanError!void {
 /// database does not carry is materialized as an ext Tag row under its
 /// own id — the lockstep convention; ext tag ids and OL myTag ids are
 /// one space — and folded into the state, so categories validate,
-/// labels dedup, and new ids mint past the OL tree exactly as if an
+/// names dedup, and new ids mint past the OL tree exactly as if an
 /// ext pdb had carried it.
 ///
 /// The ext scan wins on divergence: an id it already counted is skipped
-/// whole, and so is a leaf whose `(category, label)` already resolves —
+/// whole, and so is a leaf whose `(category, name)` already resolves —
 /// the OL id only reserves its slot (`next_tag_id` still moves past it,
 /// so a mint can never collide with a row the OL mirror would skip). A
 /// name that fails to encode leaves the tag OL-only: the state still
@@ -9010,7 +9010,7 @@ fn recoverOlMyTags(
         // would use; the OL duplicate stays unbridged.
         if (!snap.is_category and state.tags_by_key.contains(.{
             .category_id = snap.parent_id,
-            .label = snap.name orelse "",
+            .name = snap.name orelse "",
         })) continue;
 
         // An out-of-range sequenceNo only misses the position high-water
@@ -9022,13 +9022,13 @@ fn recoverOlMyTags(
         // discipline); a reservation an unencodable name leaves unused is
         // harmless.
         try state.tag_ids.ensureUnusedCapacity(sa, 1);
-        var owned_label: ?[]u8 = null;
+        var owned_name: ?[]u8 = null;
         var leaf_mint: IdMint(u32) = undefined;
         if (snap.is_category) {
             try state.tag_categories.ensureUnusedCapacity(sa, 1);
             if (position) |p| try state.next_category_position.raisePast(p);
         } else {
-            owned_label = try sa.dupe(u8, snap.name orelse "");
+            owned_name = try sa.dupe(u8, snap.name orelse "");
             try state.tags_by_key.ensureUnusedCapacity(sa, 1);
             try state.tag_leaf_counts.ensureUnusedCapacity(sa, 1);
             leaf_mint = state.tag_leaf_counts.get(snap.parent_id) orelse .{ .next = 0 };
@@ -9061,7 +9061,7 @@ fn recoverOlMyTags(
             state.tag_categories.putAssumeCapacity(snap.id, {});
         } else {
             state.tags_by_key.putAssumeCapacity(
-                .{ .category_id = snap.parent_id, .label = owned_label.? },
+                .{ .category_id = snap.parent_id, .name = owned_name.? },
                 snap.id,
             );
             const gop = state.tag_leaf_counts.getOrPutAssumeCapacity(snap.parent_id);
@@ -9601,7 +9601,7 @@ test "ext tag scan recovers a built ext database" {
     _ = try db.addRow(&techno);
     var dub = try testTagRow(a, 7, 1, 12, false, 2, "Dub");
     _ = try db.addRow(&dub);
-    // A duplicate label under the same category: the scan keeps the
+    // A duplicate name under the same category: the scan keeps the
     // first row's id (rekordcrate's `or_insert`).
     var techno_dup = try testTagRow(a, 7, 2, 20, false, 3, "Techno");
     _ = try db.addRow(&techno_dup);
@@ -9617,11 +9617,11 @@ test "ext tag scan recovers a built ext database" {
     try testing.expectEqual(@as(u32, 2), state.tags_by_key.count());
     try testing.expectEqual(@as(u32, 9), state.tags_by_key.get(.{
         .category_id = 7,
-        .label = "Techno",
+        .name = "Techno",
     }).?);
     try testing.expectEqual(@as(u32, 12), state.tags_by_key.get(.{
         .category_id = 7,
-        .label = "Dub",
+        .name = "Dub",
     }).?);
     try testing.expectEqual(@as(u32, 3), state.tag_leaf_counts.get(7).?.next);
 }
@@ -9673,15 +9673,15 @@ test "ext tag scan recovers the with_anlz fixture" {
     for ([_]u32{ 1, 2, 3, 4 }) |id| try testing.expect(state.tag_categories.contains(id));
     try testing.expectEqual(@as(u32, 4275955888), state.tags_by_key.get(.{
         .category_id = 1,
-        .label = "Acid House",
+        .name = "Acid House",
     }).?);
     try testing.expectEqual(@as(u32, 3139558292), state.tags_by_key.get(.{
         .category_id = 1,
-        .label = "Techno",
+        .name = "Techno",
     }).?);
     try testing.expectEqual(@as(u32, 3662875339), state.tags_by_key.get(.{
         .category_id = 4,
-        .label = "My Comment",
+        .name = "My Comment",
     }).?);
     try testing.expectEqual(@as(usize, 24), state.tags_by_key.count());
     try testing.expectEqual(@as(u32, 7), state.tag_leaf_counts.get(1).?.next);

@@ -2565,19 +2565,19 @@ test "a category cannot take another category's name" {
 }
 
 /// Checks the tag tree against `want`: category names in order, each
-/// followed by its tag labels in order.
+/// followed by its tag names in order.
 fn expectTagOrder(
     ex: *device_export.DeviceExport,
-    want: []const struct { name: []const u8, labels: []const []const u8 },
+    want: []const struct { name: []const u8, names: []const []const u8 },
 ) !void {
     var tree = try ex.tags();
     defer tree.deinit();
     try testing.expectEqual(want.len, tree.categories.len);
     for (want, tree.categories) |w, category| {
         try testing.expectEqualStrings(w.name, category.name);
-        try testing.expectEqual(w.labels.len, category.tags.len);
-        for (w.labels, category.tags) |label, tag_row|
-            try testing.expectEqualStrings(label, tag_row.label);
+        try testing.expectEqual(w.names.len, category.tags.len);
+        for (w.names, category.tags) |name, tag_row|
+            try testing.expectEqualStrings(name, tag_row.name);
     }
 }
 
@@ -2587,7 +2587,7 @@ fn tagIdOf(ex: *device_export.DeviceExport, name: []const u8) !device_export.Tag
     for (tree.categories) |category| {
         if (std.mem.eql(u8, category.name, name)) return category.id;
         for (category.tags) |tag_row| {
-            if (std.mem.eql(u8, tag_row.label, name)) return tag_row.id;
+            if (std.mem.eql(u8, tag_row.name, name)) return tag_row.id;
         }
     }
     return error.TestUnexpectedResult;
@@ -2616,9 +2616,9 @@ test "tags and categories can be moved among their siblings" {
         try ex.moveTag(mood, 99);
         try testing.expectError(error.UnknownTag, ex.moveTag(.fromInt(999), 0));
         try expectTagOrder(&ex, &.{
-            .{ .name = "Energy", .labels = &.{ "High", "Low" } },
-            .{ .name = "Place", .labels = &.{} },
-            .{ .name = "Mood", .labels = &.{ "Hazy", "Dark", "Warm" } },
+            .{ .name = "Energy", .names = &.{ "High", "Low" } },
+            .{ .name = "Place", .names = &.{} },
+            .{ .name = "Mood", .names = &.{ "Hazy", "Dark", "Warm" } },
         });
 
         // New rows still land at the end of their siblings.
@@ -2630,10 +2630,10 @@ test "tags and categories can be moved among their siblings" {
         var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
         defer ex.deinit();
         try expectTagOrder(&ex, &.{
-            .{ .name = "Energy", .labels = &.{ "High", "Low" } },
-            .{ .name = "Place", .labels = &.{} },
-            .{ .name = "Mood", .labels = &.{ "Hazy", "Dark", "Warm", "Late" } },
-            .{ .name = "Last", .labels = &.{} },
+            .{ .name = "Energy", .names = &.{ "High", "Low" } },
+            .{ .name = "Place", .names = &.{} },
+            .{ .name = "Mood", .names = &.{ "Hazy", "Dark", "Warm", "Late" } },
+            .{ .name = "Last", .names = &.{} },
         });
         // Saved rows move too.
         try ex.moveTag(try tagIdOf(&ex, "Late"), 1);
@@ -2643,10 +2643,10 @@ test "tags and categories can be moved among their siblings" {
     var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
     defer ex.deinit();
     try expectTagOrder(&ex, &.{
-        .{ .name = "Last", .labels = &.{} },
-        .{ .name = "Energy", .labels = &.{ "High", "Low" } },
-        .{ .name = "Place", .labels = &.{} },
-        .{ .name = "Mood", .labels = &.{ "Hazy", "Late", "Dark", "Warm" } },
+        .{ .name = "Last", .names = &.{} },
+        .{ .name = "Energy", .names = &.{ "High", "Low" } },
+        .{ .name = "Place", .names = &.{} },
+        .{ .name = "Mood", .names = &.{ "Hazy", "Late", "Dark", "Warm" } },
     });
 
     // The OneLibrary tree carries the same positions.
@@ -2706,8 +2706,8 @@ test "tags can be moved to another category" {
         // Rows that never saved move, both categories closing ranks.
         try ex.moveTagToCategory(warm, energy, 1);
         try expectTagOrder(&ex, &.{
-            .{ .name = "Mood", .labels = &.{ "Dark", "Hazy" } },
-            .{ .name = "Energy", .labels = &.{ "High", "Warm", "Low", "Hazy" } },
+            .{ .name = "Mood", .names = &.{ "Dark", "Hazy" } },
+            .{ .name = "Energy", .names = &.{ "High", "Warm", "Low", "Hazy" } },
         });
         // A new tag lands after the one that moved in.
         _ = try ex.getOrCreateTag(energy, "Peak");
@@ -2721,7 +2721,7 @@ test "tags can be moved to another category" {
         const mood_hazy = try tagIdOf(&ex, "Hazy");
         try testing.expectError(error.DuplicateName, ex.moveTagToCategory(mood_hazy, energy, 0));
 
-        // The label index followed: the old category's name is free
+        // The name index followed: the old category's name is free
         // again, the new one's is taken.
         try testing.expectEqual(warm, try ex.getOrCreateTag(energy, "Warm"));
         try testing.expect(warm != try ex.getOrCreateTag(mood, "Warm"));
@@ -2738,8 +2738,8 @@ test "tags can be moved to another category" {
         var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
         defer ex.deinit();
         try expectTagOrder(&ex, &.{
-            .{ .name = "Mood", .labels = &.{ "Dark", "Hazy", "Warm" } },
-            .{ .name = "Energy", .labels = &.{ "High", "Warm", "Low", "Hazy", "Peak" } },
+            .{ .name = "Mood", .names = &.{ "Dark", "Hazy", "Warm" } },
+            .{ .name = "Energy", .names = &.{ "High", "Warm", "Low", "Hazy", "Peak" } },
         });
         // The tag kept its id and its track.
         const carried = try ex.trackTagIds(alloc, track);
@@ -2759,8 +2759,8 @@ test "tags can be moved to another category" {
     var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
     defer ex.deinit();
     try expectTagOrder(&ex, &.{
-        .{ .name = "Mood", .labels = &.{ "High", "Dark", "Hazy", "Warm", "Late" } },
-        .{ .name = "Energy", .labels = &.{ "Warm", "Low", "Hazy", "Peak", "Top" } },
+        .{ .name = "Mood", .names = &.{ "High", "Dark", "Hazy", "Warm", "Late" } },
+        .{ .name = "Energy", .names = &.{ "Warm", "Low", "Hazy", "Peak", "Top" } },
     });
 
     // The OneLibrary tree carries the same parents and positions.
@@ -2805,7 +2805,7 @@ test "tag reads list categories, tags, and a track's tags" {
         try ex.addTagsToTrack(id1, genre, &.{ "Techno", "Dub" });
         try ex.addTagsToTrack(id2, genre, &.{"Dub"});
         try ex.addTagsToTrack(id1, mood, &.{"Dark"});
-        // A repeated label adds nothing.
+        // A repeated name adds nothing.
         try ex.addTagsToTrack(id1, mood, &.{"Dark"});
 
         // Before and after the save, the reads agree.
@@ -2816,10 +2816,10 @@ test "tag reads list categories, tags, and a track's tags" {
             try testing.expectEqual(genre, tree.categories[0].id);
             try testing.expectEqualStrings("Genre", tree.categories[0].name);
             try testing.expectEqual(@as(usize, 2), tree.categories[0].tags.len);
-            try testing.expectEqualStrings("Techno", tree.categories[0].tags[0].label);
-            try testing.expectEqualStrings("Dub", tree.categories[0].tags[1].label);
+            try testing.expectEqualStrings("Techno", tree.categories[0].tags[0].name);
+            try testing.expectEqualStrings("Dub", tree.categories[0].tags[1].name);
             try testing.expectEqual(mood, tree.categories[1].id);
-            try testing.expectEqualStrings("Dark", tree.categories[1].tags[0].label);
+            try testing.expectEqualStrings("Dark", tree.categories[1].tags[0].name);
 
             const tags1 = try ex.trackTagIds(alloc, id1);
             defer alloc.free(tags1);
@@ -2848,7 +2848,7 @@ test "tag reads list categories, tags, and a track's tags" {
     var after = try ex.tags();
     defer after.deinit();
     try testing.expectEqual(@as(usize, 2), after.categories.len);
-    try testing.expectEqualStrings("Warm", after.categories[1].tags[1].label);
+    try testing.expectEqualStrings("Warm", after.categories[1].tags[1].name);
 }
 
 test "tag reads leave exportExt.pdb unwritten" {
@@ -2901,7 +2901,7 @@ test "tag reads leave exportExt.pdb unwritten" {
     try testing.expectEqualStrings("Genre", genre.?.name);
     var acid_house = false;
     for (genre.?.tags) |tag| {
-        if (std.mem.eql(u8, tag.label, "Acid House")) {
+        if (std.mem.eql(u8, tag.name, "Acid House")) {
             acid_house = true;
             try testing.expectEqual(@as(u32, 4275955888), tag.id.int());
         }
@@ -2915,12 +2915,12 @@ test "tag reads leave exportExt.pdb unwritten" {
     );
 }
 
-fn tagIdByLabel(ex: *device_export.DeviceExport, label: []const u8) !device_export.TagId {
+fn tagIdByName(ex: *device_export.DeviceExport, name: []const u8) !device_export.TagId {
     var tree = try ex.tags();
     defer tree.deinit();
     for (tree.categories) |category| {
         for (category.tags) |tag| {
-            if (std.mem.eql(u8, tag.label, label)) return tag.id;
+            if (std.mem.eql(u8, tag.name, name)) return tag.id;
         }
     }
     return error.TestUnexpectedResult;
@@ -2971,9 +2971,9 @@ test "tags can be taken off a track" {
     {
         var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
         defer ex.deinit();
-        const warm = try tagIdByLabel(&ex, "Warm");
-        const vocal = try tagIdByLabel(&ex, "Vocal");
-        const dark = try tagIdByLabel(&ex, "Dark");
+        const warm = try tagIdByName(&ex, "Warm");
+        const vocal = try tagIdByName(&ex, "Vocal");
+        const dark = try tagIdByName(&ex, "Dark");
 
         try ex.removeTagsFromTrack(t1, &.{ warm, dark, .fromInt(999) });
         try expectTrackTags(&ex, t1, &.{vocal});
@@ -2987,9 +2987,9 @@ test "tags can be taken off a track" {
     {
         var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
         defer ex.deinit();
-        const warm = try tagIdByLabel(&ex, "Warm");
-        const vocal = try tagIdByLabel(&ex, "Vocal");
-        _ = try tagIdByLabel(&ex, "Dark");
+        const warm = try tagIdByName(&ex, "Warm");
+        const vocal = try tagIdByName(&ex, "Vocal");
+        _ = try tagIdByName(&ex, "Dark");
         try expectTrackTags(&ex, t1, &.{ vocal, warm });
         try expectTrackTags(&ex, t2, &.{warm});
     }
@@ -3031,8 +3031,8 @@ test "OL-only roots take tags off a track" {
         defer ex.deinit();
         category = try ex.getOrCreateTagCategory("Mood");
         try ex.addTagsToTrack(track, category, &.{ "Warm", "Hazy" });
-        const hazy = try tagIdByLabel(&ex, "Hazy");
-        const warm = try tagIdByLabel(&ex, "Warm");
+        const hazy = try tagIdByName(&ex, "Hazy");
+        const warm = try tagIdByName(&ex, "Warm");
         // A junction that never saved.
         try ex.removeTagsFromTrack(track, &.{hazy});
         try expectTrackTags(&ex, track, &.{warm});
@@ -3042,8 +3042,8 @@ test "OL-only roots take tags off a track" {
     {
         var ex = try device_export.DeviceExport.open(alloc, io, root);
         defer ex.deinit();
-        const hazy = try tagIdByLabel(&ex, "Hazy");
-        const warm = try tagIdByLabel(&ex, "Warm");
+        const hazy = try tagIdByName(&ex, "Hazy");
+        const warm = try tagIdByName(&ex, "Warm");
         try expectTrackTags(&ex, track, &.{ warm, hazy });
 
         // Junctions on disk: one goes, one goes and comes back.
@@ -3055,8 +3055,8 @@ test "OL-only roots take tags off a track" {
     }
     var ex = try device_export.DeviceExport.open(alloc, io, root);
     defer ex.deinit();
-    try expectTrackTags(&ex, track, &.{try tagIdByLabel(&ex, "Warm")});
-    _ = try tagIdByLabel(&ex, "Hazy");
+    try expectTrackTags(&ex, track, &.{try tagIdByName(&ex, "Warm")});
+    _ = try tagIdByName(&ex, "Hazy");
     try testing.expectEqual(@as(usize, 1), (try ex.openOneLibrary()).?.my_tag_contents.len);
 }
 
@@ -3072,7 +3072,7 @@ fn expectTagLabels(
         if (c.id != category) continue;
         try testing.expectEqualStrings(want_name, c.name);
         try testing.expectEqual(want.len, c.tags.len);
-        for (want, c.tags) |label, tag| try testing.expectEqualStrings(label, tag.label);
+        for (want, c.tags) |name, tag| try testing.expectEqualStrings(name, tag.name);
         return;
     }
     return error.TestUnexpectedResult;
@@ -3118,7 +3118,7 @@ test "tags can be created before any track carries them" {
         const ext_after = try tmp.dir.statFile(io, "PIONEER/rekordbox/exportExt.pdb", .{});
         try testing.expectEqual(ext_before.inode, ext_after.inode);
 
-        // Tagging by label resolves to the tag created up front.
+        // Tagging by name resolves to the tag created up front.
         const track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
         try ex.addTagsToTrack(track, category, &.{"Warm"});
         try expectTrackTags(&ex, track, &.{warm});
@@ -3180,8 +3180,8 @@ test "tags and categories can be renamed" {
         track = (try ex.addTrack(.{ .title = "one", .file_path = "/Contents/one.mp3" })).id;
         category = try ex.getOrCreateTagCategory("Mood");
         try ex.addTagsToTrack(track, category, &.{ "Warm", "Dark" });
-        warm = try tagIdByLabel(&ex, "Warm");
-        dark = try tagIdByLabel(&ex, "Dark");
+        warm = try tagIdByName(&ex, "Warm");
+        dark = try tagIdByName(&ex, "Dark");
 
         // Rows that never saved rename and read back at once.
         try ex.renameTag(warm, "Hot");
@@ -3212,8 +3212,8 @@ test "tags and categories can be renamed" {
         var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
         defer ex.deinit();
         try expectTagLabels(&ex, category, "A longer category name", &.{ "Hotter than before", "Dark", "Hot" });
-        try testing.expectEqual(warm, try tagIdByLabel(&ex, "Hotter than before"));
-        hot = try tagIdByLabel(&ex, "Hot");
+        try testing.expectEqual(warm, try tagIdByName(&ex, "Hotter than before"));
+        hot = try tagIdByName(&ex, "Hot");
         try expectTrackTags(&ex, track, &.{ warm, dark, hot });
     }
 
@@ -3250,24 +3250,24 @@ test "OL-only roots rename tags" {
     {
         var ex = try device_export.DeviceExport.open(alloc, io, root);
         defer ex.deinit();
-        techno = try tagIdByLabel(&ex, "Techno");
-        const trap = try tagIdByLabel(&ex, "Trap");
+        techno = try tagIdByName(&ex, "Techno");
+        const trap = try tagIdByName(&ex, "Trap");
         try ex.renameTag(techno, "Tekno");
         try ex.renameTag(genre, "Style");
         try testing.expectError(error.DuplicateName, ex.renameTag(trap, "Tekno"));
 
         try ex.addTagsToTrack(.fromInt(1), genre, &.{"Gabber"});
-        fresh = try tagIdByLabel(&ex, "Gabber");
+        fresh = try tagIdByName(&ex, "Gabber");
         try ex.renameTag(fresh, "Hardcore");
-        try testing.expectEqual(techno, try tagIdByLabel(&ex, "Tekno"));
-        try testing.expectEqual(fresh, try tagIdByLabel(&ex, "Hardcore"));
+        try testing.expectEqual(techno, try tagIdByName(&ex, "Tekno"));
+        try testing.expectEqual(fresh, try tagIdByName(&ex, "Hardcore"));
         try ex.save();
     }
     var ex = try device_export.DeviceExport.open(alloc, io, root);
     defer ex.deinit();
-    try testing.expectEqual(techno, try tagIdByLabel(&ex, "Tekno"));
-    try testing.expectEqual(fresh, try tagIdByLabel(&ex, "Hardcore"));
-    try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "Techno"));
+    try testing.expectEqual(techno, try tagIdByName(&ex, "Tekno"));
+    try testing.expectEqual(fresh, try tagIdByName(&ex, "Hardcore"));
+    try testing.expectError(error.TestUnexpectedResult, tagIdByName(&ex, "Techno"));
     const lib = (try ex.openOneLibrary()).?;
     try testing.expectEqualStrings("Style", lib.byId(onelibrary.MyTag, 1).?.name.?);
     try testing.expectEqualStrings("Tekno", lib.byId(onelibrary.MyTag, techno.int()).?.name.?);
@@ -3306,10 +3306,10 @@ test "tags and categories can be removed" {
     {
         var ex = try device_export.DeviceExport.open(alloc, io, tmp_path);
         defer ex.deinit();
-        const warm = try tagIdByLabel(&ex, "Warm");
-        dark = try tagIdByLabel(&ex, "Dark");
-        const high = try tagIdByLabel(&ex, "High");
-        const low = try tagIdByLabel(&ex, "Low");
+        const warm = try tagIdByName(&ex, "Warm");
+        dark = try tagIdByName(&ex, "Dark");
+        const high = try tagIdByName(&ex, "High");
+        const low = try tagIdByName(&ex, "Low");
 
         // A tag leaves every track that carried it.
         try ex.removeTag(warm);
@@ -3319,16 +3319,16 @@ test "tags and categories can be removed" {
         try testing.expectError(error.UnknownTag, ex.removeTag(warm));
         try testing.expectError(error.UnknownTag, ex.renameTag(warm, "x"));
 
-        // Its label is free again, under a new id.
+        // Its name is free again, under a new id.
         try ex.addTagsToTrack(t2, mood, &.{"Warm"});
-        warm_again = try tagIdByLabel(&ex, "Warm");
+        warm_again = try tagIdByName(&ex, "Warm");
         try testing.expect(warm_again != warm);
 
         // A category takes its tags along.
         try ex.removeTag(energy);
         try expectTrackTags(&ex, t1, &.{dark});
         try testing.expectError(error.UnknownTagCategory, ex.addTagsToTrack(t1, energy, &.{"High"}));
-        try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "High"));
+        try testing.expectError(error.TestUnexpectedResult, tagIdByName(&ex, "High"));
 
         // So does one that never saved.
         const unsaved = try ex.getOrCreateTagCategory("Unsaved");
@@ -3389,7 +3389,7 @@ test "OL-only roots remove tags" {
     {
         var ex = try device_export.DeviceExport.open(alloc, io, root);
         defer ex.deinit();
-        trap = try tagIdByLabel(&ex, "Trap");
+        trap = try tagIdByName(&ex, "Trap");
         try ex.addTagsToTrack(track, genre, &.{ "Techno", "Trap" });
         try ex.addTagsToTrack(track, components, &.{"Piano"});
         try ex.save();
@@ -3397,23 +3397,23 @@ test "OL-only roots remove tags" {
     {
         var ex = try device_export.DeviceExport.open(alloc, io, root);
         defer ex.deinit();
-        const techno = try tagIdByLabel(&ex, "Techno");
+        const techno = try tagIdByName(&ex, "Techno");
         try ex.removeTag(techno);
         try ex.removeTag(components);
         try expectTrackTags(&ex, track, &.{trap});
-        try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "Piano"));
+        try testing.expectError(error.TestUnexpectedResult, tagIdByName(&ex, "Piano"));
         try testing.expectError(error.UnknownTag, ex.removeTag(components));
 
         try ex.addTagsToTrack(track, genre, &.{"Gabber"});
-        try ex.removeTag(try tagIdByLabel(&ex, "Gabber"));
+        try ex.removeTag(try tagIdByName(&ex, "Gabber"));
         try expectTrackTags(&ex, track, &.{trap});
         try ex.save();
     }
     var ex = try device_export.DeviceExport.open(alloc, io, root);
     defer ex.deinit();
     try expectTrackTags(&ex, track, &.{trap});
-    try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "Techno"));
-    try testing.expectError(error.TestUnexpectedResult, tagIdByLabel(&ex, "Piano"));
+    try testing.expectError(error.TestUnexpectedResult, tagIdByName(&ex, "Techno"));
+    try testing.expectError(error.TestUnexpectedResult, tagIdByName(&ex, "Piano"));
     var tree = try ex.tags();
     defer tree.deinit();
     try testing.expectEqual(@as(usize, 3), tree.categories.len);
@@ -3616,7 +3616,7 @@ test "tag calls bridge a myTag tree with no exportExt.pdb" {
     // the "Acid House" leaf's dedup both resolve through the bridge —
     // no duplicate leaf, the junction carries the OL row's own id.
     try ex.addTagsToTrack(track, .fromInt(1), &.{"Acid House"});
-    // A label the tree lacks mints past every OL id (the fixture's max
+    // A name the tree lacks mints past every OL id (the fixture's max
     // is Acid House's 4275955888) and mirrors back into the OL side.
     try ex.addTagsToTrack(track, .fromInt(1), &.{"Fresh"});
     try ex.save();
@@ -4367,7 +4367,7 @@ test "playlist and tag mirroring continues an existing OL db" {
     var lib = try onelibrary.Library.load(alloc, db);
     defer lib.deinit();
 
-    // The existing label resolves on both sides: 28 myTag rows stay 28.
+    // The existing name resolves on both sides: 28 myTag rows stay 28.
     try testing.expectEqual(@as(usize, 28), lib.my_tags.len);
     const entries = lib.playlist_contents_by_playlist.get(1).?;
     try testing.expectEqual(@as(usize, 3), entries.len);
@@ -6696,7 +6696,7 @@ test "OL-only roots write tags through the OL db" {
         } else return error.TestUnexpectedResult;
         try testing.expectEqualStrings("Mood", mood.name);
         try testing.expectEqual(@as(usize, 1), mood.tags.len);
-        try testing.expectEqualStrings("Warm", mood.tags[0].label);
+        try testing.expectEqualStrings("Warm", mood.tags[0].name);
 
         const tags = try ex.trackTagIds(alloc, track);
         defer alloc.free(tags);

@@ -174,11 +174,11 @@ const tag_ids = try ex.trackTagIds(alloc, track.id);
 defer alloc.free(tag_ids);
 ```
 
-`renameTag` renames a tag or a category, keeping its id and the tracks that carry it; a tag cannot take a name already used in its category (`DuplicateName`). `removeTagsFromTrack` takes tags off a track again, by the ids `trackTagIds` returns; the tags themselves stay in the tree. `moveTag` reorders a tag within its category, or a category among the categories. `moveTagToCategory` moves a tag under another category at a given position, keeping its id and its tracks; the destination cannot already have a tag of that label (`DuplicateName`). `removeTag` removes a tag from the tree and from every track, or a category with all of its tags.
+`renameTag` renames a tag or a category, keeping its id and the tracks that carry it; a tag cannot take a name already used in its category (`DuplicateName`). `removeTagsFromTrack` takes tags off a track again, by the ids `trackTagIds` returns; the tags themselves stay in the tree. `moveTag` reorders a tag within its category, or a category among the categories. `moveTagToCategory` moves a tag under another category at a given position, keeping its id and its tracks; the destination cannot already have a tag of that name (`DuplicateName`). `removeTag` removes a tag from the tree and from every track, or a category with all of its tags.
 
 Reading tags never makes `save` write `exportExt.pdb`.
 
-When the export carries a OneLibrary db (explained in the next section), tags that exist only in its `myTag` tree get the same recovery as tags recovered from `exportExt.pdb`. That covers an export with no `exportExt.pdb` at all, and one whose `exportExt.pdb` is missing tags the OneLibrary db already has. If a tag exists only in the `myTag` tree, its category is validated, its label is deduped, and it gets a new id minted clear of the tree (a minted id is allocated fresh, past every id the tree already uses). The next `save` also writes these tags into the tag database under their own ids, keeping both stores in the shape Rekordbox writes.
+When the export carries a OneLibrary db (explained in the next section), tags that exist only in its `myTag` tree get the same recovery as tags recovered from `exportExt.pdb`. That covers an export with no `exportExt.pdb` at all, and one whose `exportExt.pdb` is missing tags the OneLibrary db already has. If a tag exists only in the `myTag` tree, its category is validated, its name is deduped, and it gets a new id minted clear of the tree (a minted id is allocated fresh, past every id the tree already uses). The next `save` also writes these tags into the tag database under their own ids, keeping both stores in the shape Rekordbox writes.
 
 ## Play history
 
