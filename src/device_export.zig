@@ -482,7 +482,7 @@ pub const pdb_limit = std.Io.Limit.limited(1 << 26);
 /// [pdb_limit](#rekordlib.device_export.pdb_limit): a same-schema
 /// database larger than this is refused before SQLite reads it,
 /// regardless of how cheaply its rows would materialize.
-pub const ol_db_limit: u64 = 1 << 26;
+pub const ol_db_limit = std.Io.Limit.limited(1 << 26);
 
 /// Size cap when reading one ANLZ sibling — the writer's own, published
 /// for the manual parse path; the largest analysis files run a few
@@ -2364,7 +2364,7 @@ pub const DeviceExport = struct {
                     },
                     else => return err,
                 };
-                if (stat.size > ol_db_limit) return error.LibraryTooLarge;
+                if (stat.size > ol_db_limit.toInt().?) return error.LibraryTooLarge;
 
                 const path = try e.olDbPath();
                 defer e.alloc.free(path);
@@ -5928,15 +5928,15 @@ pub const DeviceExport = struct {
 /// A playlist (leaf of the playlist tree).
 pub const Playlist = struct {
     id: PlaylistNodeId,
-    name: []u8,
+    name: []const u8,
 };
 
 /// A playlist folder, grouping other nodes.
 pub const PlaylistFolder = struct {
     id: PlaylistNodeId,
-    name: []u8,
+    name: []const u8,
     /// Child nodes, in display order.
-    children: std.ArrayList(PlaylistNode),
+    children: []PlaylistNode,
 };
 
 /// Either a playlist folder or a playlist. Nodes are owned by the
@@ -6067,7 +6067,7 @@ fn buildTree(
                 try parent.nodes.append(a, .{ .folder = .{
                     .id = @fromBackingInt(@intCast(folder.id)),
                     .name = folder.name,
-                    .children = done.nodes,
+                    .children = done.nodes.items,
                 } });
             } else {
                 roots = done.nodes;
@@ -6374,7 +6374,7 @@ fn buildTreeOl(
                 try parent.nodes.append(a, .{ .folder = .{
                     .id = @fromBackingInt(@intCast(folder.id)),
                     .name = folder.name,
-                    .children = done.nodes,
+                    .children = done.nodes.items,
                 } });
             } else {
                 roots = done.nodes;
@@ -9133,18 +9133,18 @@ test "playlist tree nests folders in row order" {
     const folder = playlists.roots[1].folder;
     try testing.expectEqual(PlaylistNodeId.fromInt(100), folder.id);
     try testing.expectEqualStrings("Folder", folder.name);
-    try testing.expectEqual(@as(usize, 2), folder.children.items.len);
-    try testing.expectEqual(PlaylistNodeId.fromInt(101), folder.children.items[0].playlist.id);
-    try testing.expectEqualStrings("Leaf B", folder.children.items[0].playlist.name);
-    try testing.expectEqual(PlaylistNodeId.fromInt(102), folder.children.items[1].playlist.id);
-    try testing.expectEqualStrings("Leaf A", folder.children.items[1].playlist.name);
+    try testing.expectEqual(@as(usize, 2), folder.children.len);
+    try testing.expectEqual(PlaylistNodeId.fromInt(101), folder.children[0].playlist.id);
+    try testing.expectEqualStrings("Leaf B", folder.children[0].playlist.name);
+    try testing.expectEqual(PlaylistNodeId.fromInt(102), folder.children[1].playlist.id);
+    try testing.expectEqualStrings("Leaf A", folder.children[1].playlist.name);
 }
 
 fn findFolder(nodes: []const PlaylistNode, id: u32) ?PlaylistFolder {
     for (nodes) |node| switch (node) {
         .folder => |folder| {
             if (folder.id.int() == id) return folder;
-            if (findFolder(folder.children.items, id)) |found| return found;
+            if (findFolder(folder.children, id)) |found| return found;
         },
         .playlist => {},
     };
@@ -9175,8 +9175,8 @@ test "playlist tree orders siblings by sort_order" {
         "6 - BEATIN  1 -",
         "7 - Techno ",
     };
-    try testing.expectEqual(want.len, folder.children.items.len);
-    for (want, folder.children.items) |name, child|
+    try testing.expectEqual(want.len, folder.children.len);
+    for (want, folder.children) |name, child|
         try testing.expectEqualStrings(name, child.playlist.name);
 }
 
@@ -9219,11 +9219,11 @@ test "playlist tree cuts parent-id cycles" {
     try testing.expectEqual(PlaylistNodeId.fromInt(1), playlists.roots[0].playlist.id);
     const root_cycle = playlists.roots[1].folder;
     try testing.expectEqual(PlaylistNodeId.fromInt(0), root_cycle.id);
-    try testing.expectEqual(@as(usize, 2), root_cycle.children.items.len);
-    try testing.expectEqual(PlaylistNodeId.fromInt(1), root_cycle.children.items[0].playlist.id);
-    const inner = root_cycle.children.items[1].folder;
+    try testing.expectEqual(@as(usize, 2), root_cycle.children.len);
+    try testing.expectEqual(PlaylistNodeId.fromInt(1), root_cycle.children[0].playlist.id);
+    const inner = root_cycle.children[1].folder;
     try testing.expectEqual(PlaylistNodeId.fromInt(5), inner.id);
-    try testing.expectEqual(@as(usize, 0), inner.children.items.len);
+    try testing.expectEqual(@as(usize, 0), inner.children.len);
 }
 
 test "playlist tree handles nesting far beyond any call stack" {
@@ -9268,7 +9268,7 @@ test "playlist tree handles nesting far beyond any call stack" {
         switch (node.*) {
             .folder => |folder| {
                 folder_count += 1;
-                for (folder.children.items) |*child| {
+                for (folder.children) |*child| {
                     try nodes.append(alloc, child);
                     try depths.append(alloc, d + 1);
                 }

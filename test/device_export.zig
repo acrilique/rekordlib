@@ -2272,8 +2272,8 @@ test "playlist tree enforces folder vs playlist roles" {
     const saved_folder = &playlists.roots[0].folder;
     try testing.expectEqual(folder, saved_folder.id);
     try testing.expectEqualStrings("Folder", saved_folder.name);
-    try testing.expectEqual(@as(usize, 1), saved_folder.children.items.len);
-    const saved_playlist = &saved_folder.children.items[0].playlist;
+    try testing.expectEqual(@as(usize, 1), saved_folder.children.len);
+    const saved_playlist = &saved_folder.children[0].playlist;
     try testing.expectEqual(playlist, saved_playlist.id);
     try testing.expectEqualStrings("Playlist", saved_playlist.name);
 }
@@ -5028,8 +5028,8 @@ test "OL-only roots round-trip playlists" {
         const saved_folder = &tree.roots[1].folder;
         try testing.expectEqual(folder, saved_folder.id);
         try testing.expectEqualStrings("Folder", saved_folder.name);
-        try testing.expectEqual(@as(usize, 1), saved_folder.children.items.len);
-        const saved_playlist = &saved_folder.children.items[0].playlist;
+        try testing.expectEqual(@as(usize, 1), saved_folder.children.len);
+        const saved_playlist = &saved_folder.children[0].playlist;
         try testing.expectEqual(playlist, saved_playlist.id);
         try testing.expectEqualStrings("Playlist", saved_playlist.name);
     }
@@ -5229,7 +5229,7 @@ test "playlist nodes can be renamed" {
         try ex.renamePlaylistNode(second, "Bee");
         var tree = try ex.playlists();
         defer tree.deinit();
-        try expectChildNames(tree.roots[0].folder.children.items, &.{ "A", "Bee" });
+        try expectChildNames(tree.roots[0].folder.children, &.{ "A", "Bee" });
         try ex.save();
     }
     {
@@ -5254,7 +5254,7 @@ test "playlist nodes can be renamed" {
             var tree = try ex.playlists();
             defer tree.deinit();
             try expectChildNames(tree.roots, &.{"Folder"});
-            try expectChildNames(tree.roots[0].folder.children.items, &.{ "Ay", "Bee" });
+            try expectChildNames(tree.roots[0].folder.children, &.{ "Ay", "Bee" });
         }
         try ex.save();
     }
@@ -5265,14 +5265,14 @@ test "playlist nodes can be renamed" {
     defer tree.deinit();
     try expectChildNames(tree.roots, &.{"Folder"});
     try testing.expectEqual(folder, tree.roots[0].folder.id);
-    try expectChildNames(tree.roots[0].folder.children.items, &.{ "Ay", "Bee" });
-    try testing.expectEqual(first, tree.roots[0].folder.children.items[0].playlist.id);
+    try expectChildNames(tree.roots[0].folder.children, &.{ "Ay", "Bee" });
+    try testing.expectEqual(first, tree.roots[0].folder.children[0].playlist.id);
     try expectPlaylistTracks(&ex, second, &.{track});
     // A node created next still lands after its renamed siblings.
     _ = try ex.createPlaylist("C", folder);
     var tree2 = try ex.playlists();
     defer tree2.deinit();
-    try expectChildNames(tree2.roots[0].folder.children.items, &.{ "Ay", "Bee", "C" });
+    try expectChildNames(tree2.roots[0].folder.children, &.{ "Ay", "Bee", "C" });
 
     if (onelibrary.mode == .off) return;
     const db_path = try tmpOlDbPath(&tmp, alloc);
@@ -5515,7 +5515,7 @@ test "playlist nodes can be moved and reordered" {
         var tree = try ex.playlists();
         defer tree.deinit();
         try expectChildNames(tree.roots, &.{ "Z", "F" });
-        try expectChildNames(tree.roots[1].folder.children.items, &.{ "X", "G", "C", "Y" });
+        try expectChildNames(tree.roots[1].folder.children, &.{ "X", "G", "C", "Y" });
         try ex.save();
     }
     {
@@ -5548,8 +5548,8 @@ test "playlist nodes can be moved and reordered" {
         var tree = try ex.playlists();
         defer tree.deinit();
         try expectChildNames(tree.roots, &.{ "G", "Z" });
-        try expectChildNames(tree.roots[0].folder.children.items, &.{ "F", "Last" });
-        try expectChildNames(tree.roots[0].folder.children.items[0].folder.children.items, &.{ "X", "C", "Y" });
+        try expectChildNames(tree.roots[0].folder.children, &.{ "F", "Last" });
+        try expectChildNames(tree.roots[0].folder.children[0].folder.children, &.{ "X", "C", "Y" });
         try expectPlaylistTracks(&ex, x, &.{track});
         try ex.save();
     }
@@ -5562,8 +5562,8 @@ test "playlist nodes can be moved and reordered" {
     var tree = try ol_only.playlists();
     defer tree.deinit();
     try expectChildNames(tree.roots, &.{ "G", "Z" });
-    try expectChildNames(tree.roots[0].folder.children.items, &.{ "F", "Last" });
-    try expectChildNames(tree.roots[0].folder.children.items[0].folder.children.items, &.{ "X", "C", "Y" });
+    try expectChildNames(tree.roots[0].folder.children, &.{ "F", "Last" });
+    try expectChildNames(tree.roots[0].folder.children[0].folder.children, &.{ "X", "C", "Y" });
 }
 
 test "OL-only roots move playlist nodes" {
@@ -5602,7 +5602,7 @@ test "OL-only roots move playlist nodes" {
         var tree = try ex.playlists();
         defer tree.deinit();
         try expectChildNames(tree.roots, &.{ "Q", "F", "P" });
-        try expectChildNames(tree.roots[1].folder.children.items, &.{ "G", "aaaaa" });
+        try expectChildNames(tree.roots[1].folder.children, &.{ "G", "aaaaa" });
         try ex.save();
     }
     var ex = try device_export.DeviceExport.open(alloc, io, root);
@@ -5610,7 +5610,7 @@ test "OL-only roots move playlist nodes" {
     var tree = try ex.playlists();
     defer tree.deinit();
     try expectChildNames(tree.roots, &.{ "Q", "F", "P" });
-    try expectChildNames(tree.roots[1].folder.children.items, &.{ "G", "aaaaa" });
+    try expectChildNames(tree.roots[1].folder.children, &.{ "G", "aaaaa" });
     try expectPlaylistTracks(&ex, saved, &.{ .fromInt(1), .fromInt(2) });
 }
 
@@ -6808,8 +6808,8 @@ test "OL-only roots read unsaved writes back" {
         var found = false;
         for (tree.roots) |node| switch (node) {
             .folder => |f| if (f.id == folder) {
-                try testing.expectEqual(@as(usize, 1), f.children.items.len);
-                try testing.expectEqual(playlist, f.children.items[0].playlist.id);
+                try testing.expectEqual(@as(usize, 1), f.children.len);
+                try testing.expectEqual(playlist, f.children[0].playlist.id);
                 found = true;
             },
             .playlist => {},
