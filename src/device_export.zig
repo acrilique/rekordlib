@@ -1856,7 +1856,7 @@ pub const DeviceExport = struct {
         e: *DeviceExport,
         alloc: std.mem.Allocator,
         playlist: PlaylistNodeId,
-    ) (WriterStateError || OpenOLError || error{ DatabaseNotFound, UnknownPlaylist, NotAPlaylist })![]TrackId {
+    ) (TrackViewError || error{ UnknownPlaylist, NotAPlaylist })![]TrackId {
         const playlist_id = playlist.int();
         switch (try e.readStore()) {
             .pdb => |db| {
@@ -1963,7 +1963,7 @@ pub const DeviceExport = struct {
         e: *DeviceExport,
         alloc: std.mem.Allocator,
         history: HistoryId,
-    ) (WriterStateError || OpenOLError || error{ DatabaseNotFound, UnknownHistorySession })![]TrackId {
+    ) (TrackViewError || error{UnknownHistorySession})![]TrackId {
         const history_id = history.int();
         switch (try e.readStore()) {
             .pdb => |db| {
