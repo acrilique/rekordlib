@@ -915,12 +915,17 @@ pub const TagError = EditError ||
 /// removals.
 pub const TagEditError = TagError || pdb.Database.RemoveRowError;
 
+/// Error of the methods that take the name of a tag or category to
+/// create: the [TagError](#rekordlib.device_export.TagError) reasons, or
+/// `EmptyName` — the name is empty.
+pub const TagNameError = TagError || error{EmptyName};
+
 /// Error of
 /// [DeviceExport.renameTag](#rekordlib.device_export.DeviceExport.renameTag):
-/// the [TagEditError](#rekordlib.device_export.TagEditError) reasons, or
+/// the [TagEditError](#rekordlib.device_export.TagEditError) reasons,
 /// `DuplicateName` — another tag of the same category, or another
-/// category, already carries the name.
-pub const RenameTagError = TagEditError || error{DuplicateName};
+/// category, already carries the name — or `EmptyName`.
+pub const RenameTagError = TagEditError || error{ DuplicateName, EmptyName };
 
 /// Error of
 /// [DeviceExport.moveTagToCategory](#rekordlib.device_export.DeviceExport.moveTagToCategory):
@@ -4871,8 +4876,8 @@ pub const DeviceExport = struct {
 
     /// The id of the top-level tag category named `name` (e.g. "My
     /// Tags"), creating it in the tag database when no category carries
-    /// that name. Among several categories of one name, the first in
-    /// position order answers. Leaf tags attach under a category
+    /// that name; an empty name is `EmptyName`. Among several categories
+    /// of one name, the first in position order answers. Leaf tags attach under a category
     /// through
     /// [getOrCreateTag](#rekordlib.device_export.DeviceExport.getOrCreateTag)
     /// or
@@ -4884,7 +4889,8 @@ pub const DeviceExport = struct {
     /// an existing category queues no write. When the export carries a
     /// OneLibrary db a new category mirrors into its `myTag` tree under
     /// the same id.
-    pub fn getOrCreateTagCategory(e: *DeviceExport, name: []const u8) TagError!TagId {
+    pub fn getOrCreateTagCategory(e: *DeviceExport, name: []const u8) TagNameError!TagId {
+        if (name.len == 0) return error.EmptyName;
         const state = try e.tagStateMut();
         try e.primeOlStore();
         try e.ensureExtLoaded();
@@ -4921,11 +4927,12 @@ pub const DeviceExport = struct {
     /// category has none of that name. `category` must name a category
     /// this handle knows (see
     /// [addTagsToTrack](#rekordlib.device_export.DeviceExport.addTagsToTrack)),
-    /// else `UnknownTagCategory` (`NotATagCategory` for a tag's id).
-    /// Finding an existing tag queues no
+    /// else `UnknownTagCategory` (`NotATagCategory` for a tag's id); an
+    /// empty name is `EmptyName`. Finding an existing tag queues no
     /// write. When the export carries a OneLibrary db a new tag mirrors
     /// into its `myTag` tree under the same id.
-    pub fn getOrCreateTag(e: *DeviceExport, category: TagId, name: []const u8) TagError!TagId {
+    pub fn getOrCreateTag(e: *DeviceExport, category: TagId, name: []const u8) TagNameError!TagId {
+        if (name.len == 0) return error.EmptyName;
         const category_id = category.int();
         const state = try e.tagStateMut();
         try e.primeOlStore();
@@ -4957,7 +4964,8 @@ pub const DeviceExport = struct {
     }
 
     /// Associates `names` with `track` under `category` in the tag
-    /// database. Empty names are dropped. Duplicates — within this call
+    /// database. An empty name fails the whole call with `EmptyName`,
+    /// before anything changes. Duplicates — within this call
     /// or already existing under the category — collapse to one leaf
     /// row, and a tag the track already carries gains no second
     /// junction, so repeating a call changes nothing. `track_id` must name
@@ -4985,7 +4993,10 @@ pub const DeviceExport = struct {
         track: TrackId,
         category: TagId,
         names: []const []const u8,
-    ) TagError!void {
+    ) TagNameError!void {
+        for (names) |name| {
+            if (name.len == 0) return error.EmptyName;
+        }
         const track_id = track.int();
         const category_id = category.int();
         const state = try e.tagStateMut();
@@ -4996,11 +5007,7 @@ pub const DeviceExport = struct {
         // validated.
         e.ext_dirty = true;
         try e.ensureExtLoaded();
-        const track_known = switch (try e.mutationStore()) {
-            .pdb => state.track_ids.contains(track_id),
-            .ol => |store| (try e.contentRefById(store, track_id)) != null,
-        };
-        if (!track_known) return error.UnknownTrack;
+        if (!try e.trackKnown(state, track_id)) return error.UnknownTrack;
         try checkTagCategory(e, state, category_id);
 
         // Order-preserving dedup: `seen` answers membership, `kept`
@@ -5010,7 +5017,6 @@ pub const DeviceExport = struct {
         var seen = std.StringHashMapUnmanaged(void).empty;
         defer seen.deinit(e.alloc);
         for (names) |name| {
-            if (name.len == 0) continue;
             const gop = try seen.getOrPut(e.alloc, name);
             if (!gop.found_existing) try kept.append(e.alloc, name);
         }
@@ -5042,9 +5048,17 @@ pub const DeviceExport = struct {
         }
     }
 
+    fn trackKnown(e: *DeviceExport, state: *const WriterState, track_id: u32) TagError!bool {
+        return switch (try e.mutationStore()) {
+            .pdb => state.track_ids.contains(track_id),
+            .ol => |store| (try e.contentRefById(store, track_id)) != null,
+        };
+    }
+
     /// Takes `tag_ids` off `track`: every junction joining the track to one
-    /// of them goes, duplicates included; the tags themselves stay. A
-    /// tag the track does not carry, or an id the export does not know,
+    /// of them goes, duplicates included; the tags themselves stay.
+    /// `track` must name an existing track, else `UnknownTrack`. A tag
+    /// the track does not carry, or a tag id the export does not know,
     /// removes nothing. The OneLibrary side follows: a junction that
     /// never saved is dropped, one in the db is deleted at the next
     /// [save](#rekordlib.device_export.DeviceExport.save).
@@ -5054,9 +5068,10 @@ pub const DeviceExport = struct {
         tag_ids: []const TagId,
     ) TagEditError!void {
         const track_id = track.int();
-        _ = try e.tagStateMut();
+        const state = try e.tagStateMut();
         try e.primeOlStore();
         try e.ensureExtLoaded();
+        if (!try e.trackKnown(state, track_id)) return error.UnknownTrack;
 
         if (e.ext_pdb_state == .loaded) {
             const db = &e.ext_pdb_state.loaded;
@@ -5089,8 +5104,10 @@ pub const DeviceExport = struct {
     /// carrying it stay. `tag` must name an existing tag or category,
     /// else `UnknownTag`. A tag cannot take a name another tag of
     /// its category already carries, nor a category the name of another
-    /// category (`DuplicateName`). The OneLibrary `myTag` row follows.
+    /// category (`DuplicateName`), and neither an empty one
+    /// (`EmptyName`). The OneLibrary `myTag` row follows.
     pub fn renameTag(e: *DeviceExport, tag: TagId, name: []const u8) RenameTagError!void {
+        if (name.len == 0) return error.EmptyName;
         const id = tag.int();
         const state = try e.tagStateMut();
         try e.primeOlStore();

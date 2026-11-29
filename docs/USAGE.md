@@ -162,7 +162,7 @@ const category = try ex.getOrCreateTagCategory("Mood");
 try ex.addTagsToTrack(track.id, category, &.{ "Warm-up", "Vocal" });
 ```
 
-`tags` reads the tree back — every category with its tags, unsaved ones included — and `trackTagIds` lists the tags a track carries. `getOrCreateTagCategory` returns the existing category when one already carries the name, so it is safe to call on a reopened export. `getOrCreateTag(category, "Warm-up")` does the same for a single tag and returns its id, so a tag tree can be built before any track carries it. Tagging is idempotent too: adding a tag a track already carries changes nothing.
+`tags` reads the tree back — every category with its tags, unsaved ones included — and `trackTagIds` lists the tags a track carries. `getOrCreateTagCategory` returns the existing category when one already carries the name, so it is safe to call on a reopened export. `getOrCreateTag(category, "Warm-up")` does the same for a single tag and returns its id, so a tag tree can be built before any track carries it. Tagging is idempotent too: adding a tag a track already carries changes nothing. A tag or category cannot have an empty name: these calls and `renameTag` fail with `EmptyName`, and `addTagsToTrack` adds none of its tags when one name is empty.
 
 ```zig
 var tree = try ex.tags();
@@ -174,7 +174,7 @@ const tag_ids = try ex.trackTagIds(alloc, track.id);
 defer alloc.free(tag_ids);
 ```
 
-`renameTag` renames a tag or a category, keeping its id and the tracks that carry it; a tag cannot take a name already used in its category (`DuplicateName`). `removeTagsFromTrack` takes tags off a track again, by the ids `trackTagIds` returns; the tags themselves stay in the tree. `moveTag` reorders a tag within its category, or a category among the categories. `moveTagToCategory` moves a tag under another category at a given position, keeping its id and its tracks; the destination cannot already have a tag of that name (`DuplicateName`). `removeTag` removes a tag from the tree and from every track, or a category with all of its tags.
+`renameTag` renames a tag or a category, keeping its id and the tracks that carry it; a tag cannot take a name already used in its category (`DuplicateName`). `removeTagsFromTrack` takes tags off a track again, by the ids `trackTagIds` returns; the tags themselves stay in the tree, and an id the track does not carry is skipped (an unknown track is `UnknownTrack`). `moveTag` reorders a tag within its category, or a category among the categories. `moveTagToCategory` moves a tag under another category at a given position, keeping its id and its tracks; the destination cannot already have a tag of that name (`DuplicateName`). `removeTag` removes a tag from the tree and from every track, or a category with all of its tags.
 
 Reading tags never makes `save` write `exportExt.pdb`.
 

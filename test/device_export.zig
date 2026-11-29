@@ -2975,6 +2975,7 @@ test "tags can be taken off a track" {
         const vocal = try tagIdByName(&ex, "Vocal");
         const dark = try tagIdByName(&ex, "Dark");
 
+        try testing.expectError(error.UnknownTrack, ex.removeTagsFromTrack(.fromInt(888), &.{warm}));
         try ex.removeTagsFromTrack(t1, &.{ warm, dark, .fromInt(999) });
         try expectTrackTags(&ex, t1, &.{vocal});
         try expectTrackTags(&ex, t2, &.{warm});
@@ -3033,6 +3034,7 @@ test "OL-only roots take tags off a track" {
         try ex.addTagsToTrack(track, category, &.{ "Warm", "Hazy" });
         const hazy = try tagIdByName(&ex, "Hazy");
         const warm = try tagIdByName(&ex, "Warm");
+        try testing.expectError(error.UnknownTrack, ex.removeTagsFromTrack(.fromInt(888_888), &.{hazy}));
         // A junction that never saved.
         try ex.removeTagsFromTrack(track, &.{hazy});
         try expectTrackTags(&ex, track, &.{warm});
@@ -3460,7 +3462,7 @@ test "add tags rejects unknown category" {
     try testing.expectError(error.UnknownTrack, ex.addTagsToTrack(.fromInt(888), .fromInt(999), &.{"x"}));
 }
 
-test "add tags ignores empty labels" {
+test "tag calls reject an empty name" {
     const alloc = testing.allocator;
     const io = testing.io;
 
@@ -3477,17 +3479,22 @@ test "add tags ignores empty labels" {
         .file_path = "/Contents/a.mp3",
     })).id;
 
+    try testing.expectError(error.EmptyName, ex.getOrCreateTagCategory(""));
     const cat = try ex.getOrCreateTagCategory("My Tags");
-    try ex.addTagsToTrack(id, cat, &.{ "", "" });
+    try testing.expectError(error.EmptyName, ex.getOrCreateTag(cat, ""));
+    const warm = try ex.getOrCreateTag(cat, "Warm");
+    try testing.expectError(error.EmptyName, ex.renameTag(warm, ""));
+    try testing.expectError(error.EmptyName, ex.renameTag(cat, ""));
+    // One empty name fails the call before the names ahead of it land.
+    try testing.expectError(error.EmptyName, ex.addTagsToTrack(id, cat, &.{ "Dark", "" }));
     try ex.save();
 
-    // The category write already created the tag database; the all-empty
-    // call added no leaf and no junction to it.
+    try expectTagOrder(&ex, &.{.{ .name = "My Tags", .names = &.{"Warm"} }});
     var ext = try openSavedExtDb(&tmp, io, alloc);
     defer ext.deinit();
     var rows = try collectExtRows(alloc, &ext);
     defer rows.deinit(alloc);
-    try testing.expectEqual(@as(usize, 1), rows.tags.items.len);
+    try testing.expectEqual(@as(usize, 2), rows.tags.items.len);
     try testing.expectEqual(@as(usize, 0), rows.track_tags.items.len);
 }
 
