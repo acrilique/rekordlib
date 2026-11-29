@@ -3335,7 +3335,6 @@ pub const DeviceExport = struct {
     ) RemoveTrackError!void {
         const state = try e.writerState();
         try e.primeOlStore();
-        if (!state.track_ids.contains(id)) return error.UnknownTrack;
         const old = (try e.findTrackRow(id)) orelse return error.UnknownTrack;
         const db = try e.openPdb();
         const old_path = try decodedFilePath(e, old);
@@ -3535,7 +3534,7 @@ pub const DeviceExport = struct {
     /// [pdb.Database.removeRow](#rekordlib.pdb.Database.removeRow) wants.
     fn findTrackRow(e: *DeviceExport, id: u32) WriterStateError!?*pdb.Track {
         const db = try e.openPdb();
-        var it = try db.rowsOf(pdb.Track);
+        var it = (try rowsOfOrEmpty(db, pdb.Track)) orelse return null;
         while (try it.next()) |track| {
             if (track.id == id) return track;
         }
@@ -4261,7 +4260,6 @@ pub const DeviceExport = struct {
             .pdb => |db| {
                 const state = try e.writerState();
                 try e.primeOlStore();
-                if (!state.playlist_nodes.contains(id)) return error.UnknownPlaylist;
                 const old = (try findPlaylistNodeRow(db, id)) orelse return error.UnknownPlaylist;
                 const a = db.arena.allocator();
                 const name_str = try pdb.DeviceSQLString.fromUtf8(a, name);
@@ -4307,7 +4305,6 @@ pub const DeviceExport = struct {
             .pdb => |db| {
                 const state = try e.writerState();
                 try e.primeOlStore();
-                if (!state.playlist_nodes.contains(id)) return error.UnknownPlaylist;
                 const parent_id = ((try findPlaylistNodeRow(db, id)) orelse
                     return error.UnknownPlaylist).parent_id;
 
@@ -4407,11 +4404,10 @@ pub const DeviceExport = struct {
             .pdb => |db| {
                 const state = try e.writerState();
                 try e.primeOlStore();
-                if (!state.playlist_nodes.contains(id)) return error.UnknownPlaylist;
+                const moved = (try findPlaylistNodeRow(db, id)) orelse return error.UnknownPlaylist;
                 if (parent_id != 0) {
                     if (!(state.playlist_nodes.get(parent_id) orelse return error.UnknownPlaylist)) return error.NotAFolder;
                 }
-                const moved = (try findPlaylistNodeRow(db, id)) orelse return error.UnknownPlaylist;
 
                 var siblings = std.ArrayList(*pdb.PlaylistTreeNode).empty;
                 defer siblings.deinit(e.alloc);
@@ -4798,10 +4794,9 @@ pub const DeviceExport = struct {
         const id = history.int();
         switch (try e.mutationStore()) {
             .pdb => |db| {
-                const state = try e.writerState();
                 try e.primeOlStore();
-                if (!state.history_ids.contains(id)) return error.UnknownHistorySession;
-                var it = try db.rowsOf(pdb.HistoryPlaylist);
+                var it = (try rowsOfOrEmpty(db, pdb.HistoryPlaylist)) orelse
+                    return error.UnknownHistorySession;
                 const old = while (try it.next()) |row| {
                     if (row.id == id) break row;
                 } else return error.UnknownHistorySession;
@@ -6137,8 +6132,8 @@ fn getPlaylistsDb(
 
 /// The playlist-tree row of `id`: its boxed payload, the identity
 /// [pdb.Database.removeRow](#rekordlib.pdb.Database.removeRow) wants.
-fn findPlaylistNodeRow(db: *pdb.Database, id: u32) pdb.RowIterError!?*pdb.PlaylistTreeNode {
-    var it = try db.rowsOf(pdb.PlaylistTreeNode);
+fn findPlaylistNodeRow(db: *pdb.Database, id: u32) ScanError!?*pdb.PlaylistTreeNode {
+    var it = (try rowsOfOrEmpty(db, pdb.PlaylistTreeNode)) orelse return null;
     while (try it.next()) |row| {
         if (row.id == id) return row;
     }

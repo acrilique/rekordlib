@@ -4430,6 +4430,76 @@ fn tmpExportPath(tmp: *testing.TmpDir, alloc: std.mem.Allocator) ![]u8 {
     return std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
 }
 
+/// Writes a pdb carrying only the tables of `page_types` as the
+/// `export.pdb` under `tmp`, after `fill` has added its rows.
+fn writeBarePdb(
+    tmp: *testing.TmpDir,
+    page_types: []const pdb.PageType,
+    comptime fill: fn (db: *pdb.Database) anyerror!void,
+) !void {
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var db = try pdb.Database.create(alloc, .plain, page_types);
+    defer db.deinit();
+    try fill(&db);
+    const image = try db.serialize(alloc);
+    defer alloc.free(image);
+    try tmp.dir.createDirPath(io, "PIONEER/rekordbox");
+    try tmp.dir.writeFile(io, .{ .sub_path = "PIONEER/rekordbox/export.pdb", .data = image });
+}
+
+test "a pdb without the entry tables lists a playlist and a session as empty" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeBarePdb(&tmp, &.{ .playlist_tree, .history_playlists }, struct {
+        fn fill(db: *pdb.Database) !void {
+            const a = db.arena.allocator();
+            const node = try a.create(pdb.PlaylistTreeNode);
+            node.* = .{ .id = 5, .name = try pdb.DeviceSQLString.fromUtf8(a, "Bare") };
+            var node_row = pdb.Row{ .playlist_tree_node = node };
+            _ = try db.addRow(&node_row);
+            const session = try a.create(pdb.HistoryPlaylist);
+            session.* = .{ .id = 7, .name = try pdb.DeviceSQLString.fromUtf8(a, "HISTORY 001") };
+            var session_row = pdb.Row{ .history_playlist = session };
+            _ = try db.addRow(&session_row);
+        }
+    }.fill);
+
+    var ex = try device_export.DeviceExport.open(alloc, io, tmp.dir, ".");
+    defer ex.deinit();
+    const tracks = try ex.playlistTrackIds(alloc, .fromInt(5));
+    defer alloc.free(tracks);
+    try testing.expectEqual(0, tracks.len);
+    const played = try ex.historyTrackIds(alloc, .fromInt(7));
+    defer alloc.free(played);
+    try testing.expectEqual(0, played.len);
+}
+
+test "a pdb without a table reports its ids as unknown" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeBarePdb(&tmp, &.{.colors}, struct {
+        fn fill(_: *pdb.Database) !void {}
+    }.fill);
+
+    var ex = try device_export.DeviceExport.open(alloc, io, tmp.dir, ".");
+    defer ex.deinit();
+    try testing.expectError(error.UnknownTrack, ex.updateTrack(.fromInt(1), .{ .title = "x" }));
+    try testing.expectError(error.UnknownTrack, ex.removeTrack(.fromInt(1), .{}));
+    try testing.expectError(error.UnknownPlaylist, ex.renamePlaylistNode(.fromInt(1), "x"));
+    try testing.expectError(error.UnknownPlaylist, ex.removePlaylistNode(.fromInt(1)));
+    try testing.expectError(error.UnknownPlaylist, ex.movePlaylistNode(.fromInt(1), .root, 0));
+    try testing.expectError(error.UnknownHistorySession, ex.renameHistorySession(.fromInt(1), "x"));
+    try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, .fromInt(1)));
+    try testing.expectError(error.UnknownHistorySession, ex.historyTrackIds(alloc, .fromInt(1)));
+}
+
 test "open and create resolve the root against the directory given" {
     const alloc = testing.allocator;
     const io = testing.io;
@@ -5606,6 +5676,8 @@ test "playlist nodes can be moved and reordered" {
         try testing.expectError(error.NotAFolder, ex.movePlaylistNode(z, x, 0));
         try testing.expectError(error.UnknownPlaylist, ex.movePlaylistNode(z, .fromInt(999), 0));
         try testing.expectError(error.UnknownPlaylist, ex.movePlaylistNode(.fromInt(999), .root, 0));
+        // An unknown node is reported before the parent is looked at.
+        try testing.expectError(error.UnknownPlaylist, ex.movePlaylistNode(.fromInt(999), x, 0));
 
         var tree = try ex.playlists();
         defer tree.deinit();
