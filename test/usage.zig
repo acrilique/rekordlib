@@ -280,11 +280,18 @@ test "usage: columns from your own bands" {
         // ...
     };
 
-    const columns = try rekordlib.anlz.buildColumnsFromBands(alloc, &bands);
+    var columns = try rekordlib.anlz.buildColumnsFromBands(alloc, &bands);
     defer columns.deinit(alloc);
     // usage: end
 
-    try testing.expect(columns.detail_mono.len > 0);
+    const detail_len = columns.detail_mono.len;
+    try testing.expect(detail_len > 0);
+    const built = try rekordlib.anlz.buildAnalysis(alloc, .{
+        .sample_rate = 44_100,
+        .sample_count = 44_100,
+    }, &columns);
+    defer built.deinit(alloc);
+    try testing.expectEqual(detail_len, built.detail_mono.?.len);
 }
 
 test "usage: change a playlist's entries" {

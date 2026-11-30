@@ -140,7 +140,7 @@ const bands = [_]rekordlib.anlz.Band{
     // ...
 };
 
-const columns = try rekordlib.anlz.buildColumnsFromBands(alloc, &bands);
+var columns = try rekordlib.anlz.buildColumnsFromBands(alloc, &bands);
 defer columns.deinit(alloc);
 ```
 
