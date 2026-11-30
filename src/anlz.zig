@@ -24,8 +24,17 @@ const bin = @import("bin.zig");
 const util = @import("util.zig");
 const xor = @import("xor.zig");
 
+/// Error of the parsers ([Anlz.parse](#rekordlib.anlz.Anlz.parse),
+/// [parseAnalysis](#rekordlib.anlz.parseAnalysis)): the input ends inside
+/// a section (`UnexpectedEof`), a section's sizes contradict each other
+/// (`InvalidFormat`), a field holds a value its section cannot carry
+/// (`UnexpectedValue`), or an allocation failed.
 pub const ParseError = error{ UnexpectedEof, OutOfMemory, InvalidFormat, UnexpectedValue };
 
+/// Error of the serializers
+/// ([Anlz.serialize](#rekordlib.anlz.Anlz.serialize),
+/// [serializeFile](#rekordlib.anlz.serializeFile)): an allocation failed,
+/// or a count or size does not fit its wire field (`Overflow`).
 pub const WriteError = bin.WriteError || error{Overflow};
 
 /// Narrows `n` to `T`, failing with `Overflow` instead of truncating.
@@ -1348,6 +1357,12 @@ pub const Anlz = struct {
 // Building ANLZ files from scratch
 // ---------------------------------------------------------------------------
 
+/// Error of the builders
+/// ([expandBeatgrid](#rekordlib.anlz.expandBeatgrid),
+/// [buildColumnsFromBands](#rekordlib.anlz.buildColumnsFromBands),
+/// [buildCues](#rekordlib.anlz.buildCues),
+/// [buildAnalysis](#rekordlib.anlz.buildAnalysis)): an allocation
+/// failed, or a cue label is not valid UTF-8.
 pub const BuildError = error{ OutOfMemory, InvalidUtf8 };
 
 /// Detail section columns per second (PWV3/PWV5/PWV7). Pinned by the
@@ -1809,6 +1824,9 @@ pub const AnalysisFiles = struct {
     }
 };
 
+/// Error of [serializeAnalysis](#rekordlib.anlz.serializeAnalysis): the
+/// [WriteError](#rekordlib.anlz.WriteError) reasons, or a file path that
+/// is not valid UTF-8.
 pub const SerializeAnalysisError = WriteError || error{InvalidUtf8};
 
 fn cueListSection(list_type: CueListType, cues: ?[]Cue, entry_header_size: u32) ?Content {
@@ -2560,6 +2578,10 @@ pub fn buildAnalysis(
 // PCM analysis route
 // ---------------------------------------------------------------------------
 
+/// Error of [buildColumnsFromPcm](#rekordlib.anlz.buildColumnsFromPcm):
+/// an allocation failed, or the two channels differ in length — planar
+/// slices of unequal length, or an interleaved buffer with an odd sample
+/// count (`ChannelMismatch`).
 pub const AnalyzeError = error{ OutOfMemory, ChannelMismatch };
 
 /// Raw decoded PCM input: f32 samples in [−1, 1) (NaN/inf are a contract

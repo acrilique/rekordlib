@@ -326,6 +326,8 @@ pub fn artworkFolder(alloc: std.mem.Allocator, id: u32) std.mem.Allocator.Error!
     return std.fmt.allocPrint(alloc, "{d:0>5}", .{id / 20 + 1});
 }
 
+/// The payload type of a `*SETTING.DAT` file of `kind`, one of the
+/// [setting](#rekordlib.setting) structs.
 pub fn SettingPayload(comptime kind: SettingKind) type {
     return switch (kind) {
         .dev_setting => setting.DevSetting,
