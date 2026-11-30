@@ -1,0 +1,9 @@
+[package]
+name = "rekordlib-sys"
+description = "Raw bindings to rekordlib's C API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+links = "rekordlib_c"
+build = "build.rs"

@@ -52,6 +52,10 @@ exe.root_module.addImport("rekordlib", rekordlib.module("rekordlib"));
 
 The `-Donelibrary` values pass through as dependency options, e.g. `b.dependency("rekordlib", .{ .onelibrary = "vendored-sqlcipher" })`.
 
+## Use from C, C++ or Rust
+
+`zig build` also installs a C API: the static library `rekordlib_c` (everything inside, SQLCipher included) and its header `rekordlib.h`. A Rust crate wraps it. See [C_API.md](docs/C_API.md).
+
 ## License
 
 MPL-2.0 License. See [LICENSE](LICENSE) for more information.

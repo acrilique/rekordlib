@@ -76,6 +76,28 @@ jobs:
       - name: Test
         run: zig build test -Donelibrary=${{ matrix.onelibrary }} -Doptimize=ReleaseSafe --summary all
 
+  rust:
+    name: Rust bindings
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bindings/rust
+    steps:
+      - uses: actions/checkout@v5
+      # rekordlib-sys builds the C library with `zig build`.
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      # Holds the Zig cache too: build.rs keeps it under the crate's OUT_DIR.
+      - uses: actions/cache@v4
+        with:
+          path: bindings/rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('build.zig', 'build.zig.zon', 'src/**', 'include/**', 'vendor/**', 'bindings/rust/**') }}
+          restore-keys: rust-${{ runner.os }}-
+      - run: cargo fmt --check
+      - name: Test
+        run: cargo test
+
   docs:
     name: build API docs
     runs-on: ubuntu-latest

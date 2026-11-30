@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["rekordlib-sys", "rekordlib"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+# bindgen declares the C functions in `unsafe extern` blocks.
+rust-version = "1.82"

@@ -1,0 +1,10 @@
+[package]
+name = "rekordlib"
+description = "Read, edit and create Rekordbox device exports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rekordlib-sys = { path = "../rekordlib-sys" }
