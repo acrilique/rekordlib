@@ -125,13 +125,12 @@ test "usage: update a track" {
 }
 
 fn readAndEditAnalysis(
-    alloc: zig_std.mem.Allocator,
     ex: *rekordlib.DeviceExport,
     track: TrackRef,
     reached_end: *bool,
 ) !void {
     // usage: begin
-    var parsed = (try ex.trackAnalysis(alloc, track.id)) orelse return; // null: no analysis
+    var parsed = (try ex.trackAnalysis(track.id)) orelse return; // null: no analysis
     defer parsed.deinit();
     const analysis = &parsed.analysis;
 
@@ -164,10 +163,10 @@ test "usage: read and edit a track's analysis" {
     const track = try trackRef(&ex, "Some track");
 
     var reached_end = false;
-    try readAndEditAnalysis(alloc, &ex, track, &reached_end);
+    try readAndEditAnalysis(&ex, track, &reached_end);
     try testing.expect(reached_end);
 
-    var after = (try ex.trackAnalysis(alloc, track.id)).?;
+    var after = (try ex.trackAnalysis(track.id)).?;
     defer after.deinit();
     try testing.expectEqual(1, after.analysis.hot_cues.?.len);
     const memory = after.analysis.memory_cues.?;
@@ -266,7 +265,7 @@ test "usage: create an export" {
     var rec = (try ex.trackByPath(some_path)).?;
     defer rec.deinit();
     try testing.expectEqualStrings("Some artist", rec.view.artist);
-    var analysis = (try ex.trackAnalysis(alloc, rec.view.id)).?;
+    var analysis = (try ex.trackAnalysis(rec.view.id)).?;
     defer analysis.deinit();
     try testing.expectEqual(1, analysis.analysis.hot_cues.?.len);
 }
@@ -524,7 +523,7 @@ test "usage: read and write the inner files directly" {
 
     var ex = try rekordlib.DeviceExport.open(alloc, io, zig_std.Io.Dir.cwd(), root);
     defer ex.deinit();
-    var after = (try ex.trackAnalysis(alloc, (try trackRef(&ex, "Some track")).id)).?;
+    var after = (try ex.trackAnalysis((try trackRef(&ex, "Some track")).id)).?;
     defer after.deinit();
     try testing.expectEqual(0, after.analysis.hot_cues.?.len);
 }

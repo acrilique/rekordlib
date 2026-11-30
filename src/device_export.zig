@@ -2277,15 +2277,11 @@ pub const DeviceExport = struct {
     /// leave it: one queued by
     /// [addTrack](#rekordlib.device_export.DeviceExport.addTrack) or by
     /// an `analysis` patch stands in for the files, and a renamed track's
-    /// files are read where they still are. The result is allocated from
-    /// `alloc` and freed by its `deinit`. Edited or not, it can go back
+    /// files are read where they still are. Its `deinit` frees the result.
+    /// Edited or not, it can go back
     /// through [TrackPatch](#rekordlib.device_export.TrackPatch).`analysis`,
     /// which then keeps every section the files carried.
-    pub fn trackAnalysis(
-        e: *DeviceExport,
-        alloc: std.mem.Allocator,
-        id: TrackId,
-    ) TrackAnalysisError!?anlz.ParsedAnalysis {
+    pub fn trackAnalysis(e: *DeviceExport, id: TrackId) TrackAnalysisError!?anlz.ParsedAnalysis {
         var record = (try e.trackById(id)) orelse return error.UnknownTrack;
         defer record.deinit();
         const path = record.view.file_path;
@@ -2328,7 +2324,7 @@ pub const DeviceExport = struct {
             image.* = owned.*;
         }
         if (images[0] == null and images[1] == null and images[2] == null) return null;
-        return try anlz.parseAnalysis(alloc, .{ .dat = images[0], .ext = images[1], .two_ex = images[2] });
+        return try anlz.parseAnalysis(e.alloc, .{ .dat = images[0], .ext = images[1], .two_ex = images[2] });
     }
 
     /// The export's OneLibrary db (`exportLibrary.db`, carried by newer

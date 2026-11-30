@@ -1094,7 +1094,7 @@ pub export fn rl_export_track_analysis(e: ?*Export, id: u32, out: ?*?*Analysis) 
     const o = out orelse return invalid("out is NULL");
     o.* = null;
     const x = e orelse return invalid("export is NULL");
-    var parsed = (x.inner.trackAnalysis(gpa, .fromInt(id)) catch |err| return fail(x, err)) orelse
+    var parsed = (x.inner.trackAnalysis(.fromInt(id)) catch |err| return fail(x, err)) orelse
         return .ok;
     o.* = Analysis.create(parsed.analysis, parsed) catch |err| {
         parsed.deinit();

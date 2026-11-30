@@ -6342,7 +6342,7 @@ test "a track's analysis patched back unchanged leaves its files byte-identical"
 
         var rec = (try ex.trackByPath(track.audio_path)).?;
         defer rec.deinit();
-        var parsed = (try ex.trackAnalysis(alloc, rec.view.id)).?;
+        var parsed = (try ex.trackAnalysis(rec.view.id)).?;
         defer parsed.deinit();
         try testing.expect(parsed.analysis.beats.len > 0);
         try testing.expect(parsed.analysis.vbr != null);
@@ -6376,7 +6376,7 @@ test "an edited analysis keeps the sections it did not touch" {
     defer ex.deinit();
     var rec = (try ex.trackByPath(path)).?;
     defer rec.deinit();
-    var parsed = (try ex.trackAnalysis(alloc, rec.view.id)).?;
+    var parsed = (try ex.trackAnalysis(rec.view.id)).?;
     defer parsed.deinit();
 
     // One more memory cue, allocated from the result's own arena.
@@ -6418,8 +6418,8 @@ test "trackAnalysis tells an unknown track from one without analysis" {
     var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), root, .{});
     defer ex.deinit();
     const bare = try ex.addTrack(.{ .title = "bare", .file_path = "/Contents/bare.mp3" });
-    try testing.expect((try ex.trackAnalysis(alloc, bare.id)) == null);
-    try testing.expectError(error.UnknownTrack, ex.trackAnalysis(alloc, .fromInt(bare.id.int() + 100)));
+    try testing.expect((try ex.trackAnalysis(bare.id)) == null);
+    try testing.expectError(error.UnknownTrack, ex.trackAnalysis(.fromInt(bare.id.int() + 100)));
 
     // A queued analysis is readable before the save that writes it, and
     // from the files after.
@@ -6432,7 +6432,7 @@ test "trackAnalysis tells an unknown track from one without analysis" {
         .analysis = &input,
     });
     for (0..2) |round| {
-        var parsed = (try ex.trackAnalysis(alloc, analysed.id)).?;
+        var parsed = (try ex.trackAnalysis(analysed.id)).?;
         defer parsed.deinit();
         try testing.expectEqualSlices(anlz.Beat, &beats, parsed.analysis.beats);
         try testing.expectEqualSlices(anlz.Waveform3BandColumn, &band3_preview, parsed.analysis.band3_preview.?);
@@ -6440,7 +6440,7 @@ test "trackAnalysis tells an unknown track from one without analysis" {
         try testing.expect(parsed.analysis.detail_mono == null);
         if (round == 0) try ex.save();
     }
-    try testing.expect((try ex.trackAnalysis(alloc, bare.id)) == null);
+    try testing.expect((try ex.trackAnalysis(bare.id)) == null);
 }
 
 test "trackAnalysis follows an unsaved rename and an unsaved re-analysis" {
@@ -6465,7 +6465,7 @@ test "trackAnalysis follows an unsaved rename and an unsaved re-analysis" {
         var rec = (try ex.trackByPath(old_path)).?;
         defer rec.deinit();
         const id = rec.view.id;
-        var original = (try ex.trackAnalysis(alloc, id)).?;
+        var original = (try ex.trackAnalysis(id)).?;
         defer original.deinit();
 
         switch (order) {
@@ -6483,7 +6483,7 @@ test "trackAnalysis follows an unsaved rename and an unsaved re-analysis" {
 
         // Before the save and after it, the same answer.
         for (0..2) |round| {
-            var parsed = (try ex.trackAnalysis(alloc, id)).?;
+            var parsed = (try ex.trackAnalysis(id)).?;
             defer parsed.deinit();
             if (order == .rename_only) {
                 // The files have not moved yet; they are still the track's.
@@ -6524,11 +6524,11 @@ test "OL-only roots read a track's analysis" {
         .file_path = "/Contents/analysed.mp3",
         .analysis = &input,
     });
-    try testing.expectError(error.UnknownTrack, ex.trackAnalysis(alloc, .fromInt(added.id.int() + 1000)));
+    try testing.expectError(error.UnknownTrack, ex.trackAnalysis(.fromInt(added.id.int() + 1000)));
 
     // Queued, saved, renamed and not saved yet, then saved again.
     for (0..4) |round| {
-        var parsed = (try ex.trackAnalysis(alloc, added.id)).?;
+        var parsed = (try ex.trackAnalysis(added.id)).?;
         defer parsed.deinit();
         try testing.expectEqualSlices(anlz.Beat, &beats, parsed.analysis.beats);
         try testing.expectEqualSlices(anlz.WaveformPreviewColumn, &detail, parsed.analysis.detail_mono.?);
@@ -6560,7 +6560,7 @@ test "trackAnalysis reads the siblings a track has" {
     defer ex.deinit();
     var rec = (try ex.trackByPath(path)).?;
     defer rec.deinit();
-    var parsed = (try ex.trackAnalysis(alloc, rec.view.id)).?;
+    var parsed = (try ex.trackAnalysis(rec.view.id)).?;
     defer parsed.deinit();
     try testing.expect(parsed.analysis.beats.len > 0);
     try testing.expectEqual(@as(usize, 2), parsed.analysis.hot_cues.?.len);
@@ -6572,7 +6572,7 @@ test "trackAnalysis reads the siblings a track has" {
     const dat = try anlzSubPath(alloc, path, "ANLZ0000.DAT");
     defer alloc.free(dat);
     try tmp.dir.writeFile(io, .{ .sub_path = dat, .data = "not an analysis file" });
-    try testing.expectError(error.InvalidFormat, ex.trackAnalysis(alloc, rec.view.id));
+    try testing.expectError(error.InvalidFormat, ex.trackAnalysis(rec.view.id));
 }
 
 test "an analysis patch supersedes a rename's relocation in any order" {

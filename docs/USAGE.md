@@ -34,7 +34,7 @@ Re-analysing goes through the patch too: a non-null `analysis` (built like the o
 To read a track's analysis, or to change part of it and keep the rest, use `trackAnalysis`. It reads the three ANLZ siblings into one `Analysis`, and what it returns can go straight back through the patch:
 
 ```zig
-var parsed = (try ex.trackAnalysis(alloc, track.id)) orelse return; // null: no analysis
+var parsed = (try ex.trackAnalysis(track.id)) orelse return; // null: no analysis
 defer parsed.deinit();
 const analysis = &parsed.analysis;
 
