@@ -966,6 +966,40 @@ pub const TrackAnalysisError =
     anlz.ParseError ||
     error{UnknownTrack};
 
+/// Error of
+/// [DeviceExport.playlists](#rekordlib.device_export.DeviceExport.playlists):
+/// opening or parsing the export's databases, the tree walk, or
+/// `DatabaseNotFound` (see
+/// [TrackViewError](#rekordlib.device_export.TrackViewError)).
+pub const PlaylistReadError = OpenPdbError || PlaylistTreeError || OpenOLError || error{DatabaseNotFound};
+
+/// Error of
+/// [DeviceExport.playlistTrackIds](#rekordlib.device_export.DeviceExport.playlistTrackIds):
+/// the [TrackViewError](#rekordlib.device_export.TrackViewError)
+/// reasons, or an id that does not fit — `UnknownPlaylist` names no
+/// playlist node, `NotAPlaylist` names a folder.
+pub const PlaylistTracksError = TrackViewError || error{ UnknownPlaylist, NotAPlaylist };
+
+/// Error of
+/// [DeviceExport.historySessions](#rekordlib.device_export.DeviceExport.historySessions):
+/// opening or parsing the export's databases, walking the session rows,
+/// or `DatabaseNotFound` (see
+/// [TrackViewError](#rekordlib.device_export.TrackViewError)).
+pub const HistoryReadError = OpenPdbError || HistoryListError || OpenOLError || error{DatabaseNotFound};
+
+/// Error of
+/// [DeviceExport.historyTrackIds](#rekordlib.device_export.DeviceExport.historyTrackIds):
+/// the [TrackViewError](#rekordlib.device_export.TrackViewError)
+/// reasons, or `UnknownHistorySession` — the id names no session.
+pub const HistoryTracksError = TrackViewError || error{UnknownHistorySession};
+
+/// Error of
+/// [DeviceExport.trackTagIds](#rekordlib.device_export.DeviceExport.trackTagIds):
+/// the [TagReadError](#rekordlib.device_export.TagReadError) reasons,
+/// the read of `exportLibrary.db`, or `UnknownTrack` — the id names no
+/// track.
+pub const TrackTagsError = TagReadError || OpenOLError || error{UnknownTrack};
+
 /// The read-side counterpart of [TrackInput](#rekordlib.device_export.TrackInput):
 /// one pdb [Track](#rekordlib.pdb.Track) row — its foreign keys resolved
 /// to names — overlaid with the OL `content` row joined by file path,
@@ -1802,9 +1836,7 @@ pub const DeviceExport = struct {
     /// caller owns the tree;
     /// [deinit](#rekordlib.device_export.PlaylistTree.deinit) frees
     /// all of it.
-    pub fn playlists(
-        e: *DeviceExport,
-    ) (OpenPdbError || PlaylistTreeError || OpenOLError || error{DatabaseNotFound})!PlaylistTree {
+    pub fn playlists(e: *DeviceExport) PlaylistReadError!PlaylistTree {
         return switch (try e.readStore()) {
             .pdb => |db| try getPlaylistsDb(e.alloc, db),
             .ol => |lib| try olPlaylistTree(e.alloc, lib.playlists, e.pendingOl()),
@@ -1857,7 +1889,7 @@ pub const DeviceExport = struct {
         e: *DeviceExport,
         alloc: std.mem.Allocator,
         playlist: PlaylistNodeId,
-    ) (TrackViewError || error{ UnknownPlaylist, NotAPlaylist })![]TrackId {
+    ) PlaylistTracksError![]TrackId {
         const playlist_id = playlist.int();
         switch (try e.readStore()) {
             .pdb => |db| {
@@ -1948,9 +1980,7 @@ pub const DeviceExport = struct {
     /// created in — or, on an OL-only export, in the `sequenceNo` order
     /// of its `history` rows. The caller owns the list.
     /// Entries come through [historyTrackIds](#rekordlib.device_export.DeviceExport.historyTrackIds).
-    pub fn historySessions(
-        e: *DeviceExport,
-    ) (OpenPdbError || PlaylistTreeError || OpenOLError || error{DatabaseNotFound})!HistoryList {
+    pub fn historySessions(e: *DeviceExport) HistoryReadError!HistoryList {
         return switch (try e.readStore()) {
             .pdb => |db| try getHistoryPlaylistsDb(e.alloc, db),
             .ol => |lib| try olHistoryList(e.alloc, lib.histories, e.pendingOl()),
@@ -1964,7 +1994,7 @@ pub const DeviceExport = struct {
         e: *DeviceExport,
         alloc: std.mem.Allocator,
         history: HistoryId,
-    ) (TrackViewError || error{UnknownHistorySession})![]TrackId {
+    ) HistoryTracksError![]TrackId {
         const history_id = history.int();
         switch (try e.readStore()) {
             .pdb => |db| {
@@ -2102,7 +2132,7 @@ pub const DeviceExport = struct {
         e: *DeviceExport,
         alloc: std.mem.Allocator,
         track: TrackId,
-    ) (TagReadError || OpenOLError || error{UnknownTrack})![]TagId {
+    ) TrackTagsError![]TagId {
         const track_id = track.int();
         var ids = std.ArrayList(TagId).empty;
         defer ids.deinit(alloc);
@@ -6238,12 +6268,15 @@ fn olSiblingBefore(_: void, a: *const onelibrary.Playlist, b: *const onelibrary.
     return a.sequenceNo.? < b.sequenceNo.?;
 }
 
+/// Error of the history-session walk.
+const HistoryListError = pdb.RowIterError || error{OutOfMemory};
+
 /// The pdb body of [historySessions](#rekordlib.device_export.DeviceExport.historySessions). A name
 /// with an invalid encoding reads as empty.
 fn getHistoryPlaylistsDb(
     alloc: std.mem.Allocator,
     db: *const pdb.Database,
-) PlaylistTreeError!HistoryList {
+) HistoryListError!HistoryList {
     const arena = try alloc.create(std.heap.ArenaAllocator);
     errdefer alloc.destroy(arena);
     arena.* = std.heap.ArenaAllocator.init(alloc);
@@ -8596,11 +8629,12 @@ const WriterState = struct {
 /// Error of the writer-state scans: walking a table's page chain hit
 /// structural corruption (a missing, raw, mis-typed, or looping page),
 /// an allocation failed, or a row carried an id that exhausts its space
-/// (see `IdMint`). A table the
-/// database doesn't carry is not an error —
-/// `rowsOfOrEmpty` resolves
-/// tables up front and scans them as empty; `NoTable` is only in the
-/// set because the row iterators share one.
+/// (see `IdMint`). A table the database doesn't carry is not an error
+/// to the scans — `rowsOfOrEmpty` resolves tables up front and scans
+/// them as empty. `NoTable` is in the set for the track reads, which
+/// share it through
+/// [TrackViewError](#rekordlib.device_export.TrackViewError): a
+/// database without a tracks table fails them with it.
 pub const ScanError = error{
     OutOfMemory,
     NoTable,
