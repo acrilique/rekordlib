@@ -1263,8 +1263,9 @@ pub export fn rl_analysis_beats(analysis: ?*Analysis, out: ?*?[*]const Beat, out
     n.* = 0;
     const a = analysis orelse return invalid("analysis is NULL");
     if (a.beats == null) {
-        const beats = a.cache.allocator().alloc(Beat, a.analysis.beats.len) catch |err| return fail(null, err);
-        for (beats, a.analysis.beats) |*dst, src| {
+        const grid = a.analysis.beats orelse &.{};
+        const beats = a.cache.allocator().alloc(Beat, grid.len) catch |err| return fail(null, err);
+        for (beats, grid) |*dst, src| {
             dst.* = .{ .time_ms = src.time, .tempo_centi_bpm = src.tempo, .beat_number = src.beat_number };
         }
         a.beats = beats;
@@ -1348,8 +1349,8 @@ fn waveformBytes(
 ) error{OutOfMemory}!?[]const u8 {
     switch (kind) {
         // One-byte packed columns are their wire bytes already.
-        .preview_mono => return if (analysis.preview_mono.len == 0) null else @ptrCast(analysis.preview_mono),
-        .tiny_preview => return if (analysis.tiny_preview.len == 0) null else @ptrCast(analysis.tiny_preview),
+        .preview_mono => return if (analysis.preview_mono) |columns| @ptrCast(columns) else null,
+        .tiny_preview => return if (analysis.tiny_preview) |columns| @ptrCast(columns) else null,
         .detail_mono => return if (analysis.detail_mono) |columns| @ptrCast(columns) else null,
         .color_preview => {
             const columns = analysis.color_preview orelse return null;

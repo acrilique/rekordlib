@@ -6472,7 +6472,7 @@ test "a track's analysis patched back unchanged leaves its files byte-identical"
         defer rec.deinit();
         var parsed = (try ex.trackAnalysis(rec.view.id)).?;
         defer parsed.deinit();
-        try testing.expect(parsed.analysis.beats.len > 0);
+        try testing.expect(parsed.analysis.beats.?.len > 0);
         try testing.expect(parsed.analysis.vbr != null);
         try testing.expect(parsed.analysis.detail_mono != null);
         try testing.expect(parsed.analysis.band3_detail != null);
@@ -6562,7 +6562,7 @@ test "trackAnalysis tells an unknown track from one without analysis" {
     for (0..2) |round| {
         var parsed = (try ex.trackAnalysis(analysed.id)).?;
         defer parsed.deinit();
-        try testing.expectEqualSlices(anlz.Beat, &beats, parsed.analysis.beats);
+        try testing.expectEqualSlices(anlz.Beat, &beats, parsed.analysis.beats.?);
         try testing.expectEqualSlices(anlz.Waveform3BandColumn, &band3_preview, parsed.analysis.band3_preview.?);
         // The analysis carries no `.EXT`.
         try testing.expect(parsed.analysis.detail_mono == null);
@@ -6615,12 +6615,12 @@ test "trackAnalysis follows an unsaved rename and an unsaved re-analysis" {
             defer parsed.deinit();
             if (order == .rename_only) {
                 // The files have not moved yet; they are still the track's.
-                try testing.expectEqualSlices(anlz.Beat, original.analysis.beats, parsed.analysis.beats);
+                try testing.expectEqualSlices(anlz.Beat, original.analysis.beats.?, parsed.analysis.beats.?);
                 try testing.expectEqual(original.analysis.detail_mono.?.len, parsed.analysis.detail_mono.?.len);
                 try testing.expectEqual(original.analysis.band3_detail.?.len, parsed.analysis.band3_detail.?.len);
             } else {
                 // The replacement only: nothing of the files it supersedes.
-                try testing.expectEqualSlices(anlz.Beat, &beats, parsed.analysis.beats);
+                try testing.expectEqualSlices(anlz.Beat, &beats, parsed.analysis.beats.?);
                 try testing.expect(parsed.analysis.vbr == null);
                 try testing.expect(parsed.analysis.detail_mono == null);
                 try testing.expect(parsed.analysis.band3_detail == null);
@@ -6658,7 +6658,7 @@ test "OL-only roots read a track's analysis" {
     for (0..4) |round| {
         var parsed = (try ex.trackAnalysis(added.id)).?;
         defer parsed.deinit();
-        try testing.expectEqualSlices(anlz.Beat, &beats, parsed.analysis.beats);
+        try testing.expectEqualSlices(anlz.Beat, &beats, parsed.analysis.beats.?);
         try testing.expectEqualSlices(anlz.WaveformPreviewColumn, &detail, parsed.analysis.detail_mono.?);
         try testing.expect(parsed.analysis.band3_detail == null);
         switch (round) {
@@ -6690,7 +6690,7 @@ test "trackAnalysis reads the siblings a track has" {
     defer rec.deinit();
     var parsed = (try ex.trackAnalysis(rec.view.id)).?;
     defer parsed.deinit();
-    try testing.expect(parsed.analysis.beats.len > 0);
+    try testing.expect(parsed.analysis.beats.?.len > 0);
     try testing.expectEqual(@as(usize, 2), parsed.analysis.hot_cues.?.len);
     try testing.expect(parsed.analysis.color_detail != null);
     try testing.expect(parsed.analysis.band3_detail == null);

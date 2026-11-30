@@ -1249,7 +1249,7 @@ test "built anlz input assembles consistently" {
         .cues = &.{.{ .hot_cue = 1, .sample_offset = @floatFromInt(sr), .label = "x" }},
     }, &columns);
     defer input.deinit(alloc);
-    try testing.expect(input.beats.len > 0);
+    try testing.expect(input.beats.?.len > 0);
     try testing.expectEqual(@as(usize, 1), input.hot_cues.?.len);
     try testing.expectEqual(@as(usize, 1), input.memory_cues.?.len);
     try testing.expectEqual(@as(u32, 0), input.memory_cues.?[0].time);
@@ -1260,8 +1260,8 @@ test "built anlz input assembles consistently" {
     try testing.expectEqual(@as(usize, 150), input.detail_mono.?.len);
     try testing.expectEqual(@as(usize, 150), input.color_detail.?.len);
     try testing.expectEqual(@as(usize, 150), input.band3_detail.?.len);
-    try testing.expectEqual(anlz.mono_preview_columns, input.preview_mono.len);
-    try testing.expectEqual(anlz.tiny_preview_columns, input.tiny_preview.len);
+    try testing.expectEqual(anlz.mono_preview_columns, input.preview_mono.?.len);
+    try testing.expectEqual(anlz.tiny_preview_columns, input.tiny_preview.?.len);
     try testing.expectEqual(anlz.color_preview_columns, input.color_preview.?.len);
     try testing.expectEqual(anlz.color_preview_columns, input.band3_preview.?.len);
 }
@@ -1311,7 +1311,7 @@ test "built anlz input serializes and re-parses" {
         .cue_list,
     }, dat_parsed.sections);
     try testing.expectEqualSlices(u8, track_path.raw, dat_parsed.findSection(.path).?.path.raw);
-    try testing.expectEqualSlices(anlz.Beat, input.beats, dat_parsed.findSection(.beat_grid).?.beats);
+    try testing.expectEqualSlices(anlz.Beat, input.beats.?, dat_parsed.findSection(.beat_grid).?.beats);
     const dat_hot = dat_parsed.sections[4].cue_list;
     try testing.expectEqual(anlz.CueListType.hot_cues, dat_hot.list_type);
     try testing.expectEqual(@as(u32, 0xFFFF_FFFF), dat_hot.memory_count);
@@ -1578,7 +1578,7 @@ test "a parsed analysis rebuilds the fixture files byte for byte" {
         try testing.expectEqual(@as(usize, 0), analysis.dat_other.len);
         try testing.expectEqual(@as(usize, 0), analysis.ext_other.len);
         try testing.expectEqual(@as(usize, 0), analysis.two_ex_other.len);
-        try testing.expect(analysis.beats.len > 0);
+        try testing.expect(analysis.beats.?.len > 0);
         try testing.expect(analysis.hot_cues != null);
         try testing.expect(analysis.memory_cues != null);
         try testing.expect(analysis.hot_cues_in_ext != null);
@@ -1635,7 +1635,7 @@ test "a parsed analysis reads the fixture's cues and phrases" {
     defer demo.deinit();
     try testing.expect(demo.analysis.song_structure.?.data.phrases.len > 0);
     // No `.DAT` was passed.
-    try testing.expectEqual(@as(usize, 0), demo.analysis.beats.len);
+    try testing.expect(demo.analysis.beats == null);
     try testing.expect(demo.analysis.hot_cues == null);
     try testing.expect(demo.analysis.vbr == null);
 }
@@ -1691,24 +1691,21 @@ test "a .DAT section the fields cannot reproduce is kept verbatim" {
         .{ .vbr = .{ .data = "second" } }, // 1: a second PVBR
         .{ .beat_grid = .{ .unknown1 = 7, .beats = &odd_beats } }, // 2: unknown1
         .{ .beat_grid = .{ .unknown2 = 7, .beats = &odd_beats2 } }, // 3: unknown2
-        .{ .beat_grid = .{} }, // 4: empty
         .{ .beat_grid = .{ .beats = &beats } },
-        .{ .beat_grid = .{ .beats = &late_beats } }, // 5: a second grid
-        .{ .waveform_preview = .{} }, // 6: empty
-        .{ .waveform_preview = .{ .unknown = 9, .data = &mono2 } }, // 7: unknown
+        .{ .beat_grid = .{ .beats = &late_beats } }, // 4: a second grid
+        .{ .waveform_preview = .{ .unknown = 9, .data = &mono2 } }, // 5: unknown
         .{ .waveform_preview = .{ .data = &mono } },
-        .{ .waveform_preview = .{ .data = &mono2 } }, // 8: a second preview
-        .{ .tiny_waveform_preview = .{} }, // 9: empty
-        .{ .tiny_waveform_preview = .{ .unknown = 9, .data = &tiny2 } }, // 10: unknown
+        .{ .waveform_preview = .{ .data = &mono2 } }, // 6: a second preview
+        .{ .tiny_waveform_preview = .{ .unknown = 9, .data = &tiny2 } }, // 7: unknown
         .{ .tiny_waveform_preview = .{ .data = &tiny } },
-        .{ .tiny_waveform_preview = .{ .data = &tiny2 } }, // 11: a second one
-        .{ .cue_list = .{ .list_type = .hot_cues, .unknown = 5, .cues = &hot2 } }, // 12: unknown
-        .{ .cue_list = .{ .list_type = odd_type, .cues = &hot2 } }, // 13: neither type
+        .{ .tiny_waveform_preview = .{ .data = &tiny2 } }, // 8: a second one
+        .{ .cue_list = .{ .list_type = .hot_cues, .unknown = 5, .cues = &hot2 } }, // 9: unknown
+        .{ .cue_list = .{ .list_type = odd_type, .cues = &hot2 } }, // 10: neither type
         .{ .cue_list = .{ .list_type = .hot_cues, .cues = &hot, .entry_header_size = 28 } },
-        .{ .cue_list = .{ .list_type = .hot_cues, .cues = &hot2, .entry_header_size = 28 } }, // 14: a second hot list
-        .{ .cue_list = .{ .list_type = .memory_cues, .cues = &memory2 } }, // 15: 16-byte entry headers
+        .{ .cue_list = .{ .list_type = .hot_cues, .cues = &hot2, .entry_header_size = 28 } }, // 11: a second hot list
+        .{ .cue_list = .{ .list_type = .memory_cues, .cues = &memory2 } }, // 12: 16-byte entry headers
         .{ .cue_list = .{ .list_type = .memory_cues, .cues = &memory, .entry_header_size = 28 } },
-        .{ .waveform_detail = .{} }, // 16: an `.EXT` section
+        .{ .waveform_detail = .{} }, // 13: an `.EXT` section
     };
     var parsed: anlz.ParsedAnalysis = undefined;
     var back = try reparseThroughAnalysis(alloc, .dat, &sections, &parsed);
@@ -1717,9 +1714,9 @@ test "a .DAT section the fields cannot reproduce is kept verbatim" {
     const analysis = &parsed.analysis;
 
     try testing.expectEqualStrings("first", analysis.vbr.?.data);
-    try testing.expectEqualSlices(anlz.Beat, &beats, analysis.beats);
-    try testing.expectEqualSlices(anlz.WaveformPreviewColumn, &mono, analysis.preview_mono);
-    try testing.expectEqualSlices(anlz.TinyWaveformPreviewColumn, &tiny, analysis.tiny_preview);
+    try testing.expectEqualSlices(anlz.Beat, &beats, analysis.beats.?);
+    try testing.expectEqualSlices(anlz.WaveformPreviewColumn, &mono, analysis.preview_mono.?);
+    try testing.expectEqualSlices(anlz.TinyWaveformPreviewColumn, &tiny, analysis.tiny_preview.?);
     try testing.expectEqualSlices(anlz.Cue, &hot, analysis.hot_cues.?);
     try testing.expectEqualSlices(anlz.Cue, &memory, analysis.memory_cues.?);
     try testing.expectEqual(@as(u32, 28), analysis.cue_entry_header_size);
@@ -1731,11 +1728,8 @@ test "a .DAT section the fields cannot reproduce is kept verbatim" {
         .beat_grid,
         .beat_grid,
         .beat_grid,
-        .beat_grid,
         .waveform_preview,
         .waveform_preview,
-        .waveform_preview,
-        .tiny_waveform_preview,
         .tiny_waveform_preview,
         .tiny_waveform_preview,
         .cue_list,
@@ -1748,27 +1742,81 @@ test "a .DAT section the fields cannot reproduce is kept verbatim" {
     try testing.expectEqualStrings("second", other[1].vbr.data);
     try testing.expectEqual(@as(u32, 7), other[2].beat_grid.unknown1);
     try testing.expectEqual(@as(u32, 7), other[3].beat_grid.unknown2);
-    try testing.expectEqual(@as(usize, 0), other[4].beat_grid.beats.len);
-    try testing.expectEqualSlices(anlz.Beat, &late_beats, other[5].beat_grid.beats);
-    try testing.expectEqual(@as(usize, 0), other[6].waveform_preview.data.len);
-    try testing.expectEqual(@as(u32, 9), other[7].waveform_preview.unknown);
-    try testing.expectEqualSlices(anlz.WaveformPreviewColumn, &mono2, other[8].waveform_preview.data);
-    try testing.expectEqual(@as(usize, 0), other[9].tiny_waveform_preview.data.len);
-    try testing.expectEqual(@as(u32, 9), other[10].tiny_waveform_preview.unknown);
-    try testing.expectEqualSlices(anlz.TinyWaveformPreviewColumn, &tiny2, other[11].tiny_waveform_preview.data);
-    try testing.expectEqual(@as(u16, 5), other[12].cue_list.unknown);
-    try testing.expectEqual(odd_type, other[13].cue_list.list_type);
-    try testing.expectEqual(anlz.CueListType.hot_cues, other[14].cue_list.list_type);
-    try testing.expectEqualSlices(anlz.Cue, &hot2, other[14].cue_list.cues);
-    try testing.expectEqual(@as(u32, 16), other[15].cue_list.entry_header_size);
-    try testing.expectEqualSlices(anlz.Cue, &memory2, other[15].cue_list.cues);
+    try testing.expectEqualSlices(anlz.Beat, &late_beats, other[4].beat_grid.beats);
+    try testing.expectEqual(@as(u32, 9), other[5].waveform_preview.unknown);
+    try testing.expectEqualSlices(anlz.WaveformPreviewColumn, &mono2, other[6].waveform_preview.data);
+    try testing.expectEqual(@as(u32, 9), other[7].tiny_waveform_preview.unknown);
+    try testing.expectEqualSlices(anlz.TinyWaveformPreviewColumn, &tiny2, other[8].tiny_waveform_preview.data);
+    try testing.expectEqual(@as(u16, 5), other[9].cue_list.unknown);
+    try testing.expectEqual(odd_type, other[10].cue_list.list_type);
+    try testing.expectEqual(anlz.CueListType.hot_cues, other[11].cue_list.list_type);
+    try testing.expectEqualSlices(anlz.Cue, &hot2, other[11].cue_list.cues);
+    try testing.expectEqual(@as(u32, 16), other[12].cue_list.entry_header_size);
+    try testing.expectEqualSlices(anlz.Cue, &memory2, other[12].cue_list.cues);
 
     // Written back, every section is still there: the fields first, the
     // rest behind them as it was read.
     try testing.expectEqual(sections.len, back.sections.len);
     try testing.expectEqual(@as(u32, 7), back.sections[9].beat_grid.unknown1);
-    try testing.expectEqual(@as(u32, 16), back.sections[22].cue_list.entry_header_size);
+    try testing.expectEqual(@as(u32, 16), back.sections[19].cue_list.entry_header_size);
     try testing.expectEqual(@as(u32, 28), back.sections[5].cue_list.entry_header_size);
+}
+
+test "an empty .DAT section fills its field and keeps its place" {
+    const alloc = testing.allocator;
+    const track_path = try anlz.LenPrefixedWideString.fromUtf8(alloc, "/Contents/track.mp3");
+    defer alloc.free(track_path.raw);
+    var hot = [1]anlz.Cue{.{ .hot_cue = 1, .time = 10 }};
+    var memory = [1]anlz.Cue{.{ .time = 30 }};
+
+    const sections = [_]anlz.Content{
+        .{ .path = .{ .path = track_path } },
+        .{ .beat_grid = .{} },
+        .{ .waveform_preview = .{} },
+        .{ .tiny_waveform_preview = .{} },
+        .{ .cue_list = .{ .list_type = .hot_cues, .cues = &hot } },
+        .{ .cue_list = .{ .list_type = .memory_cues, .cues = &memory } },
+    };
+    var parsed: anlz.ParsedAnalysis = undefined;
+    var back = try reparseThroughAnalysis(alloc, .dat, &sections, &parsed);
+    defer back.deinit();
+    defer parsed.deinit();
+    const analysis = &parsed.analysis;
+
+    // Empty is not absent: each section is in its field.
+    try testing.expectEqual(0, analysis.beats.?.len);
+    try testing.expectEqual(0, analysis.preview_mono.?.len);
+    try testing.expectEqual(0, analysis.tiny_preview.?.len);
+    try testing.expectEqual(0, analysis.dat_other.len);
+
+    // So it is written back where Rekordbox puts it, ahead of the cues.
+    try expectSectionKinds(&.{
+        .path,
+        .beat_grid,
+        .waveform_preview,
+        .tiny_waveform_preview,
+        .cue_list,
+        .cue_list,
+    }, back.sections);
+}
+
+test "buildAnalysis leaves out an empty grid and the empty .DAT previews" {
+    const alloc = testing.allocator;
+    var columns: anlz.WaveformColumns = .{};
+    const built = try anlz.buildAnalysis(alloc, .{ .sample_rate = 44_100, .sample_count = 0 }, &columns);
+    defer built.deinit(alloc);
+
+    try testing.expect(built.beats == null);
+    try testing.expect(built.preview_mono == null);
+    try testing.expect(built.tiny_preview == null);
+    // The other waveform sections are written even when empty.
+    try testing.expectEqual(0, built.detail_mono.?.len);
+
+    const files = try anlz.serializeAnalysis(alloc, &built, "/Contents/track.mp3");
+    defer files.deinit(alloc);
+    // Nothing beyond the path is left for `.DAT`, so it is not written.
+    try testing.expect(files.dat == null);
+    try testing.expect(files.ext != null);
 }
 
 test "an .EXT or .2EX section the fields cannot reproduce is kept verbatim" {
@@ -2333,9 +2381,9 @@ test "buildAnalysis moves the analysis columns into an input" {
     try testing.expectEqual(@as(usize, 0), columns.preview_mono.len);
     try testing.expectEqual(@as(usize, 0), columns.detail_mono.len);
     try testing.expectEqual(detail_len, input.detail_mono.?.len);
-    try testing.expectEqual(preview_ptr, input.preview_mono.ptr);
-    try testing.expectEqual(@as(usize, 400), input.preview_mono.len);
-    try testing.expectEqual(@as(usize, 100), input.tiny_preview.len);
+    try testing.expectEqual(preview_ptr, input.preview_mono.?.ptr);
+    try testing.expectEqual(@as(usize, 400), input.preview_mono.?.len);
+    try testing.expectEqual(@as(usize, 100), input.tiny_preview.?.len);
     try testing.expectEqual(@as(usize, 1200), input.color_preview.?.len);
     try testing.expectEqual(@as(usize, 1200), input.band3_preview.?.len);
     try testing.expectEqual(fixture.pwvc, input.band3_scales.?);

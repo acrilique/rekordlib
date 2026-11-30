@@ -1724,8 +1724,8 @@ pub const PerformanceData = struct {
 /// writes it empty. A sibling is written when it carries any section
 /// beyond its path.
 pub const Analysis = struct {
-    /// Beat grid (`PQTZ`), in `.DAT`; empty leaves the section out.
-    beats: []Beat = &.{},
+    /// Beat grid (`PQTZ`), in `.DAT`.
+    beats: ?[]Beat = null,
     /// Hot cue list (`PCOB`) of `.DAT`.
     hot_cues: ?[]Cue = null,
     /// Memory cue list (`PCOB`) of `.DAT`.
@@ -1749,11 +1749,10 @@ pub const Analysis = struct {
     beats_extended: ?Unknown = null,
     /// Song structure (`PSSI`), in `.EXT`.
     song_structure: ?SongStructure = null,
-    /// Fixed-width mono preview (`PWAV`); empty leaves the section out.
-    preview_mono: []WaveformPreviewColumn = &.{},
-    /// Fixed-width tiny mono preview (`PWV2`); empty leaves the section
-    /// out.
-    tiny_preview: []TinyWaveformPreviewColumn = &.{},
+    /// Fixed-width mono preview (`PWAV`), in `.DAT`.
+    preview_mono: ?[]WaveformPreviewColumn = null,
+    /// Fixed-width tiny mono preview (`PWV2`), in `.DAT`.
+    tiny_preview: ?[]TinyWaveformPreviewColumn = null,
     /// Variable-width mono detail (`PWV3`, 150 Hz), in `.EXT`.
     detail_mono: ?[]WaveformPreviewColumn = null,
     /// Fixed-width color preview (`PWV4`), in `.EXT`.
@@ -1782,7 +1781,7 @@ pub const Analysis = struct {
     /// [ParsedAnalysis.deinit](#rekordlib.anlz.ParsedAnalysis.deinit)
     /// instead.
     pub fn deinit(input: *const Analysis, alloc: std.mem.Allocator) void {
-        alloc.free(input.beats);
+        if (input.beats) |beats| alloc.free(beats);
         if (input.hot_cues) |cues| alloc.free(cues);
         if (input.memory_cues) |cues| alloc.free(cues);
         if (input.hot_cues_in_ext) |cues| alloc.free(cues);
@@ -1795,8 +1794,8 @@ pub const Analysis = struct {
             freeExtendedCues(alloc, cues);
             alloc.free(cues);
         }
-        alloc.free(input.preview_mono);
-        alloc.free(input.tiny_preview);
+        if (input.preview_mono) |data| alloc.free(data);
+        if (input.tiny_preview) |data| alloc.free(data);
         if (input.detail_mono) |data| alloc.free(data);
         if (input.color_preview) |data| alloc.free(data);
         if (input.color_detail) |data| alloc.free(data);
@@ -1878,15 +1877,9 @@ pub fn serializeAnalysis(
     files.dat = try serializeSibling(alloc, &.{
         path_section,
         if (analysis.vbr) |vbr| Content{ .vbr = vbr } else null,
-        if (analysis.beats.len > 0) Content{ .beat_grid = .{ .beats = analysis.beats } } else null,
-        if (analysis.preview_mono.len > 0)
-            Content{ .waveform_preview = .{ .data = analysis.preview_mono } }
-        else
-            null,
-        if (analysis.tiny_preview.len > 0)
-            Content{ .tiny_waveform_preview = .{ .data = analysis.tiny_preview } }
-        else
-            null,
+        if (analysis.beats) |beats| Content{ .beat_grid = .{ .beats = beats } } else null,
+        if (analysis.preview_mono) |cols| Content{ .waveform_preview = .{ .data = cols } } else null,
+        if (analysis.tiny_preview) |cols| Content{ .tiny_waveform_preview = .{ .data = cols } } else null,
         cueListSection(.hot_cues, analysis.hot_cues, entry_size),
         cueListSection(.memory_cues, analysis.memory_cues, entry_size),
     }, analysis.dat_other);
@@ -1975,15 +1968,15 @@ pub fn parseAnalysis(alloc: std.mem.Allocator, files: AnalysisFiles) ParseError!
             const placed = switch (section) {
                 .path => !seen_path,
                 .vbr => out.vbr == null,
-                .beat_grid => |grid| out.beats.len == 0 and grid.beats.len > 0 and
+                .beat_grid => |grid| out.beats == null and
                     grid.unknown1 == (BeatGrid{}).unknown1 and grid.unknown2 == (BeatGrid{}).unknown2,
                 .cue_list => |list| switch (list.list_type) {
                     .hot_cues => takeCueList(&out.hot_cues, list, &entry_size),
                     .memory_cues => takeCueList(&out.memory_cues, list, &entry_size),
                     _ => false,
                 },
-                .waveform_preview => |w| out.preview_mono.len == 0 and w.data.len > 0 and hasDefaultUnknown(w),
-                .tiny_waveform_preview => |w| out.tiny_preview.len == 0 and w.data.len > 0 and hasDefaultUnknown(w),
+                .waveform_preview => |w| out.preview_mono == null and hasDefaultUnknown(w),
+                .tiny_waveform_preview => |w| out.tiny_preview == null and hasDefaultUnknown(w),
                 else => false,
             };
             if (!placed) {
@@ -2534,8 +2527,9 @@ pub fn buildCues(alloc: std.mem.Allocator, cues: []const CueInput, sample_rate: 
 /// waveform column groups are **moved** out of `waveforms` (which is left
 /// empty, so an unconditional `defer waveforms.deinit(alloc)` stays
 /// correct; see [WaveformColumns](#rekordlib.anlz.WaveformColumns) for how
-/// to produce them). A default `WaveformColumns{}` leaves every waveform
-/// section empty. With any cue, the hot and the memory lists are both
+/// to produce them). An empty beat grid, mono preview or tiny preview
+/// leaves its section out; the other waveform sections are written even
+/// when empty, as a default `WaveformColumns{}` has them. With any cue, the hot and the memory lists are both
 /// written, one of them possibly empty; without cues there are no cue
 /// sections. All output is owned by `alloc` and freed by
 /// [Analysis.deinit](#rekordlib.anlz.Analysis.deinit).
@@ -2556,13 +2550,13 @@ pub fn buildAnalysis(
     const has_cues = lists.hot.len + lists.memory.len > 0;
 
     const out = Analysis{
-        .beats = beats,
+        .beats = if (beats.len > 0) beats else null,
         .hot_cues = if (has_cues) lists.hot else null,
         .memory_cues = if (has_cues) lists.memory else null,
         .hot_cues_extended = if (has_cues) lists.hot_extended else null,
         .memory_cues_extended = if (has_cues) lists.memory_extended else null,
-        .preview_mono = waveforms.preview_mono,
-        .tiny_preview = waveforms.tiny_preview,
+        .preview_mono = if (waveforms.preview_mono.len > 0) waveforms.preview_mono else null,
+        .tiny_preview = if (waveforms.tiny_preview.len > 0) waveforms.tiny_preview else null,
         .detail_mono = waveforms.detail_mono,
         .color_preview = waveforms.color_preview,
         .color_detail = waveforms.color_detail,
