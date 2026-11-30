@@ -42,16 +42,12 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
+          cache-key: ${{ matrix.onelibrary }}
       - name: Install system SQLCipher
         if: matrix.onelibrary == 'system-sqlcipher'
         run: |
           sudo apt-get update
           sudo apt-get install -y libsqlcipher-dev
-      - uses: actions/cache@v4
-        with:
-          path: .zig-cache
-          key: zig-${{ runner.os }}-${{ matrix.onelibrary }}-${{ hashFiles('build.zig', 'build.zig.zon', 'src/**', 'vendor/**') }}
-          restore-keys: zig-${{ runner.os }}-${{ matrix.onelibrary }}-
       - name: Build
         run: zig build -Donelibrary=${{ matrix.onelibrary }}
       - name: Test
@@ -71,6 +67,7 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
+          cache-key: ${{ matrix.onelibrary }}
       - name: Test
         run: zig build test -Donelibrary=${{ matrix.onelibrary }} --summary all
 
@@ -109,11 +106,6 @@ jobs:
           version: ${{ env.ZIG_VERSION }}
       # Vendored mode keeps this job self-contained (no system SQLCipher) and
       # comptime-includes the OneLibrary backend, so it appears in the docs.
-      - uses: actions/cache@v4
-        with:
-          path: .zig-cache
-          key: zig-${{ runner.os }}-vendored-sqlcipher-${{ hashFiles('build.zig', 'build.zig.zon', 'src/**', 'vendor/**') }}
-          restore-keys: zig-${{ runner.os }}-vendored-sqlcipher-
       - name: Build docs
         run: zig build docs -Donelibrary=vendored-sqlcipher
       - uses: actions/configure-pages@v5
