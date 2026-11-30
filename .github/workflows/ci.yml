@@ -120,7 +120,7 @@ jobs:
     name: publish docs to Pages
     # Only deploy from main; PR builds verify the docs but never publish.
     if: github.ref == 'refs/heads/main'
-    needs: [fmt, build-and-test, docs]
+    needs: [fmt, build-and-test, windows, rust, docs]
     runs-on: ubuntu-latest
     permissions:
       pages: write
