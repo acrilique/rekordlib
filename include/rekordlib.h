@@ -181,13 +181,6 @@ enum {
     RL_FILE_TYPE_AIFF = 12
 };
 
-/* Which databases a track was read from (rl_track.source). */
-enum {
-    /* No OneLibrary row joined: the OneLibrary-only fields are empty. */
-    RL_SOURCE_PDB_ONLY = 0,
-    RL_SOURCE_PDB_AND_OL = 1
-};
-
 /* A track as the export stores it. Read-only. */
 typedef struct rl_track {
     rl_str title;
@@ -247,8 +240,9 @@ typedef struct rl_track {
     uint8_t rating;
     /* An RL_COLOR_ value. */
     uint8_t color;
-    /* An RL_SOURCE_ value. */
-    uint8_t source;
+    /* Whether a OneLibrary row backs the track. The OneLibrary-only
+     * fields are empty when none does. */
+    bool in_one_library;
     bool autoload_hotcues;
     bool publish_track_information;
     /* Whether the track names an analysis file. */

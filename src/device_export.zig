@@ -966,25 +966,14 @@ pub const TrackAnalysisError =
     anlz.ParseError ||
     error{UnknownTrack};
 
-/// Whether a track view found a OneLibrary counterpart. The pdb row is
-/// the spine either way; `pdb_only` means the export carries no OL db,
-/// or none of its `content` rows join by path. A view built on an
-/// OL-only export (no `export.pdb`) reports `pdb_and_ol`: it is taken
-/// from the OL row outright, so the field's useful fact — the OL-only
-/// columns are populated — holds there too.
-pub const TrackSource = enum {
-    pdb_only,
-    pdb_and_ol,
-};
-
 /// The read-side counterpart of [TrackInput](#rekordlib.device_export.TrackInput):
 /// one pdb [Track](#rekordlib.pdb.Track) row — its foreign keys resolved
 /// to names — overlaid with the OL `content` row joined by file path,
 /// when the export carries one, so what
 /// [addTrack](#rekordlib.device_export.DeviceExport.addTrack) writes is
 /// what a view shows. Fields only the OL side carries are empty/null
-/// under `pdb_only`; an OL-only export builds the view from the
-/// `content` row outright. `id` is a
+/// when `in_one_library` is false; an OL-only export builds the view
+/// from the `content` row outright. `id` is a
 /// [TrackId](#rekordlib.device_export.TrackId).
 ///
 /// A view's strings are borrowed: from an iterator, until its next
@@ -1042,9 +1031,13 @@ pub const TrackView = struct {
     analyze_date: []const u8,
     /// Whether the row names an analysis file (`analyze_path` set).
     has_analysis: bool,
-    source: TrackSource,
+    /// Whether an OL `content` row backs the view: the one joined by
+    /// file path, or on an OL-only export (no `export.pdb`) the row the
+    /// view is built from. False when the export carries no OL db, or
+    /// none of its rows join.
+    in_one_library: bool,
 
-    // OL-only fields; empty/null under `pdb_only`.
+    // OL-only fields; empty/null unless `in_one_library`.
 
     subtitle: []const u8 = "",
     title_for_search: ?[]const u8 = null,
@@ -6713,12 +6706,12 @@ fn fillTrackView(
         .publish_track_information = !strEmpty(s.publish_track_information),
         .analyze_date = try decodeOrEmpty(s.analyze_date, a),
         .has_analysis = !strEmpty(s.analyze_path),
-        .source = .pdb_only,
+        .in_one_library = false,
     };
 
     if (v.file_path.len > 0) {
         if (try olJoinForView(e, v.file_path)) |c| {
-            v.source = .pdb_and_ol;
+            v.in_one_library = true;
             v.subtitle = c.subtitle orelse "";
             v.title_for_search = c.titleForSearch;
             v.kuvo_delivery_on = (c.isKuvoDeliverStatusOn orelse 0) != 0;
@@ -6784,7 +6777,7 @@ fn fillTrackViewOl(
         .publish_track_information = false,
         .analyze_date = "",
         .has_analysis = c.analysisDataFilePath != null,
-        .source = .pdb_and_ol,
+        .in_one_library = true,
         .subtitle = try olDupeOrEmpty(a, c.subtitle),
         .title_for_search = if (c.titleForSearch) |s| try a.dupe(u8, s) else null,
         .kuvo_delivery_on = (c.isKuvoDeliverStatusOn orelse 0) != 0,

@@ -325,7 +325,7 @@ pub const Track = extern struct {
     file_type: u16,
     rating: u8,
     color: u8,
-    source: u8,
+    in_one_library: bool,
     autoload_hotcues: bool,
     publish_track_information: bool,
     has_analysis: bool,
@@ -352,7 +352,7 @@ fn trackToC(view: de.TrackView) Track {
                 @field(c, "has_" ++ f.name) = value != null;
                 @field(c, f.name) = value orelse 0;
             },
-            rekordlib.util.ColorIndex, rekordlib.pdb.FileType, de.TrackSource => {
+            rekordlib.util.ColorIndex, rekordlib.pdb.FileType => {
                 @field(c, f.name) = @backingInt(value);
             },
             else => @field(c, f.name) = value,
@@ -1571,9 +1571,6 @@ comptime {
     }
     for (std.enums.values(rekordlib.pdb.FileType)) |file_type| {
         expectConstant("RL_FILE_TYPE_" ++ upper(@tagName(file_type)), @backingInt(file_type));
-    }
-    for (std.enums.values(de.TrackSource)) |source| {
-        expectConstant("RL_SOURCE_" ++ upper(@tagName(source)), @backingInt(source));
     }
     expectConstant("RL_PLAYLIST_ROOT", de.PlaylistNodeId.root.int());
 

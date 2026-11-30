@@ -327,8 +327,8 @@ pub struct Track {
     pub publish_track_information: bool,
     /// Whether the track names an analysis file.
     pub has_analysis: bool,
-    /// Whether a OneLibrary row joined the track. The fields below are
-    /// empty when none did.
+    /// Whether a OneLibrary row backs the track. The fields below are
+    /// empty when none does.
     pub in_one_library: bool,
     pub subtitle: String,
     pub title_for_search: Option<String>,
@@ -383,7 +383,7 @@ impl Track {
             autoload_hotcues: raw.autoload_hotcues,
             publish_track_information: raw.publish_track_information,
             has_analysis: raw.has_analysis,
-            in_one_library: u32::from(raw.source) == sys::RL_SOURCE_PDB_AND_OL,
+            in_one_library: raw.in_one_library,
             subtitle: str_out(raw.subtitle),
             title_for_search: raw
                 .has_title_for_search

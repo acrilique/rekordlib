@@ -387,9 +387,6 @@ pub const RL_FILE_TYPE_FLAC: _bindgen_ty_48 = 5;
 pub const RL_FILE_TYPE_WAV: _bindgen_ty_48 = 11;
 pub const RL_FILE_TYPE_AIFF: _bindgen_ty_48 = 12;
 pub type _bindgen_ty_48 = ::core::ffi::c_uint;
-pub const RL_SOURCE_PDB_ONLY: _bindgen_ty_49 = 0;
-pub const RL_SOURCE_PDB_AND_OL: _bindgen_ty_49 = 1;
-pub type _bindgen_ty_49 = ::core::ffi::c_uint;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct rl_track {
@@ -434,7 +431,7 @@ pub struct rl_track {
     pub file_type: u16,
     pub rating: u8,
     pub color: u8,
-    pub source: u8,
+    pub in_one_library: bool,
     pub autoload_hotcues: bool,
     pub publish_track_information: bool,
     pub has_analysis: bool,

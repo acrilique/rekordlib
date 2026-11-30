@@ -4599,7 +4599,7 @@ test "track views join both databases by path" {
     var saw_bako = false;
     while (try it.next()) |track| {
         count += 1;
-        try testing.expect(track.source == .pdb_and_ol);
+        try testing.expect(track.in_one_library);
         if (std.mem.endsWith(u8, track.file_path, "01. Reboot - Bako (Original Mix).mp3")) {
             saw_bako = true;
             try testing.expectEqual(device_export.TrackId.fromInt(2), track.id);
@@ -4623,7 +4623,7 @@ test "track views join both databases by path" {
     try testing.expect(saw_bako);
 }
 
-test "track views are pdb_only without an OL db" {
+test "track views are not in OneLibrary without an OL db" {
     const alloc = testing.allocator;
     const io = testing.io;
 
@@ -4635,7 +4635,7 @@ test "track views are pdb_only without an OL db" {
     var count: usize = 0;
     while (try it.next()) |track| {
         count += 1;
-        try testing.expect(track.source == .pdb_only);
+        try testing.expect(!track.in_one_library);
         try testing.expect(track.date_created == null);
         try testing.expectEqualStrings("", track.subtitle);
     }
@@ -4820,7 +4820,7 @@ test "OL-only roots read tracks through the OL db" {
     while (try it.next()) |track| {
         count += 1;
         // Built from the OL row outright, so the OL-only columns count.
-        try testing.expect(track.source == .pdb_and_ol);
+        try testing.expect(track.in_one_library);
         if (std.mem.eql(u8, track.file_path, bako_path)) {
             saw_bako = true;
             // The content id doubles as the track id (lockstep).
