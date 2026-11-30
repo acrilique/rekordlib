@@ -3065,14 +3065,10 @@ pub const Database = struct {
     }
 };
 
-/// Error of [Database.rows](#rekordlib.pdb.Database.rows),
-/// [Database.rowsOf](#rekordlib.pdb.Database.rowsOf),
-/// [RowIterator.next](#rekordlib.pdb.RowIterator.next), and
-/// [RowIter.next](#rekordlib.pdb.RowIter.next):
+/// Error of walking a table's page chain
+/// ([RowIterator.next](#rekordlib.pdb.RowIterator.next) and
+/// [RowIter.next](#rekordlib.pdb.RowIter.next)):
 ///
-/// * `NoTable`: a page type no table in the header holds, or a row type
-///   of the other database type, whose wire values swap meanings (see
-///   [Database.rowsOf](#rekordlib.pdb.Database.rowsOf)).
 /// * `PageNotPresent`: a chained page index outside the file.
 /// * `PageOrderViolation`: a chain link that does not advance; pages in a
 ///   table are assumed to be linked in increasing order by index.
@@ -3080,13 +3076,20 @@ pub const Database = struct {
 ///   wired for the database type.
 /// * `UnexpectedValue`: a chained page whose header names a different
 ///   page type than the table being iterated.
-pub const RowIterError = error{
-    NoTable,
+pub const RowWalkError = error{
     PageNotPresent,
     PageOrderViolation,
     UnparsedPage,
     UnexpectedValue,
 };
+
+/// Error of [Database.rows](#rekordlib.pdb.Database.rows) and
+/// [Database.rowsOf](#rekordlib.pdb.Database.rowsOf): the
+/// [RowWalkError](#rekordlib.pdb.RowWalkError) reasons for the table's
+/// first page, or `NoTable` — a page type no table in the header holds,
+/// or a row type of the other database type, whose wire values swap
+/// meanings (see [Database.rowsOf](#rekordlib.pdb.Database.rowsOf)).
+pub const RowIterError = RowWalkError || error{NoTable};
 
 /// Iterates the rows of one table's page chain in page order — the order
 /// the writer appends them in. Index pages carry no rows and are skipped.
@@ -3113,7 +3116,7 @@ pub const RowIterator = struct {
 
     /// Loads `current`, adopting its rows (an index page adopts none) and
     /// its chain link.
-    fn loadPage(it: *RowIterator) RowIterError!void {
+    fn loadPage(it: *RowIterator) RowWalkError!void {
         if (it.current < 1 or it.current > it.db.pages.len)
             return error.PageNotPresent;
         const page = switch (it.db.pages[it.current - 1]) {
@@ -3130,7 +3133,7 @@ pub const RowIterator = struct {
     }
 
     /// The table's next row, or null once the chain is exhausted.
-    pub fn next(it: *RowIterator) RowIterError!?*const Row {
+    pub fn next(it: *RowIterator) RowWalkError!?*const Row {
         while (!it.done) {
             if (it.i < it.rows.len) {
                 const row = &it.rows[it.i].row;
@@ -3161,7 +3164,7 @@ pub const RowIterator = struct {
 /// [Row](#rekordlib.pdb.Row) variant's payload: stable for the database's
 /// lifetime, and the identity
 /// [Database.removeRow](#rekordlib.pdb.Database.removeRow) wants. Errors
-/// are [RowIterError](#rekordlib.pdb.RowIterError).
+/// are [RowWalkError](#rekordlib.pdb.RowWalkError).
 pub fn RowIter(comptime T: type) type {
     const field_name = comptime name: {
         for (bin.fieldsOf(Row)) |field| {
@@ -3174,7 +3177,7 @@ pub fn RowIter(comptime T: type) type {
 
         /// The table's next row of type `T`, or null once the chain is
         /// exhausted.
-        pub fn next(it: *@This()) RowIterError!?*T {
+        pub fn next(it: *@This()) RowWalkError!?*T {
             const row = (try it.inner.next()) orelse return null;
             return @field(row.*, field_name);
         }

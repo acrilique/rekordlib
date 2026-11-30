@@ -4500,6 +4500,36 @@ test "a pdb without a table reports its ids as unknown" {
     try testing.expectError(error.UnknownHistorySession, ex.historyTrackIds(alloc, .fromInt(1)));
 }
 
+test "a pdb without a table reads as empty" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeBarePdb(&tmp, &.{.colors}, struct {
+        fn fill(_: *pdb.Database) !void {}
+    }.fill);
+
+    var ex = try device_export.DeviceExport.open(alloc, io, tmp.dir, ".");
+    defer ex.deinit();
+
+    var it = try ex.tracks();
+    defer it.deinit();
+    try testing.expect((try it.next()) == null);
+    try testing.expect((try ex.trackById(.fromInt(1))) == null);
+    try testing.expect((try ex.trackByPath("/Contents/a.mp3")) == null);
+    try testing.expect((try ex.trackByTitle("a")) == null);
+    try testing.expectError(error.UnknownTrack, ex.trackAnalysis(.fromInt(1)));
+    try testing.expectError(error.UnknownTrack, ex.trackTagIds(alloc, .fromInt(1)));
+
+    var tree = try ex.playlists();
+    defer tree.deinit();
+    try testing.expectEqual(0, tree.roots.len);
+    var history = try ex.historySessions();
+    defer history.deinit();
+    try testing.expectEqual(0, history.sessions.len);
+}
+
 test "open and create resolve the root against the directory given" {
     const alloc = testing.allocator;
     const io = testing.io;

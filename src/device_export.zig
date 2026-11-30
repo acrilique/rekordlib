@@ -1863,7 +1863,7 @@ pub const DeviceExport = struct {
                     .dim_arena = dim_arena,
                     .view_arena = std.heap.ArenaAllocator.init(e.alloc),
                     .dims = dims,
-                    .rows = .{ .pdb = try db.rowsOf(pdb.Track) },
+                    .rows = .{ .pdb = try rowsOfOrNone(db, pdb.Track) },
                 };
             },
             .ol => |lib| {
@@ -2138,7 +2138,7 @@ pub const DeviceExport = struct {
         defer ids.deinit(alloc);
         switch (try e.readStore()) {
             .pdb => |db| {
-                var rows = try db.rowsOf(pdb.Track);
+                var rows = try rowsOfOrNone(db, pdb.Track);
                 while (try rows.next()) |row| {
                     if (row.id == track_id) break;
                 } else return error.UnknownTrack;
@@ -2197,7 +2197,7 @@ pub const DeviceExport = struct {
                 errdefer arena.deinit();
                 const a = arena.allocator();
                 const dims = try TrackDimensions.build(e, a);
-                var it = try db.rowsOf(pdb.Track);
+                var it = try rowsOfOrNone(db, pdb.Track);
                 while (try it.next()) |track| {
                     const file_path = try decodeOrEmpty(track.offsets.inner.file_path, a);
                     if (std.mem.eql(u8, file_path, path))
@@ -2230,7 +2230,7 @@ pub const DeviceExport = struct {
     pub fn trackById(e: *DeviceExport, id: TrackId) TrackViewError!?TrackRecord {
         switch (try e.readStore()) {
             .pdb => |db| {
-                var it = try db.rowsOf(pdb.Track);
+                var it = try rowsOfOrNone(db, pdb.Track);
                 const track = while (try it.next()) |track| {
                     if (track.id == id.int()) break track;
                 } else return null;
@@ -2273,7 +2273,7 @@ pub const DeviceExport = struct {
                 errdefer arena.deinit();
                 const a = arena.allocator();
                 const dims = try TrackDimensions.build(e, a);
-                var it = try db.rowsOf(pdb.Track);
+                var it = try rowsOfOrNone(db, pdb.Track);
                 while (try it.next()) |track| {
                     const row_title = try decodeOrEmpty(track.offsets.inner.title, a);
                     if (std.mem.eql(u8, row_title, title))
@@ -4336,14 +4336,14 @@ pub const DeviceExport = struct {
                 var grew = true;
                 while (grew) {
                     grew = false;
-                    var it = try db.rowsOf(pdb.PlaylistTreeNode);
+                    var it = try rowsOfOrNone(db, pdb.PlaylistTreeNode);
                     while (try it.next()) |row| {
                         if (doomed.contains(row.id) or !doomed.contains(row.parent_id)) continue;
                         try doomed.put(e.alloc, row.id, {});
                         grew = true;
                     }
                 }
-                var it = try db.rowsOf(pdb.PlaylistTreeNode);
+                var it = try rowsOfOrNone(db, pdb.PlaylistTreeNode);
                 while (try it.next()) |row| {
                     if (doomed.contains(row.id)) try nodes.append(e.alloc, row);
                 }
@@ -4430,7 +4430,7 @@ pub const DeviceExport = struct {
 
                 var siblings = std.ArrayList(*pdb.PlaylistTreeNode).empty;
                 defer siblings.deinit(e.alloc);
-                var it = try db.rowsOf(pdb.PlaylistTreeNode);
+                var it = try rowsOfOrNone(db, pdb.PlaylistTreeNode);
                 while (try it.next()) |row| {
                     try parents.put(e.alloc, row.id, row.parent_id);
                     if (row.parent_id == parent_id and row.id != id)
@@ -4527,7 +4527,7 @@ pub const DeviceExport = struct {
     ) PlaylistEditError!void {
         var siblings = std.ArrayList(*pdb.PlaylistTreeNode).empty;
         defer siblings.deinit(e.alloc);
-        var it = try db.rowsOf(pdb.PlaylistTreeNode);
+        var it = try rowsOfOrNone(db, pdb.PlaylistTreeNode);
         while (try it.next()) |row| {
             if (row.parent_id == parent_id) try siblings.append(e.alloc, row);
         }
@@ -5152,7 +5152,7 @@ pub const DeviceExport = struct {
             defer scratch.deinit();
             const current = try decodeOrSkip(old.offsets.inner.name, scratch.allocator());
             if (current) |own| if (std.mem.eql(u8, own, name)) return;
-            var it = try db.rowsOf(pdb.TagOrCategory);
+            var it = try rowsOfOrNone(db, pdb.TagOrCategory);
             while (try it.next()) |other| {
                 if (other.raw_is_category == 0 or other.id == id) continue;
                 const other_name = try decodeOrEmpty(other.offsets.inner.name, scratch.allocator());
@@ -5215,7 +5215,7 @@ pub const DeviceExport = struct {
 
         var siblings = std.ArrayList(*pdb.TagOrCategory).empty;
         defer siblings.deinit(e.alloc);
-        var it = try db.rowsOf(pdb.TagOrCategory);
+        var it = try rowsOfOrNone(db, pdb.TagOrCategory);
         while (try it.next()) |row| {
             if (row.id == id or (row.raw_is_category != 0) != is_category) continue;
             if (!is_category and row.parent_id != target.parent_id) continue;
@@ -5277,7 +5277,7 @@ pub const DeviceExport = struct {
         defer left.deinit(e.alloc);
         var joined = std.ArrayList(*pdb.TagOrCategory).empty;
         defer joined.deinit(e.alloc);
-        var it = try db.rowsOf(pdb.TagOrCategory);
+        var it = try rowsOfOrNone(db, pdb.TagOrCategory);
         while (try it.next()) |row| {
             if (row.id == id or row.raw_is_category != 0) continue;
             if (row.parent_id == old_category) try left.append(e.alloc, row);
@@ -5364,7 +5364,7 @@ pub const DeviceExport = struct {
         var junctions = std.ArrayList(*const pdb.TrackTag).empty;
         defer junctions.deinit(e.alloc);
         {
-            var it = try db.rowsOf(pdb.TagOrCategory);
+            var it = try rowsOfOrNone(db, pdb.TagOrCategory);
             while (try it.next()) |row| {
                 const under = is_category and row.raw_is_category == 0 and row.parent_id == id;
                 if (row.id != id and !under) continue;
@@ -6046,7 +6046,7 @@ pub const TagReadError =
     error{DatabaseNotFound};
 
 /// Error of the playlist-tree walk.
-pub const PlaylistTreeError = pdb.RowIterError || error{ InvalidEncoding, OutOfMemory };
+pub const PlaylistTreeError = pdb.RowWalkError || error{ InvalidEncoding, OutOfMemory };
 
 /// Playlist-tree rows grouped by their parent id.
 const PlaylistGroups = std.AutoHashMap(u32, std.ArrayList(*const pdb.PlaylistTreeNode));
@@ -6132,7 +6132,7 @@ fn getPlaylistsDb(
     // The grouping map, visited set, level stack, and node storage all
     // come from the arena: a failed build is reclaimed wholesale.
     var groups = PlaylistGroups.init(a);
-    var it = try db.rowsOf(pdb.PlaylistTreeNode);
+    var it = try rowsOfOrNone(db, pdb.PlaylistTreeNode);
     while (try it.next()) |node| {
         const gop = try groups.getOrPut(node.parent_id);
         if (!gop.found_existing) gop.value_ptr.* = .empty;
@@ -6269,7 +6269,7 @@ fn olSiblingBefore(_: void, a: *const onelibrary.Playlist, b: *const onelibrary.
 }
 
 /// Error of the history-session walk.
-const HistoryListError = pdb.RowIterError || error{OutOfMemory};
+const HistoryListError = pdb.RowWalkError || error{OutOfMemory};
 
 /// The pdb body of [historySessions](#rekordlib.device_export.DeviceExport.historySessions). A name
 /// with an invalid encoding reads as empty.
@@ -6284,11 +6284,7 @@ fn getHistoryPlaylistsDb(
     const a = arena.allocator();
 
     var sessions = std.ArrayList(HistorySession).empty;
-    var it = db.rowsOf(pdb.HistoryPlaylist) catch |err| switch (err) {
-        // A database without the table has no sessions.
-        error.NoTable => return .{ .arena = arena, .sessions = &.{} },
-        else => |e| return e,
-    };
+    var it = try rowsOfOrNone(db, pdb.HistoryPlaylist);
     errdefer sessions.deinit(a);
     while (try it.next()) |row| {
         try sessions.append(a, .{
@@ -8629,15 +8625,10 @@ const WriterState = struct {
 /// Error of the writer-state scans: walking a table's page chain hit
 /// structural corruption (a missing, raw, mis-typed, or looping page),
 /// an allocation failed, or a row carried an id that exhausts its space
-/// (see `IdMint`). A table the database doesn't carry is not an error
-/// to the scans — `rowsOfOrEmpty` resolves tables up front and scans
-/// them as empty. `NoTable` is in the set for the track reads, which
-/// share it through
-/// [TrackViewError](#rekordlib.device_export.TrackViewError): a
-/// database without a tracks table fails them with it.
+/// (see `IdMint`). A table the database doesn't carry is not an error:
+/// it scans as empty.
 pub const ScanError = error{
     OutOfMemory,
-    NoTable,
     PageNotPresent,
     PageOrderViolation,
     UnparsedPage,
@@ -8651,11 +8642,28 @@ pub const ScanError = error{
 fn rowsOfOrEmpty(
     db: *const pdb.Database,
     comptime T: type,
-) ScanError!?pdb.RowIter(T) {
+) pdb.RowWalkError!?pdb.RowIter(T) {
     return db.rowsOf(T) catch |err| switch (err) {
         error.NoTable => null,
         else => |e| return e,
     };
+}
+
+/// `rowsOfOrEmpty` for a caller
+/// with nothing to do but walk: a table the database doesn't carry is an
+/// iterator that yields no row.
+fn rowsOfOrNone(
+    db: *const pdb.Database,
+    comptime T: type,
+) pdb.RowWalkError!pdb.RowIter(T) {
+    return (try rowsOfOrEmpty(db, T)) orelse .{ .inner = .{
+        .db = db,
+        .page_type = pdb.rowPageType(T),
+        .current = 0,
+        .last_page = 0,
+        .next_page = 0,
+        .done = true,
+    } };
 }
 
 /// Decodes a row string, treating invalid encoding as null — the row
