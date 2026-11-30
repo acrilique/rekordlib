@@ -19,7 +19,7 @@ jobs:
     name: zig fmt
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: mlugg/setup-zig@v2
       - run: zig fmt --check .
 
@@ -32,7 +32,7 @@ jobs:
         # Every consumer configuration of the OneLibrary backend.
         onelibrary: [off, vendored-sqlcipher, system-sqlcipher]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: mlugg/setup-zig@v2
         with:
           cache-key: ${{ matrix.onelibrary }}
@@ -59,7 +59,7 @@ jobs:
     steps:
       # The fixtures and the USAGE.md snippets are compared byte for byte.
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: mlugg/setup-zig@v2
         with:
           cache-key: ${{ matrix.onelibrary }}
@@ -75,11 +75,11 @@ jobs:
       run:
         working-directory: bindings/rust
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # rekordlib-sys builds the C library with `zig build`.
       - uses: mlugg/setup-zig@v2
       # Holds the Zig cache too: build.rs keeps it under the crate's OUT_DIR.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: bindings/rust/target
           key: rust-${{ runner.os }}-${{ hashFiles('build.zig', 'build.zig.zon', 'src/**', 'include/**', 'vendor/**', 'bindings/rust/**') }}
@@ -93,13 +93,13 @@ jobs:
     name: build API docs
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: mlugg/setup-zig@v2
       # Vendored mode keeps this job self-contained (no system SQLCipher) and
       # comptime-includes the OneLibrary backend, so it appears in the docs.
       - name: Build docs
         run: zig build docs -Donelibrary=vendored-sqlcipher
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: zig-out/docs
 
@@ -117,4 +117,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
