@@ -7,7 +7,7 @@ The library can be called from C, C++, Rust, and anything else that speaks the C
 
 The C API covers what `DeviceExport` does: tracks, playlists, play history, tags, settings and track analysis. The lower-level modules (`pdb`, `anlz`, `onelibrary`) are only reachable from Zig. [rekordlib.h](../include/rekordlib.h) documents every function; this page covers the rules they share.
 
-Before 1.0 the ABI may change between releases, so build the header and the library from the same version. Build the library with `-Doptimize=ReleaseSafe` or `ReleaseFast`: a Debug build spends seconds on every open of `exportLibrary.db`.
+Before 1.0 the ABI may change between releases, so build the header and the library from the same version.
 
 ## Build and link
 

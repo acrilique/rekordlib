@@ -33,11 +33,9 @@ fn main() {
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let prefix = out.join("zig-out");
     let zig = env::var("ZIG").unwrap_or_else(|_| "zig".to_string());
-    // A Debug build of the library is not an option even for a debug
-    // profile: SQLCipher's key derivation takes seconds per open in one.
     let optimize = match env::var("PROFILE").as_deref() {
         Ok("release") => "ReleaseFast",
-        _ => "ReleaseSafe",
+        _ => "Debug",
     };
 
     let mut build = Command::new(&zig);

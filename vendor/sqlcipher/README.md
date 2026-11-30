@@ -8,6 +8,11 @@ documented `SQLCIPHER_CRYPTO_CUSTOM` hook. That choice retires the
 libtomcrypt/mbedTLS cross-build risk entirely: pure-Zig crypto compiles
 wherever Zig does.
 
+The provider's key derivation (`src/pbkdf2.zig`) is the one part built
+apart from the library: `build.zig` compiles it as an object in
+ReleaseSafe whatever the library's own mode, since the 256000 PBKDF2
+rounds of an open take seconds unoptimized.
+
 ## Provenance
 
 | File            | Origin                                                   |

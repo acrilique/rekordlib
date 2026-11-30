@@ -31,8 +31,6 @@ zig build -Donelibrary=system-sqlcipher
 
 On Debian-family systems the native vendored build can fail with `'asm/types.h' file not found`. Zig's libc detection misses the multiarch include directory there. Pass an explicit target such as `-Dtarget=x86_64-linux-gnu` to build against Zig's bundled libc headers instead.
 
-The vendored backend derives the database key with `std.crypto`, so a Debug build spends about 4 seconds on every open of `exportLibrary.db`, against about 0.25 in ReleaseSafe. Run the vendored tests with `-Doptimize=ReleaseSafe`: the Debug run takes around 18 minutes, the ReleaseSafe one around 1.
-
 ## Build API docs
 
 ```bash

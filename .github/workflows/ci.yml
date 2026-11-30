@@ -71,10 +71,8 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
-      # ReleaseSafe: a Debug build derives the OneLibrary key too slowly
-      # to open the db in every test.
       - name: Test
-        run: zig build test -Donelibrary=${{ matrix.onelibrary }} -Doptimize=ReleaseSafe --summary all
+        run: zig build test -Donelibrary=${{ matrix.onelibrary }} --summary all
 
   rust:
     name: Rust bindings

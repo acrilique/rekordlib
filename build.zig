@@ -25,9 +25,6 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    // The library is one module: every file reaches the others by relative
-    // import (see `src/root.zig`); only the translated C API and the build
-    // options enter as module imports.
     const module_options: RekordlibModule = .{
         .target = target,
         .optimize = optimize,
@@ -36,7 +33,7 @@ pub fn build(b: *std.Build) void {
         .options = onelibrary_options.createModule(),
     };
     const rekordlib = b.addModule("rekordlib", module_options.create(b, null));
-    module_options.addSqlcipher(b, rekordlib);
+    module_options.addSqlcipher(b, rekordlib, null);
 
     const lib = b.addLibrary(.{
         .name = "rekordlib",
@@ -53,14 +50,8 @@ pub fn build(b: *std.Build) void {
     const docs_step = b.step("docs", "Generate API documentation");
     docs_step.dependOn(&install_docs.step);
 
-    // The C API (`include/rekordlib.h`): a static library with everything
-    // inside, built position-independent so it links into any host.
-    // `src/c_api.zig` imports the translated header and checks itself
-    // against it. The module is a second instance of the library's, since
-    // position independence is a per-module setting the Zig consumers of
-    // the first should not inherit.
     const rekordlib_pic = b.createModule(module_options.create(b, true));
-    module_options.addSqlcipher(b, rekordlib_pic);
+    module_options.addSqlcipher(b, rekordlib_pic, true);
     const c_header = b.addTranslateC(.{
         .root_source_file = b.path("include/rekordlib.h"),
         .target = target,
@@ -89,8 +80,6 @@ pub fn build(b: *std.Build) void {
     c_lib.installHeader(b.path("include/rekordlib_settings.h"), "rekordlib_settings.h");
     b.installArtifact(c_lib);
 
-    // `include/rekordlib_settings.h` is generated from the setting types;
-    // `zig build c-settings-header` rewrites it after they change.
     const gen_settings = b.addExecutable(.{
         .name = "gen_c_settings",
         .root_module = b.createModule(.{
@@ -128,14 +117,11 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_tests.step);
 
-    // Tests of private declarations live next to them in `src/`.
     const src_tests = b.addTest(.{
         .root_module = rekordlib,
     });
     test_step.dependOn(&b.addRunArtifact(src_tests).step);
 
-    // The C API, called through its translated header from Zig, and from a
-    // C and a C++ program that compile the header as their compilers see it.
     const c_api_test_mod = b.createModule(.{
         .root_source_file = b.path("test/c_api.zig"),
         .target = target,
@@ -231,7 +217,7 @@ const RekordlibModule = struct {
         };
     }
 
-    fn addSqlcipher(m: RekordlibModule, b: *std.Build, module: *std.Build.Module) void {
+    fn addSqlcipher(m: RekordlibModule, b: *std.Build, module: *std.Build.Module, pic: ?bool) void {
         switch (m.mode) {
             .off => {},
             .@"vendored-sqlcipher" => {
@@ -240,6 +226,15 @@ const RekordlibModule = struct {
                     .flags = &sqlcipher_flags,
                 });
                 module.link_libc = true;
+                module.addObject(b.addObject(.{
+                    .name = "rl_pbkdf2",
+                    .root_module = b.createModule(.{
+                        .root_source_file = b.path("src/pbkdf2_object.zig"),
+                        .target = m.target,
+                        .optimize = .ReleaseSafe,
+                        .pic = pic,
+                    }),
+                }));
             },
             .@"system-sqlcipher" => {
                 module.link_libc = true;

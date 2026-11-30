@@ -183,10 +183,19 @@ fn mac(comptime Hmac: type, key: []const u8, buf1: []const u8, buf2: []const u8,
     @memcpy(out[0..digest.len], &digest);
 }
 
-fn kdfPbkdf2(comptime Hash: type, password: []const u8, salt: []const u8, rounds: u32, out: []u8) c_int {
-    std.crypto.pwhash.pbkdf2(out, password, salt, rounds, std.crypto.auth.hmac.Hmac(Hash)) catch return c.SQLITE_ERROR;
-    return c.SQLITE_OK;
-}
+/// PBKDF2-HMAC from `src/pbkdf2_object.zig`, which the vendored build
+/// compiles optimized in every mode: the 256000 rounds of an open take
+/// seconds otherwise. `algorithm` is the kdf callback's own id.
+extern fn rl_pbkdf2_hmac(
+    algorithm: c_int,
+    password: [*]const u8,
+    password_len: usize,
+    salt: [*]const u8,
+    salt_len: usize,
+    rounds: u32,
+    key: [*]u8,
+    key_len: usize,
+) c_int;
 
 fn providerKdf(
     ctx: ?*anyopaque,
@@ -202,17 +211,22 @@ fn providerKdf(
     _ = ctx;
     if (pass == null or salt == null or key == null) return c.SQLITE_ERROR;
     if (pass_sz < 0 or salt_sz < 0 or key_sz <= 0 or workfactor <= 0) return c.SQLITE_ERROR;
-    const p = pass.?[0..@intCast(pass_sz)];
-    const s = salt.?[0..@intCast(salt_sz)];
-    const k = key.?[0..@intCast(key_sz)];
-    const rounds: u32 = @intCast(workfactor);
-    return switch (algorithm) {
+    switch (algorithm) {
         // v4 default: key = PBKDF2-HMAC-SHA512(passphrase, salt, 256000)
-        SQLCIPHER_PBKDF2_HMAC_SHA512 => kdfPbkdf2(std.crypto.hash.sha2.Sha512, p, s, rounds, k),
-        SQLCIPHER_PBKDF2_HMAC_SHA256 => kdfPbkdf2(std.crypto.hash.sha2.Sha256, p, s, rounds, k),
-        SQLCIPHER_PBKDF2_HMAC_SHA1 => kdfPbkdf2(std.crypto.hash.Sha1, p, s, rounds, k),
-        else => c.SQLITE_ERROR,
-    };
+        SQLCIPHER_PBKDF2_HMAC_SHA512, SQLCIPHER_PBKDF2_HMAC_SHA256, SQLCIPHER_PBKDF2_HMAC_SHA1 => {},
+        else => return c.SQLITE_ERROR,
+    }
+    const failed = rl_pbkdf2_hmac(
+        algorithm,
+        pass.?,
+        @intCast(pass_sz),
+        salt.?,
+        @intCast(salt_sz),
+        @intCast(workfactor),
+        key.?,
+        @intCast(key_sz),
+    );
+    return if (failed == 0) c.SQLITE_OK else c.SQLITE_ERROR;
 }
 
 const CbcError = error{ BufferTooSmall, NotBlockAligned };
@@ -348,9 +362,10 @@ fn providerGetVersion(ctx: ?*anyopaque) callconv(.c) [*:0]const u8 {
 /// Called by the amalgamation at library init (SQLITE_EXTRA_INIT ->
 /// sqlcipher_extra_init -> SQLCIPHER_PROVIDER_SETUP) because the vendored
 /// build defines SQLCIPHER_CRYPTO_CUSTOM=rl_sqlcipher_zig_provider_setup.
-/// In `system-sqlcipher` mode the consumer's own provider is used instead and this
-/// export is unreferenced.
-export fn rl_sqlcipher_zig_provider_setup(p: *Provider) c_int {
+/// Exported in that build alone: in `system-sqlcipher` mode the
+/// consumer's own provider is used, and the key derivation this one
+/// links against is not built.
+fn providerSetup(p: *Provider) callconv(.c) c_int {
     p.* = .{
         .init = null,
         .shutdown = null,
@@ -372,6 +387,11 @@ export fn rl_sqlcipher_zig_provider_setup(p: *Provider) c_int {
         .next = null,
     };
     return c.SQLITE_OK;
+}
+
+comptime {
+    if (mode == .@"vendored-sqlcipher")
+        @export(&providerSetup, .{ .name = "rl_sqlcipher_zig_provider_setup" });
 }
 
 // ---------------------------------------------------------------------------
@@ -2143,6 +2163,10 @@ fn bindCell(stmt: Stmt, i: usize, cell: anytype) SqlError!void {
 }
 
 const testing = std.testing;
+
+test {
+    _ = @import("pbkdf2.zig");
+}
 
 test "cbc matches NIST SP 800-38A F.2.5 (AES-256-CBC)" {
     // pure std.crypto - runs in every build mode, no sqlcipher needed
