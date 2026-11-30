@@ -80,13 +80,31 @@ pub fn build(b: *std.Build) void {
     c_lib.installHeader(b.path("include/rekordlib_settings.h"), "rekordlib_settings.h");
     b.installArtifact(c_lib);
 
+    // The header depends on the setting types alone, so the generator runs
+    // on the host without SQLCipher, whatever the target and backend.
+    const host_options = b.addOptions();
+    host_options.addOption(OneLibraryMode, "onelibrary", .off);
+    const host_module_options: RekordlibModule = .{
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .mode = .off,
+        .c = b.addTranslateC(.{
+            .root_source_file = b.path(onelibrary_c_header),
+            .target = b.graph.host,
+            .optimize = .Debug,
+        }).createModule(),
+        .options = host_options.createModule(),
+    };
     const gen_settings = b.addExecutable(.{
         .name = "gen_c_settings",
         .root_module = b.createModule(.{
             .root_source_file = b.path("tools/gen_c_settings.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "rekordlib", .module = rekordlib }},
+            .target = b.graph.host,
+            .optimize = .Debug,
+            .imports = &.{.{
+                .name = "rekordlib",
+                .module = b.createModule(host_module_options.create(b, null)),
+            }},
         }),
     });
     const update_settings_header = b.addUpdateSourceFiles();

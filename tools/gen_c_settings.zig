@@ -14,11 +14,6 @@ const rekordlib = @import("rekordlib");
 const bin = rekordlib.bin;
 const de = rekordlib.device_export;
 
-comptime {
-    // The vendored SQLCipher links against the provider hook this exports.
-    _ = rekordlib.onelibrary;
-}
-
 const Kind = struct {
     kind: de.SettingKind,
     /// How the constants spell the file.
