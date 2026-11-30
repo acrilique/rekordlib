@@ -2335,7 +2335,7 @@ pub const DeviceExport = struct {
     /// Edited or not, it can go back
     /// through [TrackPatch](#rekordlib.device_export.TrackPatch).`analysis`,
     /// which then keeps every section the files carried.
-    pub fn trackAnalysis(e: *DeviceExport, id: TrackId) TrackAnalysisError!?anlz.ParsedAnalysis {
+    pub fn trackAnalysis(e: *DeviceExport, id: TrackId) TrackAnalysisError!?anlz.AnalysisRecord {
         var record = (try e.trackById(id)) orelse return error.UnknownTrack;
         defer record.deinit();
         const path = record.view.file_path;

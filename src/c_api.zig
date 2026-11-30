@@ -676,7 +676,7 @@ fn fieldFromC(comptime T: type, value: anytype, has: bool) T {
         ?[]const u8 => if (has) slice(value) else null,
         ?i64 => if (has) value else null,
         rekordlib.util.ColorIndex, rekordlib.pdb.FileType => @fromBackingInt(value),
-        ?*const anlz.Analysis => if (value) |a| &a.analysis else null,
+        ?*const anlz.Analysis => if (value) |a| &a.record.analysis else null,
         else => value,
     };
 }
@@ -780,7 +780,7 @@ fn trackPatchFromC(c: *const TrackPatch) de.TrackPatch {
             const Child = @typeInfo(f.type).optional.child;
             @field(patch, f.name) = switch (Child) {
                 // A set bit with a NULL analysis leaves the analysis alone.
-                *const anlz.Analysis => if (c.analysis) |a| &a.analysis else null,
+                *const anlz.Analysis => if (c.analysis) |a| &a.record.analysis else null,
                 else => fieldFromC(Child, @field(c, f.name), true),
             };
         }
@@ -1070,23 +1070,17 @@ fn waveformColumnSize(kind: WaveformKind) usize {
 }
 
 pub const Analysis = struct {
-    analysis: anlz.Analysis,
-    /// The arena that owns `analysis` when it was read from files; a built
-    /// one is owned by `gpa`.
-    parsed: ?anlz.ParsedAnalysis,
+    record: anlz.AnalysisRecord,
     /// Holds what the accessors convert, for the object's life.
     cache: std.heap.ArenaAllocator,
     beats: ?[]const Beat = null,
     cues: ?[]const Cue = null,
     waveforms: [len_waveform_kinds]?[]const u8 = @splat(null),
 
-    fn create(analysis: anlz.Analysis, parsed: ?anlz.ParsedAnalysis) error{OutOfMemory}!*Analysis {
+    /// Takes `record` over, unless it fails.
+    fn create(record: anlz.AnalysisRecord) error{OutOfMemory}!*Analysis {
         const a = try gpa.create(Analysis);
-        a.* = .{
-            .analysis = analysis,
-            .parsed = parsed,
-            .cache = std.heap.ArenaAllocator.init(gpa),
-        };
+        a.* = .{ .record = record, .cache = std.heap.ArenaAllocator.init(gpa) };
         return a;
     }
 };
@@ -1094,7 +1088,7 @@ pub const Analysis = struct {
 pub export fn rl_analysis_free(analysis: ?*Analysis) void {
     const a = analysis orelse return;
     a.cache.deinit();
-    if (a.parsed) |*parsed| parsed.deinit() else a.analysis.deinit(gpa);
+    a.record.deinit();
     gpa.destroy(a);
 }
 
@@ -1104,7 +1098,7 @@ pub export fn rl_export_track_analysis(e: ?*Export, id: u32, out: ?*?*Analysis) 
     const x = e orelse return invalid("export is NULL");
     var parsed = (x.inner.trackAnalysis(.fromInt(id)) catch |err| return fail(x, err)) orelse
         return .ok;
-    o.* = Analysis.create(parsed.analysis, parsed) catch |err| {
+    o.* = Analysis.create(parsed) catch |err| {
         parsed.deinit();
         return fail(x, err);
     };
@@ -1161,9 +1155,8 @@ pub const Band = extern struct {
 };
 
 /// Joins `columns` and the performance data into an analysis object.
-/// `columns` is the caller's to free either way: a successful build empties
-/// it.
-fn buildAnalysis(pd: *const PerformanceData, columns: *anlz.WaveformColumns) anyerror!*Analysis {
+/// `columns` stays the caller's.
+fn buildAnalysis(pd: *const PerformanceData, columns: *const anlz.WaveformColumns) anyerror!*Analysis {
     if (pd.beatgrid == null and pd.len_beatgrid > 0) return error.NullBeatgrid;
     if (pd.cues == null and pd.len_cues > 0) return error.NullCues;
 
@@ -1186,7 +1179,7 @@ fn buildAnalysis(pd: *const PerformanceData, columns: *anlz.WaveformColumns) any
         };
     }
 
-    const analysis = try anlz.buildAnalysis(gpa, .{
+    var record = try anlz.buildAnalysis(gpa, .{
         .sample_rate = pd.sample_rate,
         .sample_count = pd.sample_count,
         .tempo = if (pd.has_tempo) pd.tempo else null,
@@ -1194,8 +1187,8 @@ fn buildAnalysis(pd: *const PerformanceData, columns: *anlz.WaveformColumns) any
         .main_cue = if (pd.has_main_cue) pd.main_cue else null,
         .cues = cues,
     }, columns);
-    return Analysis.create(analysis, null) catch |err| {
-        analysis.deinit(gpa);
+    return Analysis.create(record) catch |err| {
+        record.deinit();
         return err;
     };
 }
@@ -1263,7 +1256,7 @@ pub export fn rl_analysis_beats(analysis: ?*Analysis, out: ?*?[*]const Beat, out
     n.* = 0;
     const a = analysis orelse return invalid("analysis is NULL");
     if (a.beats == null) {
-        const grid = a.analysis.beats orelse &.{};
+        const grid = a.record.analysis.beats orelse &.{};
         const beats = a.cache.allocator().alloc(Beat, grid.len) catch |err| return fail(null, err);
         for (beats, grid) |*dst, src| {
             dst.* = .{ .time_ms = src.time, .tempo_centi_bpm = src.tempo, .beat_number = src.beat_number };
@@ -1333,7 +1326,7 @@ pub export fn rl_analysis_cues(analysis: ?*Analysis, out: ?*?[*]const Cue, out_l
     n.* = 0;
     const a = analysis orelse return invalid("analysis is NULL");
     if (a.cues == null) {
-        a.cues = collectCues(a.cache.allocator(), &a.analysis) catch |err| return fail(null, err);
+        a.cues = collectCues(a.cache.allocator(), &a.record.analysis) catch |err| return fail(null, err);
     }
     o.* = a.cues.?.ptr;
     n.* = a.cues.?.len;
@@ -1401,7 +1394,7 @@ pub export fn rl_analysis_waveform(
     const k = std.enums.fromInt(WaveformKind, kind) orelse return invalid("unknown waveform kind");
     const cached = &a.waveforms[@intCast(@backingInt(k))];
     if (cached.* == null) {
-        cached.* = (waveformBytes(a.cache.allocator(), &a.analysis, k) catch |err| return fail(null, err)) orelse
+        cached.* = (waveformBytes(a.cache.allocator(), &a.record.analysis, k) catch |err| return fail(null, err)) orelse
             return .ok;
     }
     o.* = cached.*.?.ptr;
@@ -1412,7 +1405,7 @@ pub export fn rl_analysis_waveform(
 pub export fn rl_analysis_band3_scales(analysis: ?*const Analysis, out: ?*[3]u16) bool {
     const a = analysis orelse return false;
     const o = out orelse return false;
-    o.* = a.analysis.band3_scales orelse return false;
+    o.* = a.record.analysis.band3_scales orelse return false;
     return true;
 }
 

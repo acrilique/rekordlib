@@ -1239,8 +1239,8 @@ test "built anlz input assembles consistently" {
         .{ .index = 5, .sample_offset = 60.0 / 120.0 * @as(f64, @floatFromInt(sr)) * 4.0 },
     };
     var columns = try anlz.buildColumnsFromBands(alloc, &bands);
-    defer columns.deinit(alloc); // moved-from: no-op once buildAnalysis runs
-    const input = try anlz.buildAnalysis(alloc, .{
+    defer columns.deinit(alloc);
+    var built = try anlz.buildAnalysis(alloc, .{
         .sample_rate = sr,
         .sample_count = sr,
         .tempo = 120.0,
@@ -1248,7 +1248,8 @@ test "built anlz input assembles consistently" {
         .main_cue = 0.0,
         .cues = &.{.{ .hot_cue = 1, .sample_offset = @floatFromInt(sr), .label = "x" }},
     }, &columns);
-    defer input.deinit(alloc);
+    defer built.deinit();
+    const input = &built.analysis;
     try testing.expect(input.beats.?.len > 0);
     try testing.expectEqual(@as(usize, 1), input.hot_cues.?.len);
     try testing.expectEqual(@as(usize, 1), input.memory_cues.?.len);
@@ -1280,8 +1281,8 @@ test "built anlz input serializes and re-parses" {
         .{ .index = 5, .sample_offset = 60.0 / 120.0 * @as(f64, @floatFromInt(sr)) * 4.0 },
     };
     var columns = try anlz.buildColumnsFromBands(alloc, &bands);
-    defer columns.deinit(alloc); // moved-from: no-op once buildAnalysis runs
-    const input = try anlz.buildAnalysis(alloc, .{
+    defer columns.deinit(alloc);
+    var built = try anlz.buildAnalysis(alloc, .{
         .sample_rate = sr,
         .sample_count = sr,
         .tempo = 120.0,
@@ -1289,11 +1290,12 @@ test "built anlz input serializes and re-parses" {
         .main_cue = 0.0,
         .cues = &.{.{ .hot_cue = 1, .sample_offset = @floatFromInt(sr), .label = "Brëak", .rgb = .{ 0x4D, 0, 0xFF } }},
     }, &columns);
-    defer input.deinit(alloc);
+    defer built.deinit();
+    const input = &built.analysis;
 
     const track_path = try anlz.LenPrefixedWideString.fromUtf8(alloc, "/Contents/track.mp3");
     defer alloc.free(track_path.raw);
-    const files = try anlz.serializeAnalysis(alloc, &input, "/Contents/track.mp3");
+    const files = try anlz.serializeAnalysis(alloc, input, "/Contents/track.mp3");
     defer files.deinit(alloc);
 
     // .DAT: beats, mono previews, then the hot and the memory cue list.
@@ -1647,7 +1649,7 @@ fn reparseThroughAnalysis(
     alloc: std.mem.Allocator,
     comptime which: enum { dat, ext, two_ex },
     sections: []const anlz.Content,
-    analysis_out: *anlz.ParsedAnalysis,
+    analysis_out: *anlz.AnalysisRecord,
 ) !anlz.Anlz {
     const image = try anlz.serializeFile(alloc, &test_file_header_data, sections);
     defer alloc.free(image);
@@ -1707,7 +1709,7 @@ test "a .DAT section the fields cannot reproduce is kept verbatim" {
         .{ .cue_list = .{ .list_type = .memory_cues, .cues = &memory, .entry_header_size = 28 } },
         .{ .waveform_detail = .{} }, // 13: an `.EXT` section
     };
-    var parsed: anlz.ParsedAnalysis = undefined;
+    var parsed: anlz.AnalysisRecord = undefined;
     var back = try reparseThroughAnalysis(alloc, .dat, &sections, &parsed);
     defer back.deinit();
     defer parsed.deinit();
@@ -1777,7 +1779,7 @@ test "an empty .DAT section fills its field and keeps its place" {
         .{ .cue_list = .{ .list_type = .hot_cues, .cues = &hot } },
         .{ .cue_list = .{ .list_type = .memory_cues, .cues = &memory } },
     };
-    var parsed: anlz.ParsedAnalysis = undefined;
+    var parsed: anlz.AnalysisRecord = undefined;
     var back = try reparseThroughAnalysis(alloc, .dat, &sections, &parsed);
     defer back.deinit();
     defer parsed.deinit();
@@ -1803,16 +1805,17 @@ test "an empty .DAT section fills its field and keeps its place" {
 test "buildAnalysis leaves out an empty grid and the empty .DAT previews" {
     const alloc = testing.allocator;
     var columns: anlz.WaveformColumns = .{};
-    const built = try anlz.buildAnalysis(alloc, .{ .sample_rate = 44_100, .sample_count = 0 }, &columns);
-    defer built.deinit(alloc);
+    var built = try anlz.buildAnalysis(alloc, .{ .sample_rate = 44_100, .sample_count = 0 }, &columns);
+    defer built.deinit();
+    const analysis = &built.analysis;
 
-    try testing.expect(built.beats == null);
-    try testing.expect(built.preview_mono == null);
-    try testing.expect(built.tiny_preview == null);
+    try testing.expect(analysis.beats == null);
+    try testing.expect(analysis.preview_mono == null);
+    try testing.expect(analysis.tiny_preview == null);
     // The other waveform sections are written even when empty.
-    try testing.expectEqual(0, built.detail_mono.?.len);
+    try testing.expectEqual(0, analysis.detail_mono.?.len);
 
-    const files = try anlz.serializeAnalysis(alloc, &built, "/Contents/track.mp3");
+    const files = try anlz.serializeAnalysis(alloc, analysis, "/Contents/track.mp3");
     defer files.deinit(alloc);
     // Nothing beyond the path is left for `.DAT`, so it is not written.
     try testing.expect(files.dat == null);
@@ -1866,7 +1869,7 @@ test "an .EXT or .2EX section the fields cannot reproduce is kept verbatim" {
         .{ .song_structure = .{ .data = .{ .mood = .low, .phrases = &phrases2 } } }, // 13
         .{ .beat_grid = .{} }, // 14: a `.DAT` section
     };
-    var parsed: anlz.ParsedAnalysis = undefined;
+    var parsed: anlz.AnalysisRecord = undefined;
     var back = try reparseThroughAnalysis(alloc, .ext, &ext_sections, &parsed);
     defer back.deinit();
     defer parsed.deinit();
@@ -1929,7 +1932,7 @@ test "an .EXT or .2EX section the fields cannot reproduce is kept verbatim" {
         .{ .waveform_3band_scales = .{ .scales = .{ 4, 5, 6 } } }, // 2
         .{ .vbr = .{} }, // 3: a `.DAT` section
     };
-    var parsed2: anlz.ParsedAnalysis = undefined;
+    var parsed2: anlz.AnalysisRecord = undefined;
     var back2 = try reparseThroughAnalysis(alloc, .two_ex, &two_ex_sections, &parsed2);
     defer back2.deinit();
     defer parsed2.deinit();
@@ -2361,7 +2364,7 @@ test "PWV2 zero-code rule: 1 when both accumulators are zero, 2 when only band 2
     try testing.expectEqual(@as(usize, 1), twos);
 }
 
-test "buildAnalysis moves the analysis columns into an input" {
+test "buildAnalysis copies the columns and leaves them with the caller" {
     const alloc = testing.allocator;
     var fixture = try AnalysisFixture.read(alloc, "analysis/sine440_a05.pcm");
     defer fixture.deinit(alloc);
@@ -2369,19 +2372,23 @@ test "buildAnalysis moves the analysis columns into an input" {
         .left = fixture.left,
         .right = fixture.right,
     } });
-    defer columns.deinit(alloc); // moved-from: no-op once buildAnalysis runs
-    const detail_len = columns.detail_mono.len;
-    const preview_ptr = columns.preview_mono.ptr;
+    defer columns.deinit(alloc);
 
-    var input = try anlz.buildAnalysis(alloc, .{ .sample_rate = 44_100, .sample_count = fixture.n }, &columns);
-    defer input.deinit(alloc);
+    var built = try anlz.buildAnalysis(alloc, .{ .sample_rate = 44_100, .sample_count = fixture.n }, &columns);
+    defer built.deinit();
+    const input = &built.analysis;
 
-    // The slices moved, not copied: the columns are empty and the input
-    // owns the same memory.
-    try testing.expectEqual(@as(usize, 0), columns.preview_mono.len);
-    try testing.expectEqual(@as(usize, 0), columns.detail_mono.len);
-    try testing.expectEqual(detail_len, input.detail_mono.?.len);
-    try testing.expectEqual(preview_ptr, input.preview_mono.?.ptr);
+    // Every group is a copy in the record's own memory.
+    inline for (.{
+        "preview_mono", "tiny_preview",  "detail_mono",  "color_preview",
+        "color_detail", "band3_preview", "band3_detail",
+    }) |name| {
+        const theirs = @field(columns, name);
+        const ours = @field(input, name).?;
+        try testing.expect(theirs.len > 0);
+        try testing.expect(theirs.ptr != ours.ptr);
+        try testing.expectEqualSlices(@TypeOf(theirs[0]), theirs, ours);
+    }
     try testing.expectEqual(@as(usize, 400), input.preview_mono.?.len);
     try testing.expectEqual(@as(usize, 100), input.tiny_preview.?.len);
     try testing.expectEqual(@as(usize, 1200), input.color_preview.?.len);

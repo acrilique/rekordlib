@@ -75,13 +75,13 @@ fn makeExport(tmp: *testing.TmpDir, alloc: zig_std.mem.Allocator) ![]u8 {
         },
         .cues = &.{.{ .hot_cue = 1, .sample_offset = sample_rate, .label = "Drop" }},
     }, &columns);
-    defer input.deinit(alloc);
+    defer input.deinit();
 
     const track = try ex.addTrack(.{
         .title = "Some track",
         .tempo = 126.0,
         .file_path = some_path,
-        .analysis = &input,
+        .analysis = &input.analysis,
     });
     _ = try ex.addTrack(.{ .title = "Other track", .file_path = "/Contents/other.mp3" });
     const playlist = try ex.createPlaylist("Chill af", .root);
@@ -238,7 +238,7 @@ test "usage: create an export" {
             .main_cue = drop,
             .cues = &.{.{ .hot_cue = 1, .sample_offset = drop, .label = "Drop" }},
         }, &columns);
-        defer input.deinit(alloc);
+        defer input.deinit();
 
         const track = try ex.addTrack(.{
             .title = "Some track",
@@ -249,7 +249,7 @@ test "usage: create an export" {
             .file_path = "/Contents/Some artist/01 Some track.mp3",
             // Borrowed for the call only: the ANLZ files are serialized right
             // away, so `input` may be freed once addTrack returns.
-            .analysis = &input,
+            .analysis = &input.analysis,
         });
 
         const folder = try ex.createPlaylistFolder("Warmup", .root);
@@ -286,12 +286,12 @@ test "usage: columns from your own bands" {
 
     const detail_len = columns.detail_mono.len;
     try testing.expect(detail_len > 0);
-    const built = try rekordlib.anlz.buildAnalysis(alloc, .{
+    var built = try rekordlib.anlz.buildAnalysis(alloc, .{
         .sample_rate = 44_100,
         .sample_count = 44_100,
     }, &columns);
-    defer built.deinit(alloc);
-    try testing.expectEqual(detail_len, built.detail_mono.?.len);
+    defer built.deinit();
+    try testing.expectEqual(detail_len, built.analysis.detail_mono.?.len);
 }
 
 test "usage: change a playlist's entries" {

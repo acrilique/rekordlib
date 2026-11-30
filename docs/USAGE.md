@@ -106,7 +106,7 @@ var input = try rekordlib.anlz.buildAnalysis(alloc, .{
     .main_cue = drop,
     .cues = &.{.{ .hot_cue = 1, .sample_offset = drop, .label = "Drop" }},
 }, &columns);
-defer input.deinit(alloc);
+defer input.deinit();
 
 const track = try ex.addTrack(.{
     .title = "Some track",
@@ -117,7 +117,7 @@ const track = try ex.addTrack(.{
     .file_path = "/Contents/Some artist/01 Some track.mp3",
     // Borrowed for the call only: the ANLZ files are serialized right
     // away, so `input` may be freed once addTrack returns.
-    .analysis = &input,
+    .analysis = &input.analysis,
 });
 
 const folder = try ex.createPlaylistFolder("Warmup", .root);
@@ -127,7 +127,7 @@ try ex.addTrackToPlaylist(playlist, track.id);
 try ex.save();
 ```
 
-Here we created a new export. `buildColumnsFromPcm` obtained the anlz waveform data from the PCM samples. We added a new track to the export, and added that track to a playlist. The audio file itself is yours to place — `addTrack` only writes the database rows and the ANLZ files. If you add a `file_path` the export already carries, the track is not duplicated: the existing track comes back, with `is_new = false` in the outcome.
+Here we created a new export. `buildColumnsFromPcm` obtained the anlz waveform data from the PCM samples. `buildAnalysis` copied those columns into an `AnalysisRecord`, the same type `trackAnalysis` returns: it owns its `analysis` and frees it in `deinit`, while the columns stay yours to free. We added a new track to the export, and added that track to a playlist. The audio file itself is yours to place — `addTrack` only writes the database rows and the ANLZ files. If you add a `file_path` the export already carries, the track is not duplicated: the existing track comes back, with `is_new = false` in the outcome.
 
 The `buildColumnsFromPcm` function does give you a very good approximation of what Rekordbox would compute. The DSP pipeline it invokes was implemented through black-box reverse engineering, plus a few rounds of AI-assisted static analysis of the Rekordbox binary using Ghidra. It has helped me get a better idea of what the different sections of the ANLZ files actually mean, and I intend to contribute this information to the Pioneer reverse engineering community.
 

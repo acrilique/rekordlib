@@ -1722,7 +1722,9 @@ pub const PerformanceData = struct {
 /// writer ([TrackInput](#rekordlib.device_export.TrackInput).`analysis`).
 /// An optional field is a section: null leaves it out, an empty slice
 /// writes it empty. A sibling is written when it carries any section
-/// beyond its path.
+/// beyond its path. The struct is plain data and owns nothing: an
+/// [AnalysisRecord](#rekordlib.anlz.AnalysisRecord) owns the slices of
+/// one that was built or read.
 pub const Analysis = struct {
     /// Beat grid (`PQTZ`), in `.DAT`.
     beats: ?[]Beat = null,
@@ -1774,34 +1776,6 @@ pub const Analysis = struct {
     ext_other: []Content = &.{},
     /// The same for `.2EX`.
     two_ex_other: []Content = &.{},
-
-    /// Frees what [buildAnalysis](#rekordlib.anlz.buildAnalysis)
-    /// allocates: the beats, the cue lists and the waveform columns. The
-    /// remaining fields are the caller's. A parsed analysis is freed by
-    /// [ParsedAnalysis.deinit](#rekordlib.anlz.ParsedAnalysis.deinit)
-    /// instead.
-    pub fn deinit(input: *const Analysis, alloc: std.mem.Allocator) void {
-        if (input.beats) |beats| alloc.free(beats);
-        if (input.hot_cues) |cues| alloc.free(cues);
-        if (input.memory_cues) |cues| alloc.free(cues);
-        if (input.hot_cues_in_ext) |cues| alloc.free(cues);
-        if (input.memory_cues_in_ext) |cues| alloc.free(cues);
-        if (input.hot_cues_extended) |cues| {
-            freeExtendedCues(alloc, cues);
-            alloc.free(cues);
-        }
-        if (input.memory_cues_extended) |cues| {
-            freeExtendedCues(alloc, cues);
-            alloc.free(cues);
-        }
-        if (input.preview_mono) |data| alloc.free(data);
-        if (input.tiny_preview) |data| alloc.free(data);
-        if (input.detail_mono) |data| alloc.free(data);
-        if (input.color_preview) |data| alloc.free(data);
-        if (input.color_detail) |data| alloc.free(data);
-        if (input.band3_preview) |data| alloc.free(data);
-        if (input.band3_detail) |data| alloc.free(data);
-    }
 };
 
 /// The serialized `ANLZ0000` siblings of one track: what
@@ -1907,19 +1881,22 @@ pub fn serializeAnalysis(
     return files;
 }
 
-/// An [Analysis](#rekordlib.anlz.Analysis) read by
-/// [parseAnalysis](#rekordlib.anlz.parseAnalysis). The arena owns every
-/// slice `analysis` reaches, and serves edits too: allocate a replacement
-/// slice from it and [deinit](#rekordlib.anlz.ParsedAnalysis.deinit)
-/// frees it with the rest.
-pub const ParsedAnalysis = struct {
+/// An [Analysis](#rekordlib.anlz.Analysis) that owns its slices, from
+/// [buildAnalysis](#rekordlib.anlz.buildAnalysis),
+/// [parseAnalysis](#rekordlib.anlz.parseAnalysis) or
+/// [DeviceExport.trackAnalysis](#rekordlib.device_export.DeviceExport.trackAnalysis).
+/// The arena owns every slice `analysis` reaches, and serves edits too:
+/// allocate a replacement slice from it and
+/// [deinit](#rekordlib.anlz.AnalysisRecord.deinit) frees it with the
+/// rest.
+pub const AnalysisRecord = struct {
     arena: *std.heap.ArenaAllocator,
     analysis: Analysis,
 
-    pub fn deinit(parsed: *ParsedAnalysis) void {
-        const child = parsed.arena.child_allocator;
-        parsed.arena.deinit();
-        child.destroy(parsed.arena);
+    pub fn deinit(record: *AnalysisRecord) void {
+        const child = record.arena.child_allocator;
+        record.arena.deinit();
+        child.destroy(record.arena);
     }
 };
 
@@ -1951,7 +1928,7 @@ fn takeCueList(slot: *?[]Cue, list: CueList, entry_size: *?u32) bool {
 /// to [serializeAnalysis](#rekordlib.anlz.serializeAnalysis) with the
 /// same path rebuilds a file Rekordbox wrote byte for byte; a file with
 /// its sections in another order comes back in Rekordbox's order.
-pub fn parseAnalysis(alloc: std.mem.Allocator, files: AnalysisFiles) ParseError!ParsedAnalysis {
+pub fn parseAnalysis(alloc: std.mem.Allocator, files: AnalysisFiles) ParseError!AnalysisRecord {
     const arena = try alloc.create(std.heap.ArenaAllocator);
     errdefer alloc.destroy(arena);
     arena.* = std.heap.ArenaAllocator.init(alloc);
@@ -2077,7 +2054,7 @@ pub fn parseAnalysis(alloc: std.mem.Allocator, files: AnalysisFiles) ParseError!
 /// [buildColumnsFromPcm](#rekordlib.anlz.buildColumnsFromPcm) (byte-exact,
 /// from decoded PCM) or
 /// [buildColumnsFromBands](#rekordlib.anlz.buildColumnsFromBands)
-/// (approximate, from foreign 3-band data), and moved into
+/// (approximate, from foreign 3-band data), and copied by
 /// [buildAnalysis](#rekordlib.anlz.buildAnalysis). All slices are owned by
 /// the caller's allocator and freed by
 /// [deinit](#rekordlib.anlz.WaveformColumns.deinit).
@@ -2523,49 +2500,57 @@ pub fn buildCues(alloc: std.mem.Allocator, cues: []const CueInput, sample_rate: 
 /// composition entry point. The beatgrid is densified by
 /// [expandBeatgrid](#rekordlib.anlz.expandBeatgrid), `pd.main_cue` is
 /// prepended to `pd.cues` as a colorless memory point cue before
-/// [buildCues](#rekordlib.anlz.buildCues) sees one list, and all seven
-/// waveform column groups are **moved** out of `waveforms` (which is left
-/// empty, so an unconditional `defer waveforms.deinit(alloc)` stays
-/// correct; see [WaveformColumns](#rekordlib.anlz.WaveformColumns) for how
-/// to produce them). An empty beat grid, mono preview or tiny preview
+/// [buildCues](#rekordlib.anlz.buildCues) sees one list, and the seven
+/// waveform column groups are copied, so `waveforms` stays the caller's
+/// (see [WaveformColumns](#rekordlib.anlz.WaveformColumns) for how to
+/// produce them). An empty beat grid, mono preview or tiny preview
 /// leaves its section out; the other waveform sections are written even
-/// when empty, as a default `WaveformColumns{}` has them. With any cue, the hot and the memory lists are both
-/// written, one of them possibly empty; without cues there are no cue
-/// sections. All output is owned by `alloc` and freed by
-/// [Analysis.deinit](#rekordlib.anlz.Analysis.deinit).
+/// when empty, as a default `WaveformColumns{}` has them. With any cue,
+/// the hot and the memory lists are both written, one of them possibly
+/// empty; without cues there are no cue sections. The result owns
+/// everything it reaches, in an arena on `alloc`.
 pub fn buildAnalysis(
     alloc: std.mem.Allocator,
     pd: PerformanceData,
-    waveforms: *WaveformColumns,
-) BuildError!Analysis {
-    const beats = try expandBeatgrid(alloc, pd.beatgrid, pd.sample_rate, pd.tempo, pd.sample_count);
-    errdefer alloc.free(beats);
+    waveforms: *const WaveformColumns,
+) BuildError!AnalysisRecord {
+    const arena = try alloc.create(std.heap.ArenaAllocator);
+    errdefer alloc.destroy(arena);
+    arena.* = std.heap.ArenaAllocator.init(alloc);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+
+    const beats = try expandBeatgrid(a, pd.beatgrid, pd.sample_rate, pd.tempo, pd.sample_count);
 
     const lists = if (pd.main_cue) |main_cue| blk: {
         const head = [1]CueInput{.{ .sample_offset = main_cue }};
         const combined = try std.mem.concat(alloc, CueInput, &.{ &head, pd.cues });
         defer alloc.free(combined);
-        break :blk try buildCues(alloc, combined, pd.sample_rate);
-    } else try buildCues(alloc, pd.cues, pd.sample_rate);
+        break :blk try buildCues(a, combined, pd.sample_rate);
+    } else try buildCues(a, pd.cues, pd.sample_rate);
     const has_cues = lists.hot.len + lists.memory.len > 0;
 
-    const out = Analysis{
+    return .{ .arena = arena, .analysis = .{
         .beats = if (beats.len > 0) beats else null,
         .hot_cues = if (has_cues) lists.hot else null,
         .memory_cues = if (has_cues) lists.memory else null,
         .hot_cues_extended = if (has_cues) lists.hot_extended else null,
         .memory_cues_extended = if (has_cues) lists.memory_extended else null,
-        .preview_mono = if (waveforms.preview_mono.len > 0) waveforms.preview_mono else null,
-        .tiny_preview = if (waveforms.tiny_preview.len > 0) waveforms.tiny_preview else null,
-        .detail_mono = waveforms.detail_mono,
-        .color_preview = waveforms.color_preview,
-        .color_detail = waveforms.color_detail,
-        .band3_preview = waveforms.band3_preview,
-        .band3_detail = waveforms.band3_detail,
+        .preview_mono = if (waveforms.preview_mono.len > 0)
+            try a.dupe(WaveformPreviewColumn, waveforms.preview_mono)
+        else
+            null,
+        .tiny_preview = if (waveforms.tiny_preview.len > 0)
+            try a.dupe(TinyWaveformPreviewColumn, waveforms.tiny_preview)
+        else
+            null,
+        .detail_mono = try a.dupe(WaveformPreviewColumn, waveforms.detail_mono),
+        .color_preview = try a.dupe(WaveformColorPreviewColumn, waveforms.color_preview),
+        .color_detail = try a.dupe(WaveformColorDetailColumn, waveforms.color_detail),
+        .band3_preview = try a.dupe(Waveform3BandColumn, waveforms.band3_preview),
+        .band3_detail = try a.dupe(Waveform3BandColumn, waveforms.band3_detail),
         .band3_scales = waveforms.band3_scales,
-    };
-    waveforms.* = .{};
-    return out;
+    } };
 }
 
 // ---------------------------------------------------------------------------
