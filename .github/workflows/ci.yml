@@ -14,10 +14,6 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  # Keep in sync with minimum_zig_version in build.zig.zon.
-  ZIG_VERSION: 0.17.0
-
 jobs:
   fmt:
     name: zig fmt
@@ -25,8 +21,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
       - run: zig fmt --check .
 
   build-and-test:
@@ -41,7 +35,6 @@ jobs:
       - uses: actions/checkout@v5
       - uses: mlugg/setup-zig@v2
         with:
-          version: ${{ env.ZIG_VERSION }}
           cache-key: ${{ matrix.onelibrary }}
       - name: Install system SQLCipher
         if: matrix.onelibrary == 'system-sqlcipher'
@@ -69,7 +62,6 @@ jobs:
       - uses: actions/checkout@v5
       - uses: mlugg/setup-zig@v2
         with:
-          version: ${{ env.ZIG_VERSION }}
           cache-key: ${{ matrix.onelibrary }}
       - name: Test
         run: zig build test -Donelibrary=${{ matrix.onelibrary }} --summary all
@@ -84,8 +76,6 @@ jobs:
       - uses: actions/checkout@v5
       # rekordlib-sys builds the C library with `zig build`.
       - uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
       # Holds the Zig cache too: build.rs keeps it under the crate's OUT_DIR.
       - uses: actions/cache@v4
         with:
@@ -102,8 +92,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
       # Vendored mode keeps this job self-contained (no system SQLCipher) and
       # comptime-includes the OneLibrary backend, so it appears in the docs.
       - name: Build docs
