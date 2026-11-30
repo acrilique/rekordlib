@@ -85,6 +85,7 @@ jobs:
           key: rust-${{ runner.os }}-${{ hashFiles('build.zig', 'build.zig.zon', 'src/**', 'include/**', 'vendor/**', 'bindings/rust/**') }}
           restore-keys: rust-${{ runner.os }}-
       - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
 
