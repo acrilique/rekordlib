@@ -2507,7 +2507,7 @@ test "repeated tag calls add no second category or junction" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var mood: device_export.TagId = undefined;
+    var mood: device_export.TagCategoryId = undefined;
     var track: device_export.TrackId = undefined;
     {
         var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
@@ -2567,9 +2567,9 @@ test "a category cannot take another category's name" {
     const mood = try ex.getOrCreateTagCategory("Mood");
     const energy = try ex.getOrCreateTagCategory("Energy");
 
-    try testing.expectError(error.DuplicateName, ex.renameTag(energy, "Mood"));
-    try ex.renameTag(mood, "Mood");
-    try ex.renameTag(energy, "Drive");
+    try testing.expectError(error.DuplicateName, ex.renameTagCategory(energy, "Mood"));
+    try ex.renameTagCategory(mood, "Mood");
+    try ex.renameTagCategory(energy, "Drive");
     try testing.expectEqual(energy, try ex.getOrCreateTagCategory("Drive"));
     try testing.expectEqual(mood, try ex.getOrCreateTagCategory("Mood"));
 }
@@ -2591,14 +2591,11 @@ fn expectTagOrder(
     }
 }
 
-fn tagIdOf(ex: *device_export.DeviceExport, name: []const u8) !device_export.TagId {
+fn tagCategoryIdByName(ex: *device_export.DeviceExport, name: []const u8) !device_export.TagCategoryId {
     var tree = try ex.tags();
     defer tree.deinit();
     for (tree.categories) |category| {
         if (std.mem.eql(u8, category.name, name)) return category.id;
-        for (category.tags) |tag_row| {
-            if (std.mem.eql(u8, tag_row.name, name)) return tag_row.id;
-        }
     }
     return error.TestUnexpectedResult;
 }
@@ -2622,8 +2619,8 @@ test "tags and categories can be moved among their siblings" {
         try tagTrack(&ex, track, mood, &.{ "Dark", "Warm", "Hazy" });
         try tagTrack(&ex, track, energy, &.{ "High", "Low" });
 
-        try ex.moveTag(try tagIdOf(&ex, "Hazy"), 0);
-        try ex.moveTag(mood, 99);
+        try ex.moveTag(try tagIdByName(&ex, "Hazy"), 0);
+        try ex.moveTagCategory(mood, 99);
         try testing.expectError(error.UnknownTag, ex.moveTag(.fromInt(999), 0));
         try expectTagOrder(&ex, &.{
             .{ .name = "Energy", .names = &.{ "High", "Low" } },
@@ -2646,8 +2643,8 @@ test "tags and categories can be moved among their siblings" {
             .{ .name = "Last", .names = &.{} },
         });
         // Saved rows move too.
-        try ex.moveTag(try tagIdOf(&ex, "Late"), 1);
-        try ex.moveTag(try tagIdOf(&ex, "Last"), 0);
+        try ex.moveTag(try tagIdByName(&ex, "Late"), 1);
+        try ex.moveTagCategory(try tagCategoryIdByName(&ex, "Last"), 0);
         try ex.save();
     }
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
@@ -2710,8 +2707,8 @@ test "tags can be moved to another category" {
         try tagTrack(&ex, track, mood, &.{ "Dark", "Warm", "Hazy" });
         try tagTrack(&ex, track, energy, &.{ "High", "Low" });
         _ = try ex.getOrCreateTag(energy, "Hazy");
-        warm = try tagIdOf(&ex, "Warm");
-        high = try tagIdOf(&ex, "High");
+        warm = try tagIdByName(&ex, "Warm");
+        high = try tagIdByName(&ex, "High");
 
         // Rows that never saved move, both categories closing ranks.
         try ex.moveTagToCategory(warm, energy, 1);
@@ -2725,10 +2722,10 @@ test "tags can be moved to another category" {
         try testing.expectError(error.UnknownTag, ex.moveTagToCategory(.fromInt(999), mood, 0));
         try testing.expectError(error.UnknownTagCategory, ex.moveTagToCategory(warm, .fromInt(999), 0));
         // A category is not a tag, nor a tag a category.
-        try testing.expectError(error.NotATag, ex.moveTagToCategory(mood, energy, 0));
-        try testing.expectError(error.NotATagCategory, ex.moveTagToCategory(warm, high, 0));
+        try testing.expectError(error.NotATag, ex.moveTagToCategory(.fromInt(mood.int()), energy, 0));
+        try testing.expectError(error.NotATagCategory, ex.moveTagToCategory(warm, .fromInt(high.int()), 0));
         // Energy already has a "Hazy"; the first in tree order is Mood's.
-        const mood_hazy = try tagIdOf(&ex, "Hazy");
+        const mood_hazy = try tagIdByName(&ex, "Hazy");
         try testing.expectError(error.DuplicateName, ex.moveTagToCategory(mood_hazy, energy, 0));
 
         // The name index followed: the old category's name is free
@@ -2798,7 +2795,7 @@ test "tag reads list categories, tags, and a track's tags" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var mood: device_export.TagId = undefined;
+    var mood: device_export.TagCategoryId = undefined;
     var id1: device_export.TrackId = undefined;
     {
         var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
@@ -2930,7 +2927,7 @@ test "tag reads leave exportExt.pdb unwritten" {
 fn tagTrack(
     ex: *device_export.DeviceExport,
     track: device_export.TrackId,
-    category: device_export.TagId,
+    category: device_export.TagCategoryId,
     names: []const []const u8,
 ) !void {
     var ids: [8]device_export.TagId = undefined;
@@ -2970,7 +2967,7 @@ test "tags can be taken off a track" {
 
     var t1: device_export.TrackId = undefined;
     var t2: device_export.TrackId = undefined;
-    var category: device_export.TagId = undefined;
+    var category: device_export.TagCategoryId = undefined;
     {
         var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
@@ -3049,7 +3046,7 @@ test "OL-only roots take tags off a track" {
     try copyFixtureOlDb(&tmp, io, alloc);
 
     const track = device_export.TrackId.fromInt(1);
-    var category: device_export.TagId = undefined;
+    var category: device_export.TagCategoryId = undefined;
     {
         var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
         defer ex.deinit();
@@ -3087,7 +3084,7 @@ test "OL-only roots take tags off a track" {
 
 fn expectTagLabels(
     ex: *device_export.DeviceExport,
-    category: device_export.TagId,
+    category: device_export.TagCategoryId,
     want_name: []const u8,
     want: []const []const u8,
 ) !void {
@@ -3112,7 +3109,7 @@ test "tags can be created before any track carries them" {
     const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     defer alloc.free(tmp_path);
 
-    var category: device_export.TagId = undefined;
+    var category: device_export.TagCategoryId = undefined;
     var warm: device_export.TagId = undefined;
     var dark: device_export.TagId = undefined;
     {
@@ -3125,7 +3122,7 @@ test "tags can be created before any track carries them" {
         try testing.expectEqual(warm, try ex.getOrCreateTag(category, "Warm"));
         try testing.expectError(error.UnknownTagCategory, ex.getOrCreateTag(.fromInt(999), "x"));
         // A tag is not a category.
-        try testing.expectError(error.NotATagCategory, ex.getOrCreateTag(warm, "x"));
+        try testing.expectError(error.NotATagCategory, ex.getOrCreateTag(.fromInt(warm.int()), "x"));
         try expectTagLabels(&ex, category, "Mood", &.{ "Warm", "Dark" });
         try ex.save();
     }
@@ -3196,7 +3193,7 @@ test "tags and categories can be renamed" {
     defer alloc.free(tmp_path);
 
     var track: device_export.TrackId = undefined;
-    var category: device_export.TagId = undefined;
+    var category: device_export.TagCategoryId = undefined;
     var warm: device_export.TagId = undefined;
     var dark: device_export.TagId = undefined;
     {
@@ -3210,7 +3207,7 @@ test "tags and categories can be renamed" {
 
         // Rows that never saved rename and read back at once.
         try ex.renameTag(warm, "Hot");
-        try ex.renameTag(category, "Feel");
+        try ex.renameTagCategory(category, "Feel");
         try expectTagLabels(&ex, category, "Feel", &.{ "Hot", "Dark" });
         try testing.expectError(error.DuplicateName, ex.renameTag(dark, "Hot"));
         try ex.renameTag(warm, "Hot");
@@ -3225,7 +3222,7 @@ test "tags and categories can be renamed" {
 
         // Rows read from disk, the new name longer than the old.
         try ex.renameTag(warm, "Hotter than before");
-        try ex.renameTag(category, "A longer category name");
+        try ex.renameTagCategory(category, "A longer category name");
         try testing.expectError(error.DuplicateName, ex.renameTag(dark, "Hotter than before"));
         // The new name dedups; the old one is free again.
         try tagTrack(&ex, track, category, &.{ "Hotter than before", "Hot" });
@@ -3269,7 +3266,7 @@ test "OL-only roots rename tags" {
     try copyFixtureOlDb(&tmp, io, alloc);
 
     // The fixture's own tree: category 1 "Genre" holds "Techno" and "Trap".
-    const genre = device_export.TagId.fromInt(1);
+    const genre = device_export.TagCategoryId.fromInt(1);
     var techno: device_export.TagId = undefined;
     var fresh: device_export.TagId = undefined;
     {
@@ -3278,7 +3275,7 @@ test "OL-only roots rename tags" {
         techno = try tagIdByName(&ex, "Techno");
         const trap = try tagIdByName(&ex, "Trap");
         try ex.renameTag(techno, "Tekno");
-        try ex.renameTag(genre, "Style");
+        try ex.renameTagCategory(genre, "Style");
         try testing.expectError(error.DuplicateName, ex.renameTag(trap, "Tekno"));
 
         try tagTrack(&ex, .fromInt(1), genre, &.{"Gabber"});
@@ -3312,8 +3309,8 @@ test "tags and categories can be removed" {
 
     var t1: device_export.TrackId = undefined;
     var t2: device_export.TrackId = undefined;
-    var mood: device_export.TagId = undefined;
-    var energy: device_export.TagId = undefined;
+    var mood: device_export.TagCategoryId = undefined;
+    var energy: device_export.TagCategoryId = undefined;
     {
         var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), tmp_path, .{});
         defer ex.deinit();
@@ -3350,7 +3347,7 @@ test "tags and categories can be removed" {
         try testing.expect(warm_again != warm);
 
         // A category takes its tags along.
-        try ex.removeTag(energy);
+        try ex.removeTagCategory(energy);
         try expectTrackTags(&ex, t1, &.{dark});
         try testing.expectError(error.UnknownTagCategory, ex.getOrCreateTag(energy, "High"));
         try testing.expectError(error.TestUnexpectedResult, tagIdByName(&ex, "High"));
@@ -3358,7 +3355,7 @@ test "tags and categories can be removed" {
         // So does one that never saved.
         const unsaved = try ex.getOrCreateTagCategory("Unsaved");
         try tagTrack(&ex, t1, unsaved, &.{"Gone"});
-        try ex.removeTag(unsaved);
+        try ex.removeTagCategory(unsaved);
         try expectTrackTags(&ex, t1, &.{dark});
         try ex.save();
     }
@@ -3408,8 +3405,8 @@ test "OL-only roots remove tags" {
     // The fixture's own tree: 4 categories and 24 tags, 8 of them under
     // category 2 "Components".
     const track = device_export.TrackId.fromInt(1);
-    const genre = device_export.TagId.fromInt(1);
-    const components = device_export.TagId.fromInt(2);
+    const genre = device_export.TagCategoryId.fromInt(1);
+    const components = device_export.TagCategoryId.fromInt(2);
     var trap: device_export.TagId = undefined;
     {
         var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
@@ -3424,10 +3421,10 @@ test "OL-only roots remove tags" {
         defer ex.deinit();
         const techno = try tagIdByName(&ex, "Techno");
         try ex.removeTag(techno);
-        try ex.removeTag(components);
+        try ex.removeTagCategory(components);
         try expectTrackTags(&ex, track, &.{trap});
         try testing.expectError(error.TestUnexpectedResult, tagIdByName(&ex, "Piano"));
-        try testing.expectError(error.UnknownTag, ex.removeTag(components));
+        try testing.expectError(error.UnknownTagCategory, ex.removeTagCategory(components));
 
         try tagTrack(&ex, track, genre, &.{"Gabber"});
         try ex.removeTag(try tagIdByName(&ex, "Gabber"));
@@ -3487,10 +3484,10 @@ test "add tags rejects an id that is not a tag" {
     const warm = try ex.getOrCreateTag(cat, "Warm");
 
     try testing.expectError(error.UnknownTag, ex.addTagsToTrack(id, &.{.fromInt(999)}));
-    try testing.expectError(error.NotATag, ex.addTagsToTrack(id, &.{cat}));
+    try testing.expectError(error.NotATag, ex.addTagsToTrack(id, &.{.fromInt(cat.int())}));
     // One bad id fails the call before the tags ahead of it land.
     try testing.expectError(error.UnknownTag, ex.addTagsToTrack(id, &.{ warm, .fromInt(999) }));
-    try testing.expectError(error.NotATag, ex.addTagsToTrack(id, &.{ warm, cat }));
+    try testing.expectError(error.NotATag, ex.addTagsToTrack(id, &.{ warm, .fromInt(cat.int()) }));
     try expectTrackTags(&ex, id, &.{});
     // The track is validated first.
     try testing.expectError(error.UnknownTrack, ex.addTagsToTrack(.fromInt(888), &.{.fromInt(999)}));
@@ -3499,6 +3496,52 @@ test "add tags rejects an id that is not a tag" {
     try expectTrackTags(&ex, id, &.{});
     try ex.addTagsToTrack(id, &.{warm});
     try expectTrackTags(&ex, id, &.{warm});
+}
+
+test "tag and category methods reject an id of the other kind" {
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpExportPath(&tmp, alloc);
+    defer alloc.free(root);
+
+    var ex = try device_export.DeviceExport.create(alloc, io, std.Io.Dir.cwd(), root, .{});
+    defer ex.deinit();
+
+    // An export with no tag database knows neither kind.
+    try testing.expectError(error.UnknownTag, ex.renameTag(.fromInt(1), "x"));
+    try testing.expectError(error.UnknownTagCategory, ex.renameTagCategory(.fromInt(1), "x"));
+    try testing.expectError(error.UnknownTagCategory, ex.moveTagCategory(.fromInt(1), 0));
+    try testing.expectError(error.UnknownTagCategory, ex.removeTagCategory(.fromInt(1)));
+
+    const mood = try ex.getOrCreateTagCategory("Mood");
+    _ = try ex.getOrCreateTagCategory("Energy");
+    const dark = try ex.getOrCreateTag(mood, "Dark");
+    _ = try ex.getOrCreateTag(mood, "Warm");
+    const mood_as_tag = device_export.TagId.fromInt(mood.int());
+    const dark_as_category = device_export.TagCategoryId.fromInt(dark.int());
+
+    try testing.expectError(error.NotATag, ex.renameTag(mood_as_tag, "x"));
+    try testing.expectError(error.NotATag, ex.moveTag(mood_as_tag, 1));
+    try testing.expectError(error.NotATag, ex.removeTag(mood_as_tag));
+    try testing.expectError(error.NotATagCategory, ex.renameTagCategory(dark_as_category, "x"));
+    try testing.expectError(error.NotATagCategory, ex.moveTagCategory(dark_as_category, 1));
+    try testing.expectError(error.NotATagCategory, ex.removeTagCategory(dark_as_category));
+
+    try testing.expectError(error.UnknownTag, ex.renameTag(.fromInt(999), "x"));
+    try testing.expectError(error.UnknownTag, ex.moveTag(.fromInt(999), 0));
+    try testing.expectError(error.UnknownTag, ex.removeTag(.fromInt(999)));
+    try testing.expectError(error.UnknownTagCategory, ex.renameTagCategory(.fromInt(999), "x"));
+    try testing.expectError(error.UnknownTagCategory, ex.moveTagCategory(.fromInt(999), 0));
+    try testing.expectError(error.UnknownTagCategory, ex.removeTagCategory(.fromInt(999)));
+
+    // None of it changed the tree.
+    try expectTagOrder(&ex, &.{
+        .{ .name = "Mood", .names = &.{ "Dark", "Warm" } },
+        .{ .name = "Energy", .names = &.{} },
+    });
 }
 
 test "a saved tag put on another track lands at save" {
@@ -3551,7 +3594,7 @@ test "tag calls reject an empty name" {
     try testing.expectError(error.EmptyName, ex.getOrCreateTag(cat, ""));
     const warm = try ex.getOrCreateTag(cat, "Warm");
     try testing.expectError(error.EmptyName, ex.renameTag(warm, ""));
-    try testing.expectError(error.EmptyName, ex.renameTag(cat, ""));
+    try testing.expectError(error.EmptyName, ex.renameTagCategory(cat, ""));
     try ex.save();
 
     try expectTagOrder(&ex, &.{.{ .name = "My Tags", .names = &.{"Warm"} }});

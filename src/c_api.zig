@@ -936,15 +936,23 @@ pub export fn rl_export_remove_tags_from_track(
     return .ok;
 }
 
+// One id space in C: these three take a tag's id or a category's.
+
 pub export fn rl_export_rename_tag(e: ?*Export, tag: u32, name: Str) Status {
     const x = e orelse return invalid("export is NULL");
-    x.inner.renameTag(.fromInt(tag), slice(name)) catch |err| return fail(x, err);
+    x.inner.renameTag(.fromInt(tag), slice(name)) catch |tag_err| switch (tag_err) {
+        error.NotATag => x.inner.renameTagCategory(.fromInt(tag), slice(name)) catch |err| return fail(x, err),
+        else => return fail(x, tag_err),
+    };
     return .ok;
 }
 
 pub export fn rl_export_move_tag(e: ?*Export, tag: u32, position: usize) Status {
     const x = e orelse return invalid("export is NULL");
-    x.inner.moveTag(.fromInt(tag), position) catch |err| return fail(x, err);
+    x.inner.moveTag(.fromInt(tag), position) catch |tag_err| switch (tag_err) {
+        error.NotATag => x.inner.moveTagCategory(.fromInt(tag), position) catch |err| return fail(x, err),
+        else => return fail(x, tag_err),
+    };
     return .ok;
 }
 
@@ -957,7 +965,10 @@ pub export fn rl_export_move_tag_to_category(e: ?*Export, tag: u32, category: u3
 
 pub export fn rl_export_remove_tag(e: ?*Export, tag: u32) Status {
     const x = e orelse return invalid("export is NULL");
-    x.inner.removeTag(.fromInt(tag)) catch |err| return fail(x, err);
+    x.inner.removeTag(.fromInt(tag)) catch |tag_err| switch (tag_err) {
+        error.NotATag => x.inner.removeTagCategory(.fromInt(tag)) catch |err| return fail(x, err),
+        else => return fail(x, tag_err),
+    };
     return .ok;
 }
 

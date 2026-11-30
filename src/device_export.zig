@@ -686,12 +686,12 @@ pub const PlaylistNodeId = enum(u32) {
     }
 };
 
-/// A tag category or leaf tag — one id space (`exportExt.pdb`'s
-/// [TagOrCategory](#rekordlib.pdb.TagOrCategory) rows); categories are
-/// the ones
-/// [DeviceExport.getOrCreateTagCategory](#rekordlib.device_export.DeviceExport.getOrCreateTagCategory)
-/// mints, leaves attach under one through
-/// [DeviceExport.getOrCreateTag](#rekordlib.device_export.DeviceExport.getOrCreateTag).
+/// A leaf tag. Tags and their categories share one id space
+/// (`exportExt.pdb`'s [TagOrCategory](#rekordlib.pdb.TagOrCategory)
+/// rows), so an id built with `fromInt` can name a category: the tag
+/// methods then fail with `NotATag`.
+/// [DeviceExport.getOrCreateTag](#rekordlib.device_export.DeviceExport.getOrCreateTag)
+/// mints them.
 pub const TagId = enum(u32) {
     _,
 
@@ -702,6 +702,26 @@ pub const TagId = enum(u32) {
 
     /// The underlying integer.
     pub fn int(id: TagId) u32 {
+        return @backingInt(id);
+    }
+};
+
+/// A tag category, in the id space it shares with
+/// [TagId](#rekordlib.device_export.TagId): one built with `fromInt`
+/// from a tag's integer fails the category methods with
+/// `NotATagCategory`.
+/// [DeviceExport.getOrCreateTagCategory](#rekordlib.device_export.DeviceExport.getOrCreateTagCategory)
+/// mints them.
+pub const TagCategoryId = enum(u32) {
+    _,
+
+    /// The id naming integer `n`.
+    pub fn fromInt(n: u32) TagCategoryId {
+        return @fromBackingInt(n);
+    }
+
+    /// The underlying integer.
+    pub fn int(id: TagCategoryId) u32 {
         return @backingInt(id);
     }
 };
@@ -906,10 +926,10 @@ pub const MovePlaylistError = PlaylistEditError || error{CyclicMove};
 
 /// Error of the tag methods: the
 /// [EditError](#rekordlib.device_export.EditError) reasons, or an id
-/// that does not fit — `UnknownTag` names neither a tag nor a category,
-/// `NotATag` names a category where a tag is needed,
-/// `UnknownTagCategory` and `NotATagCategory` are the same for a
-/// category, and `UnknownTrack` names no track.
+/// that does not fit — `UnknownTag` names nothing where a tag is
+/// needed, `NotATag` names a category there, `UnknownTagCategory` and
+/// `NotATagCategory` are the same for a category, and `UnknownTrack`
+/// names no track.
 pub const TagError = EditError ||
     error{ UnknownTag, NotATag, UnknownTagCategory, NotATagCategory, UnknownTrack };
 
@@ -924,7 +944,9 @@ pub const TagEditError = TagError || pdb.Database.RemoveRowError;
 pub const TagNameError = TagError || error{EmptyName};
 
 /// Error of
-/// [DeviceExport.renameTag](#rekordlib.device_export.DeviceExport.renameTag):
+/// [DeviceExport.renameTag](#rekordlib.device_export.DeviceExport.renameTag)
+/// and
+/// [DeviceExport.renameTagCategory](#rekordlib.device_export.DeviceExport.renameTagCategory):
 /// the [TagEditError](#rekordlib.device_export.TagEditError) reasons,
 /// `DuplicateName` — another tag of the same category, or another
 /// category, already carries the name — or `EmptyName`.
@@ -4910,7 +4932,7 @@ pub const DeviceExport = struct {
     /// an existing category queues no write. When the export carries a
     /// OneLibrary db a new category mirrors into its `myTag` tree under
     /// the same id.
-    pub fn getOrCreateTagCategory(e: *DeviceExport, name: []const u8) TagNameError!TagId {
+    pub fn getOrCreateTagCategory(e: *DeviceExport, name: []const u8) TagNameError!TagCategoryId {
         if (name.len == 0) return error.EmptyName;
         const state = try e.tagStateMut();
         try e.primeOlStore();
@@ -4960,7 +4982,7 @@ pub const DeviceExport = struct {
     /// so no side gains a duplicate.
     /// [addTagsToTrack](#rekordlib.device_export.DeviceExport.addTagsToTrack)
     /// puts the tag on a track.
-    pub fn getOrCreateTag(e: *DeviceExport, category: TagId, name: []const u8) TagNameError!TagId {
+    pub fn getOrCreateTag(e: *DeviceExport, category: TagCategoryId, name: []const u8) TagNameError!TagId {
         if (name.len == 0) return error.EmptyName;
         const category_id = category.int();
         const state = try e.tagStateMut();
@@ -5101,22 +5123,37 @@ pub const DeviceExport = struct {
         });
     }
 
-    /// Renames a tag or a tag category; its id, position and the tracks
-    /// carrying it stay. `tag` must name an existing tag or category,
-    /// else `UnknownTag`. A tag cannot take a name another tag of
-    /// its category already carries, nor a category the name of another
-    /// category (`DuplicateName`), and neither an empty one
+    /// Renames a tag; its id, position and the tracks carrying it stay.
+    /// `tag` must name an existing tag, else `UnknownTag` (`NotATag` for
+    /// a category's id). A tag cannot take a name another tag of its
+    /// category already carries (`DuplicateName`), nor an empty one
     /// (`EmptyName`). The OneLibrary `myTag` row follows.
     pub fn renameTag(e: *DeviceExport, tag: TagId, name: []const u8) RenameTagError!void {
+        return e.renameTagNode(tag.int(), .tag, name);
+    }
+
+    /// Renames a tag category; its id, position and tags stay.
+    /// `category` must name an existing category, else
+    /// `UnknownTagCategory` (`NotATagCategory` for a tag's id). A
+    /// category cannot take the name of another category
+    /// (`DuplicateName`), nor an empty one (`EmptyName`). The OneLibrary
+    /// `myTag` row follows.
+    pub fn renameTagCategory(
+        e: *DeviceExport,
+        category: TagCategoryId,
+        name: []const u8,
+    ) RenameTagError!void {
+        return e.renameTagNode(category.int(), .category, name);
+    }
+
+    fn renameTagNode(e: *DeviceExport, id: u32, kind: TagKind, name: []const u8) RenameTagError!void {
         if (name.len == 0) return error.EmptyName;
-        const id = tag.int();
         const state = try e.tagStateMut();
         try e.primeOlStore();
         try e.ensureExtLoaded();
-        if (e.ext_pdb_state != .loaded) return error.UnknownTag;
+        const old = try e.tagRowOfKind(id, kind);
         const db = &e.ext_pdb_state.loaded;
-        const old = (try findTagRow(db, id)) orelse return error.UnknownTag;
-        const is_leaf = old.raw_is_category == 0;
+        const is_leaf = kind == .tag;
 
         const sa = state.arena.allocator();
         var owned_name: []const u8 = &.{};
@@ -5175,23 +5212,37 @@ pub const DeviceExport = struct {
         }
     }
 
-    /// Moves a tag among the tags of its category, or a category among
-    /// the categories, to `position` — counted from 0 among the other
-    /// siblings; a position past the end appends. A tag stays in its
-    /// category
+    /// Moves a tag among the tags of its category to `position` —
+    /// counted from 0 among the other tags; a position past the end
+    /// appends. The tag stays in its category
     /// ([moveTagToCategory](#rekordlib.device_export.DeviceExport.moveTagToCategory)
-    /// changes it). `tag` must name an existing tag or category, else
-    /// `UnknownTag`. The siblings renumber densely. The
+    /// changes it). `tag` must name an existing tag, else `UnknownTag`
+    /// (`NotATag` for a category's id). The tags renumber densely. The
     /// OneLibrary `myTag` rows follow.
     pub fn moveTag(e: *DeviceExport, tag: TagId, position: usize) TagEditError!void {
-        const id = tag.int();
+        return e.moveTagNode(tag.int(), .tag, position);
+    }
+
+    /// Moves a category among the categories to `position` — counted
+    /// from 0 among the other categories; a position past the end
+    /// appends. `category` must name an existing category, else
+    /// `UnknownTagCategory` (`NotATagCategory` for a tag's id). The
+    /// categories renumber densely. The OneLibrary `myTag` rows follow.
+    pub fn moveTagCategory(
+        e: *DeviceExport,
+        category: TagCategoryId,
+        position: usize,
+    ) TagEditError!void {
+        return e.moveTagNode(category.int(), .category, position);
+    }
+
+    fn moveTagNode(e: *DeviceExport, id: u32, kind: TagKind, position: usize) TagEditError!void {
         const state = try e.tagStateMut();
         try e.primeOlStore();
         try e.ensureExtLoaded();
-        if (e.ext_pdb_state != .loaded) return error.UnknownTag;
+        const target = try e.tagRowOfKind(id, kind);
         const db = &e.ext_pdb_state.loaded;
-        const target = (try findTagRow(db, id)) orelse return error.UnknownTag;
-        const is_category = target.raw_is_category != 0;
+        const is_category = kind == .category;
 
         var siblings = std.ArrayList(*pdb.TagOrCategory).empty;
         defer siblings.deinit(e.alloc);
@@ -5230,7 +5281,7 @@ pub const DeviceExport = struct {
     pub fn moveTagToCategory(
         e: *DeviceExport,
         tag: TagId,
-        category: TagId,
+        category: TagCategoryId,
         position: usize,
     ) MoveTagError!void {
         const id = tag.int();
@@ -5238,10 +5289,8 @@ pub const DeviceExport = struct {
         const state = try e.tagStateMut();
         try e.primeOlStore();
         try e.ensureExtLoaded();
-        if (e.ext_pdb_state != .loaded) return error.UnknownTag;
+        const target = try e.tagRowOfKind(id, .tag);
         const db = &e.ext_pdb_state.loaded;
-        const target = (try findTagRow(db, id)) orelse return error.UnknownTag;
-        if (target.raw_is_category != 0) return error.NotATag;
         try checkTagCategory(e, state, category_id);
         const old_category = target.parent_id;
         if (old_category == category_id) return e.moveTag(tag, position);
@@ -5297,6 +5346,26 @@ pub const DeviceExport = struct {
         state.tag_leaf_counts.putAssumeCapacity(category_id, .{ .next = @intCast(joined.items.len) });
     }
 
+    /// The tag-database row of `id`, which must be of `kind`: an id that
+    /// names nothing is `UnknownTag` or `UnknownTagCategory`, one of the
+    /// other kind `NotATag` or `NotATagCategory`.
+    fn tagRowOfKind(
+        e: *DeviceExport,
+        id: u32,
+        kind: TagKind,
+    ) (ScanError || error{ UnknownTag, NotATag, UnknownTagCategory, NotATagCategory })!*pdb.TagOrCategory {
+        const found = if (e.ext_pdb_state == .loaded) try findTagRow(&e.ext_pdb_state.loaded, id) else null;
+        const row = found orelse return switch (kind) {
+            .tag => error.UnknownTag,
+            .category => error.UnknownTagCategory,
+        };
+        const is_category = row.raw_is_category != 0;
+        return switch (kind) {
+            .tag => if (is_category) error.NotATag else row,
+            .category => if (is_category) row else error.NotATagCategory,
+        };
+    }
+
     /// Orders sibling tag rows by position. Stable, so rows sharing a
     /// position keep their row order.
     fn sortTagsByPosition(rows: []*pdb.TagOrCategory) void {
@@ -5322,20 +5391,32 @@ pub const DeviceExport = struct {
         }
     }
 
-    /// Removes a tag, taking it off every track that carries it, or a
-    /// tag category with all of its tags. `tag` must name an existing
-    /// tag or category, else `UnknownTag`. The ids are not reused
-    /// within the session, and the tags left keep their positions. The
-    /// OneLibrary `myTag` rows and their junctions follow.
+    /// Removes a tag, taking it off every track that carries it. `tag`
+    /// must name an existing tag, else `UnknownTag` (`NotATag` for a
+    /// category's id). The id is not reused within the session, and the
+    /// tags left keep their positions. The OneLibrary `myTag` row and
+    /// its junctions follow.
     pub fn removeTag(e: *DeviceExport, tag: TagId) TagEditError!void {
-        const id = tag.int();
+        return e.removeTagNode(tag.int(), .tag);
+    }
+
+    /// Removes a tag category with all of its tags, taking them off
+    /// every track that carries one. `category` must name an existing
+    /// category, else `UnknownTagCategory` (`NotATagCategory` for a
+    /// tag's id). The ids are not reused within the session, and the
+    /// categories left keep their positions. The OneLibrary `myTag` rows
+    /// and their junctions follow.
+    pub fn removeTagCategory(e: *DeviceExport, category: TagCategoryId) TagEditError!void {
+        return e.removeTagNode(category.int(), .category);
+    }
+
+    fn removeTagNode(e: *DeviceExport, id: u32, kind: TagKind) TagEditError!void {
         const state = try e.tagStateMut();
         try e.primeOlStore();
         try e.ensureExtLoaded();
-        if (e.ext_pdb_state != .loaded) return error.UnknownTag;
+        _ = try e.tagRowOfKind(id, kind);
         const db = &e.ext_pdb_state.loaded;
-        const target = (try findTagRow(db, id)) orelse return error.UnknownTag;
-        const is_category = target.raw_is_category != 0;
+        const is_category = kind == .category;
 
         var doomed = std.AutoArrayHashMapUnmanaged(i64, void).empty;
         defer doomed.deinit(e.alloc);
@@ -5995,10 +6076,12 @@ pub const TagCategory = struct {
     /// The id
     /// [getOrCreateTag](#rekordlib.device_export.DeviceExport.getOrCreateTag)
     /// takes.
-    id: TagId,
+    id: TagCategoryId,
     name: []const u8,
     tags: []Tag,
 };
+
+const TagKind = enum { tag, category };
 
 /// The export's tag tree, owned by one arena.
 pub const TagTree = struct {

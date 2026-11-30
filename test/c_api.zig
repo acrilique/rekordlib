@@ -335,6 +335,16 @@ test "edits made through the C API land at save" {
         try ok(h.rl_export_remove_tags_from_track(ex, some, &dark, 1));
         try ok(h.rl_export_rename_tag(ex, dark, str("Darker")));
 
+        // The same three calls take a category.
+        try ok(h.rl_export_rename_tag(ex, category, str("Feel")));
+        var energy: u32 = 0;
+        try ok(h.rl_export_get_or_create_tag_category(ex, str("Energy"), &energy));
+        try ok(h.rl_export_move_tag(ex, energy, 0));
+        var gone: u32 = 0;
+        try ok(h.rl_export_get_or_create_tag_category(ex, str("Gone"), &gone));
+        try ok(h.rl_export_remove_tag(ex, gone));
+        try expectStatus(h.RL_UNKNOWN_TAG, h.rl_export_remove_tag(ex, gone));
+
         try ok(h.rl_export_set_setting(ex, h.RL_SETTING_MY_QUANTIZE, h.RL_QUANTIZE_OFF));
         try ok(h.rl_export_set_setting(ex, h.RL_SETTING_DEV_WAVEFORM_COLOR, h.RL_WAVEFORM_COLOR_RGB));
         try expectStatus(h.RL_INVALID_ARGUMENT, h.rl_export_set_setting(ex, 0xFFFF, 0));
@@ -382,20 +392,22 @@ test "edits made through the C API land at save" {
     try ok(h.rl_export_history_track_ids(ex, history, &ids, &len_ids));
     try testing.expectEqual(2, len_ids);
 
-    // The category, then its two tags.
+    // The category moved first, then the renamed one and its two tags.
     var tags: [*c]const h.rl_tag = null;
     var len_tags: usize = 0;
     try ok(h.rl_export_tags(ex, &tags, &len_tags));
-    try testing.expectEqual(3, len_tags);
+    try testing.expectEqual(4, len_tags);
     try testing.expect(tags[0].is_category);
-    try testing.expectEqualStrings("Mood", text(tags[0].name));
-    try testing.expectEqual(category, tags[0].id);
-    try testing.expectEqualStrings("Darker", text(tags[1].name));
-    try testing.expectEqualStrings("Deep", text(tags[2].name));
-    try testing.expectEqual(category, tags[2].category_id);
+    try testing.expectEqualStrings("Energy", text(tags[0].name));
+    try testing.expect(tags[1].is_category);
+    try testing.expectEqualStrings("Feel", text(tags[1].name));
+    try testing.expectEqual(category, tags[1].id);
+    try testing.expectEqualStrings("Darker", text(tags[2].name));
+    try testing.expectEqualStrings("Deep", text(tags[3].name));
+    try testing.expectEqual(category, tags[3].category_id);
     try ok(h.rl_export_track_tag_ids(ex, some, &ids, &len_ids));
     try testing.expectEqual(1, len_ids);
-    try testing.expectEqual(tags[2].id, ids[0]);
+    try testing.expectEqual(tags[3].id, ids[0]);
 
     var value: u8 = 0;
     var present = false;
