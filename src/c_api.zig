@@ -1173,11 +1173,8 @@ fn buildAnalysis(pd: *const PerformanceData, columns: *anlz.WaveformColumns) any
             .hot_cue = c.hot_cue,
             .sample_offset = c.sample_offset,
             .loop_end = if (c.is_loop) c.loop_end else null,
-            .is_loop = c.is_loop,
             .label = slice(c.label),
-            .r = c.r,
-            .g = c.g,
-            .b = c.b,
+            .rgb = .{ c.r, c.g, c.b },
         };
     }
 

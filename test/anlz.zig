@@ -1170,8 +1170,8 @@ test "cue building point and loop" {
     const alloc = testing.allocator;
     const sr: u32 = 44_100;
     const cues = [_]anlz.CueInput{
-        .{ .hot_cue = 1, .sample_offset = 44_100.0, .label = "Intro", .r = 255 },
-        .{ .hot_cue = 2, .sample_offset = 88_200.0, .loop_end = 132_300.0, .is_loop = true, .label = "Loop", .g = 255 },
+        .{ .hot_cue = 1, .sample_offset = 44_100.0, .label = "Intro", .rgb = .{ 255, 128, 1 } },
+        .{ .hot_cue = 2, .sample_offset = 88_200.0, .loop_end = 132_300.0, .label = "Loop", .rgb = .{ 0, 255, 0 } },
     };
     const lists = try anlz.buildCues(alloc, &cues, sr);
     defer lists.deinit(alloc);
@@ -1181,12 +1181,11 @@ test "cue building point and loop" {
     try testing.expectEqual(anlz.CueType.point, lists.hot[0].cue_type);
     try testing.expectEqual(anlz.CueType.loop, lists.hot[1].cue_type);
     try testing.expectEqual(@as(u32, 3000), lists.hot[1].loop_time);
-    // A point cue ignores its `loop_end`... (none set here; the sentinel
-    // holds).
+    // A point cue has no loop end: the sentinel holds.
     try testing.expectEqual(@as(u32, 0xFFFF_FFFF), lists.hot[0].loop_time);
     try testing.expectEqual(@as(usize, 2), lists.hot_extended.len);
     try testing.expectEqual(@as(usize, 0), lists.memory_extended.len);
-    try testing.expectEqual([3]u8{ 255, 0, 0 }, lists.hot_extended[0].hot_cue_color_rgb);
+    try testing.expectEqual([3]u8{ 255, 128, 1 }, lists.hot_extended[0].hot_cue_color_rgb);
     const label = try lists.hot_extended[0].comment.utf8(alloc);
     defer alloc.free(label);
     try testing.expectEqualStrings("Intro", label);
@@ -1288,7 +1287,7 @@ test "built anlz input serializes and re-parses" {
         .tempo = 120.0,
         .beatgrid = &markers,
         .main_cue = 0.0,
-        .cues = &.{.{ .hot_cue = 1, .sample_offset = @floatFromInt(sr), .label = "Brëak", .r = 0x4D, .b = 0xFF }},
+        .cues = &.{.{ .hot_cue = 1, .sample_offset = @floatFromInt(sr), .label = "Brëak", .rgb = .{ 0x4D, 0, 0xFF } }},
     }, &columns);
     defer input.deinit(alloc);
 

@@ -57,6 +57,9 @@ fn buildAnalysis(alloc: std.mem.Allocator) !*h.rl_analysis {
     cue.hot_cue = 1;
     cue.sample_offset = sample_rate;
     cue.label = str("Drop");
+    cue.r = 0x4D;
+    cue.g = 0x80;
+    cue.b = 0xFF;
     var pd = std.mem.zeroes(h.rl_performance_data);
     pd.sample_rate = sample_rate;
     pd.sample_count = tone.len;
@@ -229,6 +232,7 @@ test "the analysis of a track reads back" {
     try testing.expectEqual(1000, cues[0].time_ms);
     try testing.expect(!cues[0].is_loop);
     try testing.expectEqualStrings("Drop", text(cues[0].comment));
+    try testing.expectEqual([3]u8{ 0x4D, 0x80, 0xFF }, [3]u8{ cues[0].r, cues[0].g, cues[0].b });
 
     // Four seconds at 150 columns a second, in every detail waveform.
     const details = [_]c_uint{

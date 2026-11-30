@@ -1661,17 +1661,13 @@ pub const CueInput = struct {
     hot_cue: u32 = 0,
     /// Point position in samples.
     sample_offset: f64 = 0,
-    /// Loop end in samples; ignored when `is_loop` is false.
+    /// Loop end in samples; null makes this a point cue.
     loop_end: ?f64 = null,
-    /// Whether this cue is a loop (uses `loop_end`) or a point cue.
-    is_loop: bool = false,
     /// Label (only stored on the extended cue).
     label: []const u8 = "",
-    /// Cue color components; alpha is dropped (ANLZ stores RGB plus a
-    /// palette index).
-    r: u8 = 0,
-    g: u8 = 0,
-    b: u8 = 0,
+    /// Cue color as red, green, blue; alpha is dropped (ANLZ stores RGB
+    /// plus a palette index).
+    rgb: [3]u8 = .{ 0, 0, 0 },
 };
 
 /// Format-agnostic performance data for one track: the metadata half of an
@@ -2459,8 +2455,8 @@ pub fn buildColumnsFromBands(
 /// of cues, hot cues (`hot_cue != 0`) and memory cues each in their own
 /// list as Rekordbox files them, in input order. Memory-cue colors default
 /// to [ColorIndex](#rekordlib.util.ColorIndex).none and hot-cue palette
-/// indices to zero (the RGBA→palette mapping is a known gap). A loop
-/// without `loop_end` keeps the `0xFFFF_FFFF` sentinel.
+/// indices to zero (the RGBA→palette mapping is a known gap). A point
+/// cue's loop time is the `0xFFFF_FFFF` sentinel.
 pub fn buildCues(alloc: std.mem.Allocator, cues: []const CueInput, sample_rate: u32) BuildError!CueLists {
     var hot_count: usize = 0;
     for (cues) |cue| {
@@ -2486,12 +2482,9 @@ pub fn buildCues(alloc: std.mem.Allocator, cues: []const CueInput, sample_rate: 
 
     for (cues) |*in| {
         const is_hot = in.hot_cue != 0;
-        const cue_type: CueType = if (in.is_loop) .loop else .point;
+        const cue_type: CueType = if (in.loop_end != null) .loop else .point;
         const time = samplesToMs(in.sample_offset, sample_rate);
-        const loop_time = if (in.is_loop and in.loop_end != null)
-            samplesToMs(in.loop_end.?, sample_rate)
-        else
-            0xFFFF_FFFF;
+        const loop_time = if (in.loop_end) |end| samplesToMs(end, sample_rate) else 0xFFFF_FFFF;
         const built = if (is_hot) &hot_built else &memory_built;
         const plain = if (is_hot) lists.hot else lists.memory;
         const extended = if (is_hot) lists.hot_extended else lists.memory_extended;
@@ -2507,7 +2500,7 @@ pub fn buildCues(alloc: std.mem.Allocator, cues: []const CueInput, sample_rate: 
             .time = time,
             .loop_time = loop_time,
             .comment = try LenPrefixedWideString.fromUtf8(alloc, in.label),
-            .hot_cue_color_rgb = .{ in.r, in.g, in.b },
+            .hot_cue_color_rgb = in.rgb,
         };
         built.* += 1;
     }
