@@ -332,7 +332,7 @@ parsed.analysis.hot_cues = &.{};
 
 // Back to one image per sibling; null where the analysis has nothing
 // for that file.
-const images = try rekordlib.anlz.serializeAnalysis(
+var images = try rekordlib.anlz.serializeAnalysis(
     alloc,
     &parsed.analysis,
     "/Contents/Some artist/01 Some track.mp3",

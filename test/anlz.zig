@@ -987,7 +987,7 @@ test "column stats build drives the analyzer laws" {
     const alloc = testing.allocator;
     const bands: [150]anlz.Band = @splat(.{ .low = 10, .mid = 20, .high = 30 });
 
-    const columns = try anlz.buildColumnsFromBands(alloc, &bands);
+    var columns = try anlz.buildColumnsFromBands(alloc, &bands);
     defer columns.deinit(alloc);
     try testing.expectEqual(anlz.color_preview_columns, columns.color_preview.len);
     try testing.expectEqual(anlz.color_preview_columns, columns.band3_preview.len);
@@ -1044,7 +1044,7 @@ test "column stats previews aggregate their spans" {
     const alloc = testing.allocator;
     var bands: [12000]anlz.Band = @splat(.{ .low = 10, .mid = 10, .high = 10 });
     bands[3] = .{ .low = 200, .mid = 200, .high = 200 }; // span 0, not its midpoint (column 5)
-    const columns = try anlz.buildColumnsFromBands(alloc, &bands);
+    var columns = try anlz.buildColumnsFromBands(alloc, &bands);
     defer columns.deinit(alloc);
 
     // 12000 columns → 10 per PWV4 span.
@@ -1072,9 +1072,9 @@ test "column stats heights are track-normalized and quadratic" {
     // 7 where a linear law would give 15.
     const loud = [_]anlz.Band{ .{ .low = 255 }, .{ .low = 128 }, .{ .high = 64 } };
     const quiet = [_]anlz.Band{ .{ .low = 128 }, .{ .low = 64 }, .{ .high = 32 } };
-    const cols_loud = try anlz.buildColumnsFromBands(alloc, &loud);
+    var cols_loud = try anlz.buildColumnsFromBands(alloc, &loud);
     defer cols_loud.deinit(alloc);
-    const cols_quiet = try anlz.buildColumnsFromBands(alloc, &quiet);
+    var cols_quiet = try anlz.buildColumnsFromBands(alloc, &quiet);
     defer cols_quiet.deinit(alloc);
     for (cols_loud.detail_mono, cols_quiet.detail_mono) |l, q| {
         try testing.expectEqual(l, q);
@@ -1098,10 +1098,10 @@ test "column stats Band.peak drives the mono heights" {
     // to the real amplitude ratio (quadratic law: band max 100 against a
     // 255 peak codes 4).
     var bands: [40]anlz.Band = @splat(.{ .low = 100, .mid = 100, .high = 100 });
-    const cols_fb = try anlz.buildColumnsFromBands(alloc, &bands);
+    var cols_fb = try anlz.buildColumnsFromBands(alloc, &bands);
     defer cols_fb.deinit(alloc);
     bands[20] = .{ .low = 100, .mid = 100, .high = 100, .peak = 255 };
-    const cols_pk = try anlz.buildColumnsFromBands(alloc, &bands);
+    var cols_pk = try anlz.buildColumnsFromBands(alloc, &bands);
     defer cols_pk.deinit(alloc);
     // Fallback: every column is its own track peak → 31 everywhere.
     try testing.expectEqual(@as(u5, 31), cols_fb.detail_mono[0].height);
@@ -1116,7 +1116,7 @@ test "column stats PWV7 envelope decays like the analyzer" {
     const alloc = testing.allocator;
     var bands: [600]anlz.Band = @splat(.{});
     bands[0] = .{ .high = 255 };
-    const columns = try anlz.buildColumnsFromBands(alloc, &bands);
+    var columns = try anlz.buildColumnsFromBands(alloc, &bands);
     defer columns.deinit(alloc);
     // Instant attack, exponential decay: strictly decreasing after the
     // impulse and silent by the tail. The impulse rides the high band's
@@ -1132,7 +1132,7 @@ test "empty waveform input produces empty sections" {
     // Nothing pins rb's behavior for a track without waveform data; the
     // builder's documented choice is empty sections over padded ones.
     const alloc = testing.allocator;
-    const columns = try anlz.buildColumnsFromBands(alloc, &.{});
+    var columns = try anlz.buildColumnsFromBands(alloc, &.{});
     defer columns.deinit(alloc);
     try testing.expectEqual(@as(usize, 0), columns.preview_mono.len);
     try testing.expectEqual(@as(usize, 0), columns.tiny_preview.len);
@@ -1149,7 +1149,7 @@ test "column stats silence encodes the analyzer floors" {
     // height 0, and only PWV4/PWV6/PWV7 are all zero — `anlz.Silence`.
     const alloc = testing.allocator;
     const bands: [64]anlz.Band = @splat(.{});
-    const columns = try anlz.buildColumnsFromBands(alloc, &bands);
+    var columns = try anlz.buildColumnsFromBands(alloc, &bands);
     defer columns.deinit(alloc);
     try testing.expectEqual(anlz.WaveformPreviewColumn{ .height = 0, .whiteness = 7 }, columns.detail_mono[7]);
     try testing.expectEqual(
@@ -1173,7 +1173,7 @@ test "cue building point and loop" {
         .{ .hot_cue = 1, .sample_offset = 44_100.0, .label = "Intro", .rgb = .{ 255, 128, 1 } },
         .{ .hot_cue = 2, .sample_offset = 88_200.0, .loop_end = 132_300.0, .label = "Loop", .rgb = .{ 0, 255, 0 } },
     };
-    const lists = try anlz.buildCues(alloc, &cues, sr);
+    var lists = try anlz.buildCues(alloc, &cues, sr);
     defer lists.deinit(alloc);
     try testing.expectEqual(@as(usize, 2), lists.hot.len);
     try testing.expectEqual(@as(usize, 0), lists.memory.len);
@@ -1200,7 +1200,7 @@ test "cue building files hot and memory cues apart" {
         .{ .sample_offset = 30.0, .label = "m2" },
         .{ .hot_cue = 1, .sample_offset = 40.0, .label = "h1" },
     };
-    const lists = try anlz.buildCues(alloc, &cues, sr);
+    var lists = try anlz.buildCues(alloc, &cues, sr);
     defer lists.deinit(alloc);
 
     try testing.expectEqual(@as(usize, 2), lists.hot.len);
@@ -1295,7 +1295,7 @@ test "built anlz input serializes and re-parses" {
 
     const track_path = try anlz.LenPrefixedWideString.fromUtf8(alloc, "/Contents/track.mp3");
     defer alloc.free(track_path.raw);
-    const files = try anlz.serializeAnalysis(alloc, input, "/Contents/track.mp3");
+    var files = try anlz.serializeAnalysis(alloc, input, "/Contents/track.mp3");
     defer files.deinit(alloc);
 
     // .DAT: beats, mono previews, then the hot and the memory cue list.
@@ -1457,7 +1457,7 @@ test "serialized analysis carries every slot in Rekordbox's order" {
         .ext_other = &ext_other,
         .two_ex_other = &two_ex_other,
     };
-    const files = try anlz.serializeAnalysis(alloc, &input, "/Contents/track.mp3");
+    var files = try anlz.serializeAnalysis(alloc, &input, "/Contents/track.mp3");
     defer files.deinit(alloc);
 
     var dat = try anlz.Anlz.parse(alloc, files.dat.?);
@@ -1528,7 +1528,7 @@ test "serialized analysis carries every slot in Rekordbox's order" {
 test "serialized analysis skips a sibling that carries only its path" {
     const alloc = testing.allocator;
 
-    const none = try anlz.serializeAnalysis(alloc, &.{}, "/Contents/track.mp3");
+    var none = try anlz.serializeAnalysis(alloc, &.{}, "/Contents/track.mp3");
     defer none.deinit(alloc);
     try testing.expect(none.dat == null);
     try testing.expect(none.ext == null);
@@ -1537,7 +1537,7 @@ test "serialized analysis skips a sibling that carries only its path" {
     // An empty cue list is a section of its own, and a leftover section
     // alone is enough too.
     var other = [1]anlz.Content{.{ .vbr = .{} }};
-    const some = try anlz.serializeAnalysis(alloc, &.{
+    var some = try anlz.serializeAnalysis(alloc, &.{
         .memory_cues = &.{},
         .two_ex_other = &other,
     }, "/Contents/track.mp3");
@@ -1595,7 +1595,7 @@ test "a parsed analysis rebuilds the fixture files byte for byte" {
         const track_path = try dat_file.findSection(.path).?.path.utf8(alloc);
         defer alloc.free(track_path);
 
-        const files = try anlz.serializeAnalysis(alloc, analysis, track_path);
+        var files = try anlz.serializeAnalysis(alloc, analysis, track_path);
         defer files.deinit(alloc);
         try testing.expectEqualSlices(u8, dat, files.dat.?);
         try testing.expectEqualSlices(u8, ext, files.ext.?);
@@ -1660,7 +1660,7 @@ fn reparseThroughAnalysis(
 
     const track_path = try sections[0].path.path.utf8(alloc);
     defer alloc.free(track_path);
-    const out = try anlz.serializeAnalysis(alloc, &analysis_out.analysis, track_path);
+    var out = try anlz.serializeAnalysis(alloc, &analysis_out.analysis, track_path);
     defer out.deinit(alloc);
     return anlz.Anlz.parse(alloc, @field(out, @tagName(which)).?);
 }
@@ -1815,7 +1815,7 @@ test "buildAnalysis leaves out an empty grid and the empty .DAT previews" {
     // The other waveform sections are written even when empty.
     try testing.expectEqual(0, analysis.detail_mono.?.len);
 
-    const files = try anlz.serializeAnalysis(alloc, analysis, "/Contents/track.mp3");
+    var files = try anlz.serializeAnalysis(alloc, analysis, "/Contents/track.mp3");
     defer files.deinit(alloc);
     // Nothing beyond the path is left for `.DAT`, so it is not written.
     try testing.expect(files.dat == null);
@@ -1989,7 +1989,7 @@ test "builders pin preview widths and analyzer-law ranges against fixtures" {
             .mid = column.energy_mid,
             .high = column.energy_high,
         };
-        const columns = try anlz.buildColumnsFromBands(alloc, bands);
+        var columns = try anlz.buildColumnsFromBands(alloc, bands);
         defer columns.deinit(alloc);
         // The widths are the fixtures' own preview widths.
         try testing.expectEqual(pwav.data.len, columns.preview_mono.len);

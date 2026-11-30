@@ -1790,7 +1790,7 @@ pub const AnalysisFiles = struct {
 
     /// Frees the images
     /// [serializeAnalysis](#rekordlib.anlz.serializeAnalysis) returned.
-    pub fn deinit(files: *const AnalysisFiles, alloc: std.mem.Allocator) void {
+    pub fn deinit(files: *AnalysisFiles, alloc: std.mem.Allocator) void {
         if (files.dat) |image| alloc.free(image);
         if (files.ext) |image| alloc.free(image);
         if (files.two_ex) |image| alloc.free(image);
@@ -2076,7 +2076,7 @@ pub const WaveformColumns = struct {
     /// 3-band auto-gain scales (`PWVC`), in hundredths.
     band3_scales: [3]u16 = .{ 100, 100, 100 },
 
-    pub fn deinit(columns: *const WaveformColumns, alloc: std.mem.Allocator) void {
+    pub fn deinit(columns: *WaveformColumns, alloc: std.mem.Allocator) void {
         alloc.free(columns.preview_mono);
         alloc.free(columns.tiny_preview);
         alloc.free(columns.detail_mono);
@@ -2101,7 +2101,7 @@ pub const CueLists = struct {
     hot_extended: []ExtendedCue = &.{},
     memory_extended: []ExtendedCue = &.{},
 
-    pub fn deinit(lists: *const CueLists, alloc: std.mem.Allocator) void {
+    pub fn deinit(lists: *CueLists, alloc: std.mem.Allocator) void {
         freeExtendedCues(alloc, lists.hot_extended);
         freeExtendedCues(alloc, lists.memory_extended);
         alloc.free(lists.hot);
