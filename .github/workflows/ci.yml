@@ -52,6 +52,9 @@ jobs:
         run: zig build -Donelibrary=${{ matrix.onelibrary }}
       - name: Test
         run: zig build test -Donelibrary=${{ matrix.onelibrary }}
+      - name: Check the vendored symbols' prefix
+        if: matrix.onelibrary == 'vendored-sqlcipher'
+        run: zig build onelibrary-symbols
 
   windows:
     name: build + test on Windows (${{ matrix.onelibrary }})
