@@ -249,7 +249,7 @@ const RekordlibModule = struct {
                     .root_module = b.createModule(.{
                         .root_source_file = b.path("src/pbkdf2_object.zig"),
                         .target = m.target,
-                        .optimize = .ReleaseSafe,
+                        .optimize = if (m.optimize == .debug) .safe else m.optimize,
                         .pic = pic,
                     }),
                 }));
