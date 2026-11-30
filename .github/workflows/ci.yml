@@ -63,6 +63,8 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           cache-key: ${{ matrix.onelibrary }}
+      - name: Build
+        run: zig build -Donelibrary=${{ matrix.onelibrary }}
       - name: Test
         run: zig build test -Donelibrary=${{ matrix.onelibrary }} --summary all
 
