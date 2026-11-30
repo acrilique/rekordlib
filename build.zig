@@ -35,12 +35,12 @@ pub fn build(b: *std.Build) void {
     const rekordlib = b.addModule("rekordlib", module_options.create(b, null));
     module_options.addSqlcipher(b, rekordlib, null);
 
+    // Compiled for its documentation alone: Zig consumers import the module,
+    // and the installed `rekordlib` library is the C API below.
     const lib = b.addLibrary(.{
         .name = "rekordlib",
         .root_module = rekordlib,
     });
-
-    b.installArtifact(lib);
 
     const install_docs = b.addInstallDirectory(.{
         .source_dir = lib.getEmittedDocs(),
@@ -70,7 +70,7 @@ pub fn build(b: *std.Build) void {
         },
     });
     const c_lib = b.addLibrary(.{
-        .name = "rekordlib_c",
+        .name = "rekordlib",
         .linkage = .static,
         .root_module = c_api,
     });

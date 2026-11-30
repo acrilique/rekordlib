@@ -1,8 +1,8 @@
 # C API
 
-The library can be called from C, C++, Rust, and anything else that speaks the C ABI. `zig build` installs two more files next to the Zig library:
+The library can be called from C, C++, Rust, and anything else that speaks the C ABI. `zig build` installs:
 
-- `zig-out/lib/librekordlib_c.a` (`rekordlib_c.lib` on Windows): a static library with everything inside, the vendored SQLCipher included.
+- `zig-out/lib/librekordlib.a` (`rekordlib.lib` on Windows): a static library with everything inside, the vendored SQLCipher included.
 - `zig-out/include/rekordlib.h`, with `rekordlib_settings.h` beside it.
 
 The C API covers what `DeviceExport` does: tracks, playlists, play history, tags, settings and track analysis. The lower-level modules (`pdb`, `anlz`, `onelibrary`) are only reachable from Zig. [rekordlib.h](../include/rekordlib.h) documents every function; this page covers the rules they share.
@@ -13,7 +13,7 @@ Before 1.0 the ABI may change between releases, so build the header and the libr
 
 ```bash
 zig build -Doptimize=ReleaseFast
-cc app.c -Izig-out/include -Lzig-out/lib -lrekordlib_c -o app
+cc app.c -Izig-out/include -Lzig-out/lib -lrekordlib -o app
 ```
 
 The library needs only the C library. It spawns no threads and installs no signal handlers. Pass `-Dtarget=` to build for another platform, and `-Donelibrary=` to pick the OneLibrary backend as for the Zig library; with `system-sqlcipher`, link `libsqlcipher` too.

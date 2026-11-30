@@ -4,7 +4,7 @@
 
 //! The C API, called the way a C program calls it: through the declarations
 //! of `include/rekordlib.h` (translated, imported as `rekordlib_h`), linked
-//! against the `rekordlib_c` static library.
+//! against the `rekordlib` static library.
 
 const builtin = @import("builtin");
 const std = @import("std");

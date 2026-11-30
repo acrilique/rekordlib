@@ -2,12 +2,12 @@
 // v. 2.0. If a copy of the MPL was not distributed with this file, You can
 // obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Builds the `rekordlib_c` static library with `zig build` and links it.
+//! Builds the `rekordlib` static library with `zig build` and links it.
 //!
 //! Environment:
 //!
 //! * `REKORDLIB_LIB_DIR`: a directory that already holds the library
-//!   (`librekordlib_c.a`, or `rekordlib_c.lib`). Nothing is built, and Zig is
+//!   (`librekordlib.a`, or `rekordlib.lib`). Nothing is built, and Zig is
 //!   not needed.
 //! * `ZIG`: the Zig executable to run instead of `zig`.
 
@@ -62,7 +62,7 @@ fn main() {
     let status = build.status().unwrap_or_else(|err| {
         panic!(
             "could not run `{zig}`: {err}. Install Zig, point ZIG at it, or point \
-             REKORDLIB_LIB_DIR at a prebuilt rekordlib_c library"
+             REKORDLIB_LIB_DIR at a prebuilt rekordlib library"
         )
     });
     assert!(status.success(), "`zig build` failed");
@@ -72,7 +72,7 @@ fn main() {
 
 fn link(dir: &std::path::Path) {
     println!("cargo:rustc-link-search=native={}", dir.display());
-    println!("cargo:rustc-link-lib=static=rekordlib_c");
+    println!("cargo:rustc-link-lib=static=rekordlib");
 }
 
 /// The Zig spelling of a Rust target triple, where one is known.

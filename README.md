@@ -52,7 +52,7 @@ The `-Donelibrary` values pass through as dependency options, e.g. `b.dependency
 
 ## Use from C, C++ or Rust
 
-`zig build` also installs a C API: the static library `rekordlib_c` (everything inside, SQLCipher included) and its header `rekordlib.h`. A Rust crate wraps it. See [C_API.md](docs/C_API.md).
+`zig build` installs a C API: the static library `rekordlib` (everything inside, SQLCipher included) and its header `rekordlib.h`. A Rust crate wraps it. See [C_API.md](docs/C_API.md).
 
 ## License
 

@@ -4,7 +4,7 @@
 
 /* rekordlib's C API: read, edit and create Rekordbox device exports.
  *
- * Link against the static library `rekordlib_c` (`zig build` installs it
+ * Link against the static library `rekordlib` (`zig build` installs it
  * next to this header) and the C library.
  *
  * Conventions:

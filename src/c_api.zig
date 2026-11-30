@@ -5,7 +5,7 @@
 //! The C API: `export fn` wrappers over
 //! [DeviceExport](#rekordlib.device_export.DeviceExport) and the analysis
 //! builders, declared to C by `include/rekordlib.h`. This file is the root
-//! of the `rekordlib_c` static library and is not part of the `rekordlib`
+//! of the `rekordlib` static library and is not part of the `rekordlib`
 //! module.
 //!
 //! The header is hand-written, and this file checks it: the translated
