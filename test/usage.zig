@@ -334,7 +334,9 @@ test "usage: tag a track and read the tags back" {
 
     // usage: begin
     const category = try ex.getOrCreateTagCategory("Mood");
-    try ex.addTagsToTrack(track.id, category, &.{ "Warm-up", "Vocal" });
+    const warm_up = try ex.getOrCreateTag(category, "Warm-up");
+    const vocal = try ex.getOrCreateTag(category, "Vocal");
+    try ex.addTagsToTrack(track.id, &.{ warm_up, vocal });
     // usage: end
 
     // usage: begin

@@ -107,9 +107,9 @@ fn an_export_is_created_edited_and_read_back() {
             .unwrap();
 
         let category = export.get_or_create_tag_category("Mood").unwrap();
-        export
-            .add_tags_to_track(some, category, &["Dark", "Deep"])
-            .unwrap();
+        let dark = export.get_or_create_tag(category, "Dark").unwrap();
+        let deep = export.get_or_create_tag(category, "Deep").unwrap();
+        export.add_tags_to_track(some, &[dark, deep]).unwrap();
         let history = export.create_history_session("HISTORY 001").unwrap();
         export.add_track_to_history(history, some).unwrap();
 

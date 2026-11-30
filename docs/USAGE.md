@@ -159,10 +159,12 @@ Tags live in the tag database (`exportExt.pdb`), which loads lazily on first use
 
 ```zig
 const category = try ex.getOrCreateTagCategory("Mood");
-try ex.addTagsToTrack(track.id, category, &.{ "Warm-up", "Vocal" });
+const warm_up = try ex.getOrCreateTag(category, "Warm-up");
+const vocal = try ex.getOrCreateTag(category, "Vocal");
+try ex.addTagsToTrack(track.id, &.{ warm_up, vocal });
 ```
 
-`tags` reads the tree back — every category with its tags, unsaved ones included — and `trackTagIds` lists the tags a track carries. `getOrCreateTagCategory` returns the existing category when one already carries the name, so it is safe to call on a reopened export. `getOrCreateTag(category, "Warm-up")` does the same for a single tag and returns its id, so a tag tree can be built before any track carries it. Tagging is idempotent too: adding a tag a track already carries changes nothing. A tag or category cannot have an empty name: these calls and `renameTag` fail with `EmptyName`, and `addTagsToTrack` adds none of its tags when one name is empty.
+`tags` reads the tree back — every category with its tags, unsaved ones included — and `trackTagIds` lists the tags a track carries. `getOrCreateTagCategory` returns the existing category when one already carries the name, so it is safe to call on a reopened export. `getOrCreateTag(category, "Warm-up")` does the same for a single tag and returns its id, so a tag tree can be built before any track carries it. `addTagsToTrack` then puts tags on a track by id, and is idempotent too: adding a tag a track already carries changes nothing. It adds none of its tags when one id is not a tag (`UnknownTag`, or `NotATag` for a category's id). A tag or category cannot have an empty name: the `getOrCreate` calls and `renameTag` fail with `EmptyName`.
 
 ```zig
 var tree = try ex.tags();

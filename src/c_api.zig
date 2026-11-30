@@ -913,16 +913,13 @@ pub export fn rl_export_get_or_create_tag(e: ?*Export, category: u32, name: Str,
 pub export fn rl_export_add_tags_to_track(
     e: ?*Export,
     track: u32,
-    category: u32,
-    names: ?[*]const Str,
+    tags: ?[*]const u32,
     len: usize,
 ) Status {
     const x = e orelse return invalid("export is NULL");
-    if (names == null and len > 0) return invalid("names is NULL");
-    const list = gpa.alloc([]const u8, len) catch |err| return fail(x, err);
-    defer gpa.free(list);
-    for (list, 0..) |*name, i| name.* = slice(names.?[i]);
-    x.inner.addTagsToTrack(.fromInt(track), .fromInt(category), list) catch |err| return fail(x, err);
+    const ids: []const de.TagId = if (tags) |p| @ptrCast(p[0..len]) else &.{};
+    if (ids.len != len) return invalid("tags is NULL");
+    x.inner.addTagsToTrack(.fromInt(track), ids) catch |err| return fail(x, err);
     return .ok;
 }
 

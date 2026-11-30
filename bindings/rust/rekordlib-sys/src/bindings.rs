@@ -904,8 +904,7 @@ unsafe extern "C" {
     pub fn rl_export_add_tags_to_track(
         e: *mut rl_export,
         track: u32,
-        category: u32,
-        names: *const rl_str,
+        tags: *const u32,
         len: usize,
     ) -> rl_status;
 }

@@ -729,9 +729,8 @@ rl_status rl_export_get_or_create_tag_category(rl_export *e, rl_str name, uint32
  * has none. `out_id` may be NULL. */
 rl_status rl_export_get_or_create_tag(rl_export *e, uint32_t category, rl_str name, uint32_t *out_id);
 
-/* Tags a track with the tags of one category named by `names`, creating
- * the ones the category lacks. */
-rl_status rl_export_add_tags_to_track(rl_export *e, uint32_t track, uint32_t category, const rl_str *names, size_t len);
+/* Puts tags on a track. One the track already carries is skipped. */
+rl_status rl_export_add_tags_to_track(rl_export *e, uint32_t track, const uint32_t *tags, size_t len);
 
 /* Takes tags off a track. The tags themselves stay. */
 rl_status rl_export_remove_tags_from_track(rl_export *e, uint32_t track, const uint32_t *tags, size_t len);

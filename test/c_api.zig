@@ -326,10 +326,12 @@ test "edits made through the C API land at save" {
         try ok(h.rl_export_add_track_to_history(ex, history, some));
 
         try ok(h.rl_export_get_or_create_tag_category(ex, str("Mood"), &category));
-        const names = [_]h.rl_str{ str("Dark"), str("Deep") };
-        try ok(h.rl_export_add_tags_to_track(ex, some, category, &names, names.len));
         var dark: u32 = 0;
         try ok(h.rl_export_get_or_create_tag(ex, category, str("Dark"), &dark));
+        var deep: u32 = 0;
+        try ok(h.rl_export_get_or_create_tag(ex, category, str("Deep"), &deep));
+        const tags = [_]u32{ dark, deep };
+        try ok(h.rl_export_add_tags_to_track(ex, some, &tags, tags.len));
         try ok(h.rl_export_remove_tags_from_track(ex, some, &dark, 1));
         try ok(h.rl_export_rename_tag(ex, dark, str("Darker")));
 

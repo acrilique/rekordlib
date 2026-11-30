@@ -1139,18 +1139,11 @@ impl Export {
         Ok(TagId(id))
     }
 
-    /// Tags a track with the tags of one category named by `names`,
-    /// creating the ones the category lacks.
-    pub fn add_tags_to_track(
-        &mut self,
-        track: TrackId,
-        category: TagId,
-        names: &[&str],
-    ) -> Result<()> {
-        let raw: Vec<sys::rl_str> = names.iter().map(|name| str_in(name)).collect();
-        check(unsafe {
-            sys::rl_export_add_tags_to_track(self.raw, track.0, category.0, raw.as_ptr(), raw.len())
-        })
+    /// Puts tags on a track. One the track already carries is skipped.
+    pub fn add_tags_to_track(&mut self, track: TrackId, tags: &[TagId]) -> Result<()> {
+        // SAFETY: `TagId` is a transparent `u32`.
+        let ids = tags.as_ptr().cast::<u32>();
+        check(unsafe { sys::rl_export_add_tags_to_track(self.raw, track.0, ids, tags.len()) })
     }
 
     /// Takes tags off a track. The tags themselves stay.
