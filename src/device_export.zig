@@ -393,7 +393,7 @@ pub const SettingsPatch = struct {
 
 /// The whole-payload form of a settings patch — every field set — for
 /// handing a fully-built payload (say,
-/// [DeviceExport.loadSettings](#rekordlib.device_export.DeviceExport.loadSettings)
+/// [DeviceExport.settings](#rekordlib.device_export.DeviceExport.settings)
 /// output, edited or not) to
 /// [DeviceExport.updateSettings](#rekordlib.device_export.DeviceExport.updateSettings)
 /// in one piece. This is the load-modify-write route; it is also the only
@@ -423,7 +423,7 @@ fn settingKindOf(comptime Payload: type) SettingKind {
 const dat_limit = std.Io.Limit.limited(1 << 16);
 
 /// Error of
-/// [DeviceExport.loadSettings](#rekordlib.device_export.DeviceExport.loadSettings):
+/// [DeviceExport.settings](#rekordlib.device_export.DeviceExport.settings):
 /// opening the root directory, or a setting file that exists
 /// but could not be examined — unreadable, over the read cap, or memory
 /// ran out.
@@ -583,7 +583,7 @@ pub const SaveError =
 pub const WriterStateError = OpenPdbError || ScanError;
 
 /// Error of
-/// [DeviceExport.openOneLibrary](#rekordlib.device_export.DeviceExport.openOneLibrary):
+/// [DeviceExport.oneLibrary](#rekordlib.device_export.DeviceExport.oneLibrary):
 /// opening the root directory, examining or opening `exportLibrary.db`
 /// (a file over the read cap is `LibraryTooLarge`), loading its models
 /// (a drifted schema is `SchemaMismatch`, a disproportionate decode also
@@ -1284,7 +1284,7 @@ fn dirRealPath(alloc: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) std.mem.Al
 /// does not model are ignored by design: `djprofile.nxs`
 /// (undocumented). The OneLibrary db (`exportLibrary.db`, newer
 /// exports) is read through
-/// [openOneLibrary](#rekordlib.device_export.DeviceExport.openOneLibrary)
+/// [oneLibrary](#rekordlib.device_export.DeviceExport.oneLibrary)
 /// and mirrored by the writer side of the handle.
 ///
 /// Exports come in two shapes. A full export carries `export.pdb`; when
@@ -1371,7 +1371,7 @@ pub const DeviceExport = struct {
     /// ignore, not rows naming missing ones.
     pending_anlz: std.ArrayList(PendingAnlz) = .empty,
     /// The OneLibrary db read side
-    /// ([openOneLibrary](#rekordlib.device_export.DeviceExport.openOneLibrary)),
+    /// ([oneLibrary](#rekordlib.device_export.DeviceExport.oneLibrary)),
     /// independent of the writer side.
     ol_library: OlLibraryState = .unloaded,
     /// The OneLibrary db write side: rows mirrored by the mutating
@@ -1416,7 +1416,7 @@ pub const DeviceExport = struct {
     };
 
     /// Lifecycle of the `exportLibrary.db` models, loaded on first
-    /// [openOneLibrary](#rekordlib.device_export.DeviceExport.openOneLibrary)
+    /// [oneLibrary](#rekordlib.device_export.DeviceExport.oneLibrary)
     /// call and cached until the next
     /// [save](#rekordlib.device_export.DeviceExport.save) — which drops
     /// it, the snapshot naming the pre-save disk — or
@@ -1474,9 +1474,9 @@ pub const DeviceExport = struct {
     /// go through the OL db in `-Donelibrary` builds. If it carries
     /// neither database, the read-side fallbacks fail with
     /// `DatabaseNotFound`.
-    /// [loadSettings](#rekordlib.device_export.DeviceExport.loadSettings)
+    /// [settings](#rekordlib.device_export.DeviceExport.settings)
     /// and
-    /// [openOneLibrary](#rekordlib.device_export.DeviceExport.openOneLibrary)
+    /// [oneLibrary](#rekordlib.device_export.DeviceExport.oneLibrary)
     /// stay quiet on exports lacking their files. `root_path` is the
     /// device root relative to `root_dir` (`std.Io.Dir.cwd()` for a
     /// path relative to the working directory), or absolute, in which
@@ -1644,9 +1644,9 @@ pub const DeviceExport = struct {
     /// examined is an error. A payload queued for the next
     /// [save](#rekordlib.device_export.DeviceExport.save) stands in for
     /// its file.
-    pub fn loadSettings(e: *DeviceExport) LoadSettingsError!Settings {
+    pub fn settings(e: *DeviceExport) LoadSettingsError!Settings {
         const dir = e.dir;
-        var settings = Settings{};
+        var loaded = Settings{};
         inline for (dat_files) |dat| {
             const queued = if (e.pending_settings) |pending|
                 @field(pending, @tagName(dat.kind))
@@ -1661,23 +1661,23 @@ pub const DeviceExport = struct {
                 dat.name,
             );
             if (payload) |data| {
-                @field(settings, @tagName(dat.kind)) = data;
+                @field(loaded, @tagName(dat.kind)) = data;
             }
         }
-        return settings;
+        return loaded;
     }
 
     /// Queues `*SETTING.DAT` changes for the next
     /// [save](#rekordlib.device_export.DeviceExport.save) — the write
     /// side of
-    /// [loadSettings](#rekordlib.device_export.DeviceExport.loadSettings),
+    /// [settings](#rekordlib.device_export.DeviceExport.settings),
     /// with [updateTrack](#rekordlib.device_export.DeviceExport.updateTrack)'s
     /// patch shape: a null field leaves that file untouched, and a
     /// patch names only the values that change, overlaid onto the
     /// file's current value (a previous patch's merge, else the disk
     /// copy when it parses, else the Rekordbox default) — so a missing
     /// or unparseable file needs no
-    /// [loadSettings](#rekordlib.device_export.DeviceExport.loadSettings)
+    /// [settings](#rekordlib.device_export.DeviceExport.settings)
     /// round-trip before it can be patched, and nothing a patch leaves
     /// null resets. [wholeSetting](#rekordlib.device_export.wholeSetting)
     /// covers the load-modify-write form. Only the data section is the
@@ -1805,13 +1805,13 @@ pub const DeviceExport = struct {
     /// The read-side counterpart of `mutationStore`: the export's pdb, or
     /// the OneLibrary library an OL-only export reads through (the disk
     /// snapshot
-    /// [openOneLibrary](#rekordlib.device_export.DeviceExport.openOneLibrary)
+    /// [oneLibrary](#rekordlib.device_export.DeviceExport.oneLibrary)
     /// caches, not the writer store).
     fn readStore(e: *DeviceExport) (OpenPdbError || OpenOLError || error{DatabaseNotFound})!ReadStore {
         const db = e.openPdb() catch |err| switch (err) {
             error.FileNotFound => {
                 if (onelibrary.mode == .off) return error.DatabaseNotFound;
-                const lib = (try e.openOneLibrary()) orelse return error.DatabaseNotFound;
+                const lib = (try e.oneLibrary()) orelse return error.DatabaseNotFound;
                 return .{ .ol = lib };
             },
             else => return err,
@@ -2374,7 +2374,7 @@ pub const DeviceExport = struct {
     /// view carries (per-role artist ids, the stored `djPlayCount`,
     /// `masterDbId`/`masterContentId`). Only compiled with
     /// `-Donelibrary=vendored-sqlcipher` (or `=system-sqlcipher`).
-    pub fn openOneLibrary(e: *DeviceExport) OpenOLError!?*const onelibrary.Library {
+    pub fn oneLibrary(e: *DeviceExport) OpenOLError!?*const onelibrary.Library {
         if (onelibrary.mode == .off)
             @compileError("rekordlib was built with -Donelibrary=off; rebuild with -Donelibrary=vendored-sqlcipher (or =system-sqlcipher) to read the OneLibrary store");
         switch (e.ol_library) {
@@ -3605,7 +3605,7 @@ pub const DeviceExport = struct {
     ) OlMirrorError!?OlContentRef {
         if (storeContentRefByPath(store, path)) |ref| return ref;
         if (onelibrary.mode == .off) return null;
-        const lib = (try e.openOneLibrary()) orelse return null;
+        const lib = (try e.oneLibrary()) orelse return null;
         if (lib.contentByPath(path)) |c| {
             if (store.contentDeleteQueued(c.content_id)) return null;
             return .{ .disk = c };
@@ -3637,7 +3637,7 @@ pub const DeviceExport = struct {
     ) OlMirrorError!?OlContentRef {
         if (store.content_ref_by_id.get(content_id)) |ref| return ref;
         if (onelibrary.mode != .off) {
-            const lib = (try e.openOneLibrary()) orelse return null;
+            const lib = (try e.oneLibrary()) orelse return null;
             if (lib.byId(onelibrary.Content, content_id)) |c| {
                 if (store.contentDeleteQueued(c.content_id)) return null;
                 return .{ .disk = c };
@@ -3910,7 +3910,7 @@ pub const DeviceExport = struct {
             if (try e.olPathSharesAnlzDir(c.path, dir)) return;
         }
         if (onelibrary.mode != .off) {
-            if (try e.openOneLibrary()) |lib| {
+            if (try e.oneLibrary()) |lib| {
                 for (lib.contents) |c| {
                     if (store.contentDeleteQueued(c.content_id)) continue;
                     if (c.content_id == except_id) continue;
@@ -4512,7 +4512,7 @@ pub const DeviceExport = struct {
     /// `olTreeRowMut` for the
     /// `playlist` row of `id`.
     fn olPlaylistRowMut(e: *DeviceExport, store: *OlStore, id: i64) OlMirrorError!?*onelibrary.Playlist {
-        const lib = if (onelibrary.mode == .off) null else try e.openOneLibrary();
+        const lib = if (onelibrary.mode == .off) null else try e.oneLibrary();
         return olTreeRowMut(onelibrary.Playlist, store, lib, &store.playlists, &store.playlist_updates, id);
     }
 
@@ -4844,7 +4844,7 @@ pub const DeviceExport = struct {
 
     /// `olTreeRowMut` for the `history` row of `id`.
     fn olHistoryRowMut(e: *DeviceExport, store: *OlStore, id: i64) OlMirrorError!?*onelibrary.History {
-        const lib = if (onelibrary.mode == .off) null else try e.openOneLibrary();
+        const lib = if (onelibrary.mode == .off) null else try e.oneLibrary();
         return olTreeRowMut(onelibrary.History, store, lib, &store.histories, &store.history_updates, id);
     }
 
@@ -5386,7 +5386,7 @@ pub const DeviceExport = struct {
                     if (row.myTag_id_parent == @as(?i64, id)) try doomed.put(e.alloc, row.myTag_id, {});
                 }
                 if (onelibrary.mode != .off) {
-                    if (try e.openOneLibrary()) |lib| for (lib.my_tags) |row| {
+                    if (try e.oneLibrary()) |lib| for (lib.my_tags) |row| {
                         if (row.myTag_id_parent == @as(?i64, id)) try doomed.put(e.alloc, row.myTag_id, {});
                     };
                 }
@@ -5422,7 +5422,7 @@ pub const DeviceExport = struct {
     /// `olTreeRowMut` for the
     /// `myTag` row of `id`.
     fn olMyTagRowMut(e: *DeviceExport, store: *OlStore, id: i64) OlMirrorError!?*onelibrary.MyTag {
-        const lib = if (onelibrary.mode == .off) null else try e.openOneLibrary();
+        const lib = if (onelibrary.mode == .off) null else try e.oneLibrary();
         return olTreeRowMut(onelibrary.MyTag, store, lib, &store.my_tags, &store.my_tag_updates, id);
     }
 
@@ -5443,7 +5443,7 @@ pub const DeviceExport = struct {
 
         if (onelibrary.mode == .off) return;
         if (myTagPairQueued(store.my_tag_pair_deletes.items, pair)) return;
-        const lib = (try e.openOneLibrary()) orelse return;
+        const lib = (try e.oneLibrary()) orelse return;
         const indices: []const u32 = lib.my_tag_contents_by_content.get(pair.content_id.?) orelse return;
         for (indices) |i| {
             if (lib.my_tag_contents[i].myTag_id != pair.myTag_id) continue;
@@ -6448,12 +6448,12 @@ pub const TrackIter = struct {
 
     /// The row source: the pdb's [Track](#rekordlib.pdb.Track) table, or
     /// — on an OL-only export — the
-    /// [openOneLibrary](#rekordlib.device_export.DeviceExport.openOneLibrary)
+    /// [oneLibrary](#rekordlib.device_export.DeviceExport.oneLibrary)
     /// cache's `contents` in load order.
     const Rows = union(enum) {
         pdb: pdb.RowIter(pdb.Track),
         /// The library is borrowed from the handle's
-        /// [openOneLibrary](#rekordlib.device_export.DeviceExport.openOneLibrary)
+        /// [oneLibrary](#rekordlib.device_export.DeviceExport.oneLibrary)
         /// cache; only
         /// [save](#rekordlib.device_export.DeviceExport.save) and
         /// [deinit](#rekordlib.device_export.TrackIter.deinit) drop it,
@@ -6893,7 +6893,7 @@ fn olJoinForView(e: *DeviceExport, path: []const u8) TrackViewError!?*const onel
         };
     }
     if (onelibrary.mode == .off) return null;
-    const lib = (try e.openOneLibrary()) orelse return null;
+    const lib = (try e.oneLibrary()) orelse return null;
     return lib.contentByPath(path);
 }
 

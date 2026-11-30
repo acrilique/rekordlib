@@ -386,7 +386,7 @@ fn readOneLibrary(
     var ex = try rekordlib.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
 
-    const lib = (try ex.openOneLibrary()) orelse return;
+    const lib = (try ex.oneLibrary()) orelse return;
 
     // The join to the pdb side is by device file path: content.path holds
     // the same values as the pdb Track rows' file_path.
@@ -422,7 +422,7 @@ test "usage: load and update settings" {
     var ex = try rekordlib.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
 
-    const settings = try ex.loadSettings();
+    const settings = try ex.settings();
 
     if (settings.my_setting) |s| {
         std.debug.print("quantize {s}, jog mode {s}\n", .{
@@ -439,7 +439,7 @@ test "usage: load and update settings" {
     // usage: end
 
     try ex.save();
-    try testing.expectEqual(.cdj, (try ex.loadSettings()).my_setting.?.jog_mode);
+    try testing.expectEqual(.cdj, (try ex.settings()).my_setting.?.jog_mode);
 }
 
 test "usage: read and write the inner files directly" {

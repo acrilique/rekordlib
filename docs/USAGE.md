@@ -209,7 +209,7 @@ for (list.sessions) |s| {
 
 ## OneLibrary
 
-Newer exports carry a second database next to `export.pdb` — `exportLibrary.db`, the OneLibrary store — and every `create`d export builds one. `openOneLibrary` hands it back, or null when the export carries none. OneLibrary support is only compiled in with an sqlcipher backend (`-Donelibrary=vendored-sqlcipher` or `=system-sqlcipher`; see the README).
+Newer exports carry a second database next to `export.pdb` — `exportLibrary.db`, the OneLibrary store — and every `create`d export builds one. `oneLibrary` hands it back, or null when the export carries none. OneLibrary support is only compiled in with an sqlcipher backend (`-Donelibrary=vendored-sqlcipher` or `=system-sqlcipher`; see the README).
 
 Reading the db writes nothing, so a write-protected device reads like any other. The one exception is a db left with a non-empty `exportLibrary.db-wal` beside it by an interrupted writer: its first read recovers that WAL into the db, which needs write access.
 
@@ -219,7 +219,7 @@ A SQLite failure surfaces as `error.Sqlite` from whichever call hit it, a read o
 var ex = try rekordlib.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
 defer ex.deinit();
 
-const lib = (try ex.openOneLibrary()) orelse return;
+const lib = (try ex.oneLibrary()) orelse return;
 
 // The join to the pdb side is by device file path: content.path holds
 // the same values as the pdb Track rows' file_path.
@@ -228,21 +228,21 @@ const content = lib.contentByPath("/Contents/Some artist/01 Some track.mp3") ore
 std.debug.print("played {d} times\n", .{content.djPlayCount orelse 0});
 ```
 
-There's also a `tracks()` iterator, which already joins these content rows into its views. Whenever the path join hits, the views carry the OL-only columns too: `subtitle`, kuvo flags, and update counts. `openOneLibrary` is for what no view or method carries: the store's other tables (cue and hot cue bank rows) and raw columns (per-role artist ids, the stored `djPlayCount`, master fields). Play histories have their own high-level API (the previous section); the raw `history`/`history_content` rows are what it reads and writes underneath. Dimension rows are reachable through `lib.byId(rekordlib.onelibrary.Artist, id)`.
+There's also a `tracks()` iterator, which already joins these content rows into its views. Whenever the path join hits, the views carry the OL-only columns too: `subtitle`, kuvo flags, and update counts. `oneLibrary` is for what no view or method carries: the store's other tables (cue and hot cue bank rows) and raw columns (per-role artist ids, the stored `djPlayCount`, master fields). Play histories have their own high-level API (the previous section); the raw `history`/`history_content` rows are what it reads and writes underneath. Dimension rows are reachable through `lib.byId(rekordlib.onelibrary.Artist, id)`.
 
-You don't need to know this in order to use the library's high-level API, but the OL db consolidates some data that the pdb side splits across files. There, tags live in a separate `exportExt.pdb`, and cues only in the ANLZ files; the OL db carries both in a single file, containing the tag tree in its `myTag` table, and cues (per-track points and loops, plus hot cue banks) in its `cue` tables. For tags, the calls in the previous section already keep the `myTag` tree in step, so the raw table is all `openOneLibrary` adds. For cues, this library currently writes ANLZ only and skips the OL cue tables. Whether a real player prefers the OL cue rows over the ANLZ ones when both exist is unverified.
+You don't need to know this in order to use the library's high-level API, but the OL db consolidates some data that the pdb side splits across files. There, tags live in a separate `exportExt.pdb`, and cues only in the ANLZ files; the OL db carries both in a single file, containing the tag tree in its `myTag` table, and cues (per-track points and loops, plus hot cue banks) in its `cue` tables. For tags, the calls in the previous section already keep the `myTag` tree in step, so the raw table is all `oneLibrary` adds. For cues, this library currently writes ANLZ only and skips the OL cue tables. Whether a real player prefers the OL cue rows over the ANLZ ones when both exist is unverified.
 
 An export with no `export.pdb` at all (an OL-only export) works too. Every track or playlist method resolves the database it goes through: `export.pdb` when present, else the OL store (in `-Donelibrary` builds). So `tracks()` iterates `content` rows, and the mutating calls land on them. A root carrying neither database fails with `DatabaseNotFound`. So does an OL-only export in a `-Donelibrary=off` build, which cannot read the OL db. A view's `in_one_library` field says whether an OL row backs it: always on an OL-only export, otherwise when one joins by path.
 
 ## Settings
 
-An export also carries the player's preference files — the four `*SETTING.DAT` under `PIONEER`. `loadSettings` parses them into typed payloads. A missing or unparseable file leaves its field null (old exports genuinely lack some of them):
+An export also carries the player's preference files — the four `*SETTING.DAT` under `PIONEER`. `settings` parses them into typed payloads. A missing or unparseable file leaves its field null (old exports genuinely lack some of them):
 
 ```zig
 var ex = try rekordlib.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
 defer ex.deinit();
 
-const settings = try ex.loadSettings();
+const settings = try ex.settings();
 
 if (settings.my_setting) |s| {
     std.debug.print("quantize {s}, jog mode {s}\n", .{
@@ -252,7 +252,7 @@ if (settings.my_setting) |s| {
 }
 ```
 
-Every preference is a typed enum (`Quantize`, `JogMode`, `Language`, `LcdBrightness`, ...). Writes go through `updateSettings`, the write side of `loadSettings`; it takes the same patch shape as `updateTrack`. A null field leaves that file untouched. A patch names only the values that change, and each one is merged onto the file's current value: a previous patch if there is one, else the disk copy, else the Rekordbox default. Brand/software/version strings and the checksum are the library's. The write lands at `save`.
+Every preference is a typed enum (`Quantize`, `JogMode`, `Language`, `LcdBrightness`, ...). Writes go through `updateSettings`, the write side of `settings`; it takes the same patch shape as `updateTrack`. A null field leaves that file untouched. A patch names only the values that change, and each one is merged onto the file's current value: a previous patch if there is one, else the disk copy, else the Rekordbox default. Brand/software/version strings and the checksum are the library's. The write lands at `save`.
 
 ```zig
 try ex.updateSettings(.{ .my_setting = .{ .jog_mode = .cdj } });

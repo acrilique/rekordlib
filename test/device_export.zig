@@ -293,7 +293,7 @@ test "reader loads all four settings of every fixture" {
         defer alloc.free(path);
         var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), path);
         defer ex.deinit();
-        const settings = try ex.loadSettings();
+        const settings = try ex.settings();
         try testing.expect(settings.dev_setting != null);
         try testing.expect(settings.djm_my_setting != null);
         try testing.expect(settings.my_setting != null);
@@ -323,7 +323,7 @@ test "settings loading tolerates missing and invalid files" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
-    const settings = try ex.loadSettings();
+    const settings = try ex.settings();
     try testing.expect(settings.my_setting != null);
     try testing.expect(settings.djm_my_setting == null);
     try testing.expect(settings.dev_setting == null);
@@ -336,7 +336,7 @@ test "settings loading tolerates missing and invalid files" {
     );
 }
 
-test "loadSettings propagates a file that is not absence-shaped" {
+test "settings propagates a file that is not absence-shaped" {
     const alloc = testing.allocator;
     const io = testing.io;
 
@@ -355,7 +355,7 @@ test "loadSettings propagates a file that is not absence-shaped" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
-    try testing.expectError(error.StreamTooLong, ex.loadSettings());
+    try testing.expectError(error.StreamTooLong, ex.settings());
 }
 
 test "updateSettings lands exactly the patched files at save" {
@@ -380,7 +380,7 @@ test "updateSettings lands exactly the patched files at save" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
-    var my_setting = (try ex.loadSettings()).my_setting.?;
+    var my_setting = (try ex.settings()).my_setting.?;
     my_setting.quantize = .off;
     try ex.updateSettings(.{ .my_setting = device_export.wholeSetting(my_setting) });
     try ex.save();
@@ -388,7 +388,7 @@ test "updateSettings lands exactly the patched files at save" {
     // The patched file changed; the unpatched absences stayed absent.
     var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer reopened.deinit();
-    const reread = try reopened.loadSettings();
+    const reread = try reopened.settings();
     try testing.expect(reread.my_setting.?.quantize == .off);
     try testing.expect(reread.dev_setting == null);
     try testing.expect(reread.djm_my_setting == null);
@@ -419,18 +419,18 @@ test "updateSettings patches fields without resetting the file" {
     // What the disk carries, read through an independent handle.
     var probe = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer probe.deinit();
-    const orig = (try probe.loadSettings()).my_setting.?;
+    const orig = (try probe.settings()).my_setting.?;
 
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
     try ex.updateSettings(.{ .my_setting = .{ .quantize = .off } });
     // The queued patch reads back before it lands.
-    try testing.expect((try ex.loadSettings()).my_setting.?.quantize == .off);
+    try testing.expect((try ex.settings()).my_setting.?.quantize == .off);
     try ex.save();
 
     var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer reopened.deinit();
-    const reread = try reopened.loadSettings();
+    const reread = try reopened.settings();
     try testing.expect(reread.my_setting.?.quantize == .off);
     // Everything the patch left null kept the file's value, not the
     // payload default.
@@ -456,7 +456,7 @@ test "successive updateSettings patches to one file overlay" {
 
     var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer reopened.deinit();
-    const settings = try reopened.loadSettings();
+    const settings = try reopened.settings();
     // The second patch applied on top of the first, not over it.
     try testing.expect(settings.my_setting.?.quantize == .off);
     try testing.expect(settings.my_setting.?.jog_mode == .cdj);
@@ -474,14 +474,14 @@ test "updateSettings patches a missing file onto its default" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
-    // No loadSettings round-trip needed on a file the export does not
+    // No settings round-trip needed on a file the export does not
     // carry — the patch seeds from the default.
     try ex.updateSettings(.{ .my_setting = .{ .quantize = .off } });
     try ex.save();
 
     var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer reopened.deinit();
-    const settings = try reopened.loadSettings();
+    const settings = try reopened.settings();
     try testing.expect(settings.my_setting.?.quantize == .off);
     try testing.expect(settings.my_setting.?.jog_mode == .vinyl);
     try testing.expect(settings.dev_setting == null);
@@ -503,7 +503,7 @@ test "updateSettings overrides a created export's default" {
 
     var reopened = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer reopened.deinit();
-    const settings = try reopened.loadSettings();
+    const settings = try reopened.settings();
     // All four defaults landed; the patch won where it named a file.
     try testing.expect(settings.dev_setting != null);
     try testing.expect(settings.djm_my_setting != null);
@@ -560,7 +560,7 @@ test "OL reader hook loads with_anlz and joins tracks by path" {
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), "testdata/complete_export/with_anlz");
     defer ex.deinit();
 
-    const lib = (try ex.openOneLibrary()).?;
+    const lib = (try ex.oneLibrary()).?;
     // The join: each pdb track's file_path names its OL content row,
     // carrying the fields the pdb lacks.
     const bako = lib.contentByPath(
@@ -574,7 +574,7 @@ test "OL reader hook loads with_anlz and joins tracks by path" {
     try testing.expect(lib.hot_cue_bank_lists.len == 0);
 
     // Cached: the second call returns the same models without re-reading.
-    try testing.expectEqual(lib, (try ex.openOneLibrary()).?);
+    try testing.expectEqual(lib, (try ex.oneLibrary()).?);
 }
 
 test "OL reader hook is null without an exportLibrary.db" {
@@ -584,9 +584,9 @@ test "OL reader hook is null without an exportLibrary.db" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), "testdata/complete_export/demo_tracks");
     defer ex.deinit();
-    try testing.expect((try ex.openOneLibrary()) == null);
+    try testing.expect((try ex.oneLibrary()) == null);
     // The absent verdict is cached too.
-    try testing.expect((try ex.openOneLibrary()) == null);
+    try testing.expect((try ex.oneLibrary()) == null);
 }
 
 test "reading the OL db works on a write-protected export and writes nothing" {
@@ -610,7 +610,7 @@ test "reading the OL db works on a write-protected export and writes nothing" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
-    try testing.expectEqual(@as(usize, 2), (try ex.openOneLibrary()).?.contents.len);
+    try testing.expectEqual(@as(usize, 2), (try ex.oneLibrary()).?.contents.len);
     var it = try ex.tracks();
     defer it.deinit();
     try testing.expect((try it.next()) != null);
@@ -646,7 +646,7 @@ test "reading the OL db recovers a non-empty WAL left beside it" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
-    const lib = (try ex.openOneLibrary()).?;
+    const lib = (try ex.oneLibrary()).?;
     try testing.expectEqualStrings("from the wal", lib.byId(onelibrary.Content, 2).?.title.?);
 }
 
@@ -666,12 +666,12 @@ test "lastSqliteError says why an OL read failed" {
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
     try testing.expect(ex.lastSqliteError() == null);
-    try testing.expectError(error.Sqlite, ex.openOneLibrary());
+    try testing.expectError(error.Sqlite, ex.oneLibrary());
     try testing.expect(std.mem.indexOf(u8, ex.lastSqliteError().?, "not a database") != null);
 
     // A read that succeeds starts it over.
     try copyFixtureOlDb(&tmp, io, alloc);
-    _ = (try ex.openOneLibrary()).?;
+    _ = (try ex.oneLibrary()).?;
     try testing.expect(ex.lastSqliteError() == null);
 }
 
@@ -698,7 +698,7 @@ test "lastSqliteError covers a failure partway through an OL read" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
-    try testing.expectError(error.Sqlite, ex.openOneLibrary());
+    try testing.expectError(error.Sqlite, ex.oneLibrary());
     try testing.expect(ex.lastSqliteError() != null);
 }
 
@@ -864,7 +864,7 @@ test "create stamps the given createdDate into the OL db" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
-    const lib = (try ex.openOneLibrary()).?;
+    const lib = (try ex.oneLibrary()).?;
     try testing.expectEqualStrings("2026-07-16", lib.property.?.createdDate.?);
 }
 
@@ -1473,7 +1473,7 @@ test "create saves an export shaped like the empty fixture" {
 
     // All four settings landed, parse back, and re-serialize byte-equal —
     // the default constructors and checksums agree with a real export.
-    const settings = try ex.loadSettings();
+    const settings = try ex.settings();
     try testing.expect(settings.dev_setting != null);
     try testing.expect(settings.djm_my_setting != null);
     try testing.expect(settings.my_setting != null);
@@ -1621,7 +1621,7 @@ test "save is byte-stable" {
     try testing.expectEqualSlices(u8, first, second);
 
     // And the settings were not rewritten: still exactly four DATs.
-    const settings = try ex.loadSettings();
+    const settings = try ex.settings();
     try testing.expect(settings.my_setting != null);
 }
 
@@ -2544,7 +2544,7 @@ test "repeated tag calls add no second category or junction" {
     if (onelibrary.mode == .off) return;
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
-    const lib = (try ex.openOneLibrary()).?;
+    const lib = (try ex.oneLibrary()).?;
     try testing.expectEqual(@as(usize, 1), lib.my_tag_contents.len);
     var ol_categories: usize = 0;
     for (lib.my_tags) |row| {
@@ -2666,7 +2666,7 @@ test "tags and categories can be moved among their siblings" {
     defer rows.deinit(alloc);
     try testing.expectEqual(@as(usize, 10), rows.tags.items.len);
     if (onelibrary.mode == .off) return;
-    const lib = (try ex.openOneLibrary()).?;
+    const lib = (try ex.oneLibrary()).?;
     try testing.expectEqual(rows.tags.items.len, lib.my_tags.len);
     for (rows.tags.items) |tag_row| {
         const mirrored = lib.byId(onelibrary.MyTag, tag_row.id).?;
@@ -2780,7 +2780,7 @@ test "tags can be moved to another category" {
     defer rows.deinit(alloc);
     try expectDenseTagPositions(rows.tags.items);
     if (onelibrary.mode == .off) return;
-    const lib = (try ex.openOneLibrary()).?;
+    const lib = (try ex.oneLibrary()).?;
     try testing.expectEqual(rows.tags.items.len, lib.my_tags.len);
     for (rows.tags.items) |tag_row| {
         const mirrored = lib.byId(onelibrary.MyTag, tag_row.id).?;
@@ -3069,7 +3069,7 @@ test "OL-only roots take tags off a track" {
     defer ex.deinit();
     try expectTrackTags(&ex, track, &.{try tagIdByName(&ex, "Warm")});
     _ = try tagIdByName(&ex, "Hazy");
-    try testing.expectEqual(@as(usize, 1), (try ex.openOneLibrary()).?.my_tag_contents.len);
+    try testing.expectEqual(@as(usize, 1), (try ex.oneLibrary()).?.my_tag_contents.len);
 }
 
 fn expectTagLabels(
@@ -3140,7 +3140,7 @@ test "tags can be created before any track carries them" {
     if (onelibrary.mode == .off) return;
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), tmp_path);
     defer ex.deinit();
-    const lib = (try ex.openOneLibrary()).?;
+    const lib = (try ex.oneLibrary()).?;
     try testing.expectEqual(@as(usize, 3), lib.my_tags.len);
     try testing.expectEqualStrings("Dark", lib.byId(onelibrary.MyTag, dark.int()).?.name.?);
     try testing.expectEqual(@as(i64, category.int()), lib.byId(onelibrary.MyTag, dark.int()).?.myTag_id_parent.?);
@@ -3160,14 +3160,14 @@ test "OL-only roots create tags before any track carries them" {
 
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
-    const pairs_before = (try ex.openOneLibrary()).?.my_tag_contents.len;
+    const pairs_before = (try ex.oneLibrary()).?.my_tag_contents.len;
     const category = try ex.getOrCreateTagCategory("Mood");
     const warm = try ex.getOrCreateTag(category, "Warm");
     try testing.expectEqual(warm, try ex.getOrCreateTag(category, "Warm"));
     try ex.save();
 
     try expectTagLabels(&ex, category, "Mood", &.{"Warm"});
-    const lib = (try ex.openOneLibrary()).?;
+    const lib = (try ex.oneLibrary()).?;
     try testing.expectEqualStrings("Warm", lib.byId(onelibrary.MyTag, warm.int()).?.name.?);
     try testing.expectEqual(@as(i64, category.int()), lib.byId(onelibrary.MyTag, warm.int()).?.myTag_id_parent.?);
     try testing.expectEqual(pairs_before, lib.my_tag_contents.len);
@@ -3280,7 +3280,7 @@ test "OL-only roots rename tags" {
     try testing.expectEqual(techno, try tagIdByName(&ex, "Tekno"));
     try testing.expectEqual(fresh, try tagIdByName(&ex, "Hardcore"));
     try testing.expectError(error.TestUnexpectedResult, tagIdByName(&ex, "Techno"));
-    const lib = (try ex.openOneLibrary()).?;
+    const lib = (try ex.oneLibrary()).?;
     try testing.expectEqualStrings("Style", lib.byId(onelibrary.MyTag, 1).?.name.?);
     try testing.expectEqualStrings("Tekno", lib.byId(onelibrary.MyTag, techno.int()).?.name.?);
     try testing.expectEqualStrings("Hardcore", lib.byId(onelibrary.MyTag, fresh.int()).?.name.?);
@@ -3429,7 +3429,7 @@ test "OL-only roots remove tags" {
     var tree = try ex.tags();
     defer tree.deinit();
     try testing.expectEqual(@as(usize, 3), tree.categories.len);
-    const lib = (try ex.openOneLibrary()).?;
+    const lib = (try ex.oneLibrary()).?;
     try testing.expectEqual(@as(usize, 18), lib.my_tags.len);
     try testing.expectEqual(@as(usize, 1), lib.my_tag_contents.len);
 }
@@ -4211,7 +4211,7 @@ test "OL-only roots remove history sessions" {
     defer ex.deinit();
     try expectHistoryNames(&ex, &.{"HISTORY 002"});
     try expectHistoryTracks(&ex, second, &.{track});
-    const lib = (try ex.openOneLibrary()).?;
+    const lib = (try ex.oneLibrary()).?;
     try testing.expectEqual(@as(usize, 1), lib.histories.len);
     try testing.expectEqual(@as(usize, 1), lib.history_contents.len);
 }
@@ -4574,14 +4574,14 @@ test "an absolute root needs no resolved directory path" {
         defer ex.deinit();
         if (ex.dir_path) |p| alloc.free(p);
         ex.dir_path = null;
-        try testing.expect((try ex.openOneLibrary()) != null);
+        try testing.expect((try ex.oneLibrary()) != null);
     }
     {
         var ex = try device_export.DeviceExport.open(alloc, io, tmp.dir, ".");
         defer ex.deinit();
         if (ex.dir_path) |p| alloc.free(p);
         ex.dir_path = null;
-        try testing.expectError(error.RootPathUnavailable, ex.openOneLibrary());
+        try testing.expectError(error.RootPathUnavailable, ex.oneLibrary());
     }
 }
 
@@ -4808,7 +4808,7 @@ test "OL-only roots read tracks through the OL db" {
     const bako_path = with_anlz_tracks[0].audio_path;
     // The view derives its artwork path from the row's image id — the
     // `artworkSpec` a-variant — or carries none with no image.
-    const bako_row = (try ex.openOneLibrary()).?.contentByPath(bako_path).?;
+    const bako_row = (try ex.oneLibrary()).?.contentByPath(bako_path).?;
     var spec: ?device_export.ArtworkSpec = null;
     defer if (spec) |*s| s.deinit(alloc);
     if (bako_row.image_id) |id| spec = try device_export.artworkSpec(alloc, @intCast(id));
@@ -4906,7 +4906,7 @@ test "OL-only roots add tracks through the OL db" {
     defer ex.deinit();
 
     // The db's own high-water ids, for the mint assertions.
-    const lib = (try ex.openOneLibrary()).?;
+    const lib = (try ex.oneLibrary()).?;
     var max_content: i64 = 0;
     for (lib.contents) |c| max_content = @max(max_content, c.content_id);
     var max_genre: i64 = 0;
@@ -4944,7 +4944,7 @@ test "OL-only roots add tracks through the OL db" {
     // Reopen: the row landed with stable ids.
     var ex2 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex2.deinit();
-    const lib2 = (try ex2.openOneLibrary()).?;
+    const lib2 = (try ex2.oneLibrary()).?;
     const c = lib2.contentByPath("/Contents/new.mp3").?;
     try testing.expectEqual(max_content + 1, c.content_id);
     try testing.expectEqualStrings("New Track", c.title.?);
@@ -4999,7 +4999,7 @@ test "OL-only add then remove before save lands nothing" {
 
     var ex2 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex2.deinit();
-    try testing.expect((try ex2.openOneLibrary()).?.contentByPath("/Contents/gone.mp3") == null);
+    try testing.expect((try ex2.oneLibrary()).?.contentByPath("/Contents/gone.mp3") == null);
 }
 
 test "OL-only roots resolve unsaved dimension names in track views" {
@@ -5108,7 +5108,7 @@ test "OL-only roots update, rename, and remove tracks" {
     // The row landed with the stable id and the patched values.
     var ex2 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex2.deinit();
-    const lib2 = (try ex2.openOneLibrary()).?;
+    const lib2 = (try ex2.oneLibrary()).?;
     const c = lib2.contentByPath(new_path).?;
     try testing.expectEqual(@as(i64, 2), c.content_id);
     try testing.expectEqualStrings("Renamed", c.title.?);
@@ -5130,7 +5130,7 @@ test "OL-only roots update, rename, and remove tracks" {
     try ex2.save();
     var ex3 = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex3.deinit();
-    try testing.expect((try ex3.openOneLibrary()).?.contentByPath(new_path) == null);
+    try testing.expect((try ex3.oneLibrary()).?.contentByPath(new_path) == null);
 }
 
 test "OL-only roots round-trip playlists" {
@@ -5626,7 +5626,7 @@ test "OL-only roots remove playlist nodes" {
     try expectPlaylistTracks(&ex, tree.roots[0].playlist.id, &.{one});
     try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, saved));
     try testing.expectError(error.UnknownPlaylist, ex.playlistTrackIds(alloc, child));
-    const lib = (try ex.openOneLibrary()).?;
+    const lib = (try ex.oneLibrary()).?;
     try testing.expectEqual(@as(usize, 1), lib.playlists.len);
     try testing.expectEqual(@as(usize, 1), lib.playlist_contents.len);
     try testing.expectEqual(@as(usize, 2), lib.contents.len);
@@ -5899,7 +5899,7 @@ test "updateTrack patches both databases and preserves untouched fields" {
     }
 
     if (onelibrary.mode != .off) {
-        const lib = (try reopened.openOneLibrary()).?;
+        const lib = (try reopened.oneLibrary()).?;
         const content = lib.contentByPath(
             "/Contents/Reboot/www.electronicfresh.com/01. Reboot - Bako (Original Mix).mp3",
         ).?;
@@ -6090,7 +6090,7 @@ test "a file_path patch renames: the row, the mirror, and the analysis files mov
     try testing.expectEqualStrings(new_path, ppth.?);
 
     if (onelibrary.mode != .off) {
-        const lib = (try reopened.openOneLibrary()).?;
+        const lib = (try reopened.oneLibrary()).?;
         try testing.expect(lib.contentByPath(old_path) == null);
         const content = lib.contentByPath(new_path).?;
         try testing.expectEqual(@as(i64, 2), content.content_id);
@@ -6736,7 +6736,7 @@ test "an analysis patch gives an unanalysed track its analysis path" {
     if (onelibrary.mode != .off) {
         const want = try device_export.anlzDevicePath(alloc, path);
         defer alloc.free(want);
-        const content = (try ex.openOneLibrary()).?.contentByPath(path).?;
+        const content = (try ex.oneLibrary()).?.contentByPath(path).?;
         try testing.expectEqualStrings(want, content.analysisDataFilePath.?);
     }
 }
@@ -6824,7 +6824,7 @@ test "removeTrack cascades across both databases and deletes analysis on request
     try testing.expectEqual(device_export.TrackId.fromInt(2), readded.id);
 
     if (onelibrary.mode != .off) {
-        const lib = (try reopened.openOneLibrary()).?;
+        const lib = (try reopened.oneLibrary()).?;
         try testing.expect(lib.contentByPath(bako_path) == null);
         try testing.expectEqual(@as(usize, 1), lib.contents.len);
         try testing.expectEqual(@as(i64, 1), lib.property.?.numberOfContents.?);
@@ -6851,7 +6851,7 @@ test "OL-only roots write tags through the OL db" {
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
 
-    const track_id = (try ex.openOneLibrary()).?.contents[0].content_id;
+    const track_id = (try ex.oneLibrary()).?.contents[0].content_id;
     const track = device_export.TrackId.fromInt(@intCast(track_id));
 
     const cat = try ex.getOrCreateTagCategory("Mood");
@@ -6880,7 +6880,7 @@ test "OL-only roots write tags through the OL db" {
         if (pass == 0) try ex.save();
     }
 
-    const lib = (try ex.openOneLibrary()).?;
+    const lib = (try ex.oneLibrary()).?;
     const ol_cat = lib.byId(onelibrary.MyTag, cat.int()).?;
     try testing.expectEqualStrings("Mood", ol_cat.name.?);
     try testing.expectEqual(@as(i64, 1), ol_cat.attribute.?);
@@ -6917,7 +6917,7 @@ test "OL-only roots read unsaved writes back" {
     var ex = try device_export.DeviceExport.open(alloc, io, std.Io.Dir.cwd(), root);
     defer ex.deinit();
 
-    const disk_count = (try ex.openOneLibrary()).?.contents.len;
+    const disk_count = (try ex.oneLibrary()).?.contents.len;
     const bako_path = with_anlz_tracks[0].audio_path;
     var bako = (try ex.trackByPath(bako_path)).?;
     const bako_id = bako.view.id;

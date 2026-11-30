@@ -980,7 +980,7 @@ pub export fn rl_export_get_setting(e: ?*Export, setting: u32, out_value: ?*u8, 
     value.* = 0;
     present.* = false;
     const x = e orelse return invalid("export is NULL");
-    const settings = x.inner.loadSettings() catch |err| return fail(x, err);
+    const settings = x.inner.settings() catch |err| return fail(x, err);
     inline for (setting_kinds) |kind| {
         inline for (comptime bin.fieldsOf(de.SettingPatch(kind)), 0..) |f, i| {
             if (setting == settingId(kind, i)) {
