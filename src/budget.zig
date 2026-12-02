@@ -10,31 +10,48 @@
 //! name the same bytes many times, and every copy costs real memory. Such a
 //! file could exhaust host memory.
 //!
-//! A `Budget` wraps the arena's child allocator,
-//! so every allocation of a decode passes one choke point — including
-//! decoder bugs not yet found — instead of per-site accounting. If the
-//! running total passes `limit`, allocations fail. `exceeded` then records
-//! that the refusal was policy, not host memory, and the caller maps that
-//! flag to a typed error.
+//! A `Budget` wraps an allocator of the decode, so every allocation
+//! passes one choke point — including decoder bugs not yet found — instead
+//! of per-site accounting. If the running total passes `limit`,
+//! allocations fail. `exceeded` then records that the refusal was policy,
+//! not host memory, and the caller maps that flag to a typed error.
+//!
+//! Where the wrapper sits decides what it counts. Over the arena's
+//! allocator (the OneLibrary load) it counts the bytes the decoder asked
+//! for: the same file draws the same total on every allocator, and the
+//! arena's own slack — it grows by half again each time and leaves the
+//! tail of each buffer unused, measured at 1.1x to 2.5x of the bytes
+//! asked for — stays outside the account. Under the arena (the pdb
+//! parse, whose writer allocates from the arena for the database's whole
+//! life) it counts the arena's buffers: real memory, slack included, and
+//! so a total that moves with the backing allocator.
+//!
+//! Either way a decoder must not strand memory the limit then pays for:
+//! a list grown by appending inside an arena abandons every buffer it
+//! outgrows, several times its final size.
 
 const std = @import("std");
 
-/// Default proportional-limit policy shared by the format loaders. A decode may allocate up to
+/// The proportional-limit policy of the pdb parse. A decode may allocate up to
 /// `multiplier` bytes per input byte, and never less than
 /// `min_limit`: even a minimal real database still materializes a
 /// few hundred kilobytes of pages and rows.
 ///
 /// Sparse real files decode to about their encoded size. Real files with many tiny rows need
-/// more: each row carries structs and a duplicated string against ~30 wire bytes, which
-/// measures close to 4x the encoded size. So 8x leaves margin over the worst real shape, while
-/// catching the hundreds-fold expansion hostile files produce through aliased offsets,
-/// presence slots, and generated rows.
+/// more: each row carries structs and a duplicated string against ~30 wire bytes. Exports of
+/// up to 20,000 tracks measure 3x the encoded size with full metadata and 5x with next to
+/// none. So 8x leaves margin over the worst real shape, while catching the hundreds-fold
+/// expansion hostile files produce through aliased offsets and presence slots.
+///
+/// The OneLibrary load carries its own multiplier
+/// ([decode_multiplier](#rekordlib.onelibrary.decode_multiplier)): SQLite
+/// encodes far more densely against that load's row models.
 pub const multiplier: usize = 8;
 pub const min_limit: usize = 1 << 20;
 
-/// The ceiling for a decode of `input_len` input bytes.
-pub fn proportionalLimit(input_len: usize) usize {
-    return @max(min_limit, input_len *| multiplier);
+/// The ceiling for a decode of `input_len` input bytes at `bytes_per_input_byte`.
+pub fn proportionalLimit(input_len: usize, bytes_per_input_byte: usize) usize {
+    return @max(min_limit, input_len *| bytes_per_input_byte);
 }
 
 /// Caps the bytes one decode may allocate, proportional to its input.
@@ -59,8 +76,9 @@ pub const Budget = struct {
         return b.limit -| b.used;
     }
 
-    /// The allocator interface to hand to `ArenaAllocator.init` (or any
-    /// decoder whose allocations should count against `limit`).
+    /// The allocator interface to hand to `ArenaAllocator.init`, or to a
+    /// decoder directly when `child` is the arena's allocator (see the
+    /// module doc for what each placement counts).
     pub fn allocator(b: *Budget) std.mem.Allocator {
         return .{ .ptr = b, .vtable = &vtable };
     }

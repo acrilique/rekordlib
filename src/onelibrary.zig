@@ -760,6 +760,21 @@ pub fn sqliteVersion() [:0]const u8 {
 /// running out of memory.
 pub const LoadError = SqlError || error{ SchemaMismatch, LibraryTooLarge };
 
+/// Bytes [Library.load](#rekordlib.onelibrary.Library.load) may ask for
+/// per byte of database file (never less than the 1 MiB floor the pdb
+/// parse shares).
+///
+/// SQLite stores a NULL, a 0, or a 1 in one header byte and nothing
+/// else, and the models decode each to a 16-byte `?i64`: the densest
+/// file real tables can form — `content` rows carrying their key and 45
+/// NULLs — measures 13.9 bytes per file byte. Exports this library
+/// writes measure 2.7 with full metadata and 7.3 with next to none, at
+/// 20,000 tracks. So 16 is the lowest round figure that refuses no real
+/// table, and a hostile file can cost no more than the most expandable
+/// honest file of its size: at the 64 MiB read cap
+/// ([ol_db_limit](#rekordlib.device_export.ol_db_limit)), 1 GiB.
+pub const decode_multiplier: usize = 16;
+
 /// An `album` row. `isComplation` [sic] is Pioneer's typo, kept verbatim
 /// from the real schema.
 pub const Album = struct {
@@ -1107,7 +1122,9 @@ const id_tables = filterTables(struct {
 /// reader layer ([DeviceExport](#rekordlib.device_export.DeviceExport)) interprets raw values.
 pub const Library = struct {
     arena: *std.heap.ArenaAllocator,
-    /// The `Budget` the arena draws through, proportional to the db file.
+    /// The `Budget` the load allocated through, over the arena's
+    /// allocator and proportional to the db file: `used` is the bytes
+    /// the load asked for.
     budget: *budget.Budget,
     albums: []const Album = &.{},
     artists: []const Artist = &.{},
@@ -1169,11 +1186,13 @@ pub const Library = struct {
     /// do not differ); more than one `property` row is a `SchemaMismatch`.
     ///
     /// Allocations draw through a `Budget` whose limit is
-    /// `multiplier` bytes per input byte; a decode past the limit
+    /// [decode_multiplier](#rekordlib.onelibrary.decode_multiplier)
+    /// bytes per input byte; a decode past the limit
     /// fails with `LibraryTooLarge` instead of exhausting memory. A
     /// same-schema source generating rows from thin air — a VIEW over a
     /// recursive CTE with matching column aliases — is exactly what the
-    /// cap catches.
+    /// cap catches. The budget counts the bytes the load asks for, so
+    /// one file gets one verdict whatever allocator `alloc` is.
     pub fn load(alloc: std.mem.Allocator, db: Db) LoadError!Library {
         if (mode == .off) olDisabled();
 
@@ -1182,17 +1201,17 @@ pub const Library = struct {
             std.math.maxInt(usize);
         const budget_ptr = try alloc.create(budget.Budget);
         errdefer alloc.destroy(budget_ptr);
-        budget_ptr.* = .{
-            .child = alloc,
-            .limit = budget.proportionalLimit(size),
-        };
         const arena = try alloc.create(std.heap.ArenaAllocator);
         errdefer alloc.destroy(arena);
-        arena.* = std.heap.ArenaAllocator.init(budget_ptr.allocator());
+        arena.* = std.heap.ArenaAllocator.init(alloc);
         errdefer arena.deinit();
+        budget_ptr.* = .{
+            .child = arena.allocator(),
+            .limit = budget.proportionalLimit(size, decode_multiplier),
+        };
 
         var lib = Library{ .arena = arena, .budget = budget_ptr };
-        loadInto(arena.allocator(), db, &lib) catch |err| return switch (err) {
+        loadInto(budget_ptr.allocator(), db, &lib) catch |err| return switch (err) {
             error.OutOfMemory => if (budget_ptr.exceeded)
                 error.LibraryTooLarge
             else
@@ -1229,7 +1248,7 @@ pub const Library = struct {
         const child = lib.arena.child_allocator;
         lib.arena.deinit();
         child.destroy(lib.arena);
-        lib.budget.child.destroy(lib.budget);
+        child.destroy(lib.budget);
     }
 
     /// Model equality: same rows, field by field, in load order. Derived
@@ -1254,10 +1273,10 @@ pub const Library = struct {
 /// field of `lib` except the arena and budget is set here.
 fn loadInto(a: std.mem.Allocator, db: Db, lib: *Library) LoadError!void {
     inline for (tables) |t|
-        try loadTable(t.row, t.table, a, db, &@field(lib, t.rows));
+        try loadTable(t.row, t.table, a, lib.budget, db, &@field(lib, t.rows));
 
     var props: []const Property = &.{};
-    try loadTable(Property, "property", a, db, &props);
+    try loadTable(Property, "property", a, lib.budget, db, &props);
     if (props.len > 1) return error.SchemaMismatch;
     lib.property = if (props.len == 1) props[0] else null;
 
@@ -1290,6 +1309,7 @@ fn loadTable(
     comptime T: type,
     comptime table: []const u8,
     a: std.mem.Allocator,
+    decode_budget: *budget.Budget,
     db: Db,
     out_rows: *[]const T,
 ) LoadError!void {
@@ -1303,13 +1323,37 @@ fn loadTable(
         if (!std.mem.eql(u8, stmt.columnName(i), f.name)) return error.SchemaMismatch;
     }
 
-    // Grown by doubling: a COUNT(*) pre-pass would read and decrypt
-    // every page of the table twice under SQLCipher, while the growth
-    // buffers the arena strands along the way cost at most ~2x
-    // transient memory.
+    // A list grown by appending strands every buffer it outgrows in the
+    // arena, behind the row strings allocated in between: several times
+    // the rows themselves, all of it charged to the budget, which
+    // refused honest libraries of a few hundred tracks over it. Knowing
+    // the count first is worth walking the table's pages twice
+    // (decrypting them twice under SQLCipher, where the page cache does
+    // not hold them).
     var rows: std.ArrayListUnmanaged(T) = .empty;
+    try rows.ensureTotalCapacityPrecise(a, try countRows(T, table, decode_budget, db));
+    // A writer committing between the two statements can leave more rows
+    // than were counted; those few grow the list the stranding way.
     while ((try stmt.step()) == .row) try rows.append(a, try decodeRow(T, a, stmt));
     out_rows.* = rows.items;
+}
+
+/// The row count of `table`, counted no further than one row past what
+/// the budget still has room for: a source minting rows from thin air
+/// stops there, and the reservation its count asks for is then refused,
+/// instead of the count running as long as the source cares to produce.
+fn countRows(
+    comptime T: type,
+    comptime table: []const u8,
+    decode_budget: *const budget.Budget,
+    db: Db,
+) LoadError!usize {
+    const fits = decode_budget.remaining() / @sizeOf(T);
+    var stmt = try db.prepare("SELECT count(*) FROM (SELECT 1 FROM " ++ table ++ " LIMIT ?1);");
+    defer stmt.finalize();
+    try stmt.bindInt(1, std.math.cast(i64, fits +| 1) orelse std.math.maxInt(i64));
+    if (try stmt.step() != .row) return error.Sqlite;
+    return @intCast(stmt.readInt(0));
 }
 
 /// Decodes one row into `T` in two passes over the comptime field list:

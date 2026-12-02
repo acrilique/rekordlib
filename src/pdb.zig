@@ -1854,7 +1854,13 @@ pub const DataPageContent = struct {
             group.* = try RowGroup.decode(&sub);
         }
 
-        var rows = std.ArrayList(RowAtOffset).empty;
+        // A list grown by appending would strand every buffer it outgrew
+        // in the arena, behind the rows boxed in between, and the decode
+        // budget would pay for all of them: a tag database of 10,000
+        // track tags was refused over it.
+        var present: usize = 0;
+        for (groups) |*group| present += group.numPresent();
+        var rows = try std.ArrayList(RowAtOffset).initCapacity(alloc, present);
         errdefer {
             for (rows.items) |*at| at.row.deinit(alloc);
             rows.deinit(alloc);
@@ -1867,7 +1873,7 @@ pub const DataPageContent = struct {
                 // offset must not read past this page.
                 if (pos > heap_end) return error.UnexpectedEof;
                 var sub = bin.Cursor{ .buf = c.buf[pos..heap_end], .alloc = alloc };
-                try rows.append(alloc, .{
+                rows.appendAssumeCapacity(.{
                     .offset = offset,
                     .row = try Row.decode(&sub, page_header.page_type, db_type),
                 });
@@ -2601,7 +2607,7 @@ pub const Database = struct {
         errdefer alloc.destroy(budget_ptr);
         budget_ptr.* = .{
             .child = alloc,
-            .limit = budget.proportionalLimit(buf.len),
+            .limit = budget.proportionalLimit(buf.len, budget.multiplier),
         };
         const arena = try alloc.create(std.heap.ArenaAllocator);
         errdefer alloc.destroy(arena);
