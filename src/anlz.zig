@@ -20,6 +20,7 @@
 //! - <https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/anlz.html>
 
 const std = @import("std");
+const beatgrid = @import("beatgrid.zig");
 const bin = @import("bin.zig");
 const util = @import("util.zig");
 const xor = @import("xor.zig");
@@ -168,6 +169,93 @@ pub const BeatGrid = struct {
         for (bg.beats) |*beat| try bin.putStruct(e, beat, .big);
     }
 };
+
+/// The extended beat grid (`PQT2`), in `.EXT`: the sub-millisecond half of
+/// the [BeatGrid](#rekordlib.anlz.BeatGrid) of the same track. Rekordbox
+/// places a beat on a sample and writes its time as whole milliseconds
+/// into `PQTZ` and the microseconds past them here, one entry per beat.
+/// The header repeats the first and the last beat and carries a checksum
+/// of the whole `PQTZ` grid. A track without beats has no such section.
+pub const ExtendedBeatGrid = struct {
+    /// Unknown field, zero in all known files (stored verbatim).
+    unknown1: u32 = 0,
+    /// Unknown field, `0x01000002` in all known files (stored verbatim).
+    unknown2: u32 = 0x0100_0002,
+    /// Unknown field, zero in all known files (stored verbatim).
+    unknown3: u32 = 0,
+    /// The first beat of the `PQTZ` grid.
+    first: Beat = .{},
+    /// The last beat of the `PQTZ` grid.
+    last: Beat = .{},
+    /// Sum over the `PQTZ` grid of each beat's `beat_number`, `tempo` and
+    /// `time`, wrapping; [beatChecksum](#rekordlib.anlz.beatChecksum)
+    /// computes it.
+    checksum: u32 = 0,
+    /// Unknown field, zero in all known files (stored verbatim).
+    unknown4: u32 = 0,
+    /// Unknown field, zero in all known files (stored verbatim).
+    unknown5: u32 = 0,
+    /// Microseconds of each beat past its `PQTZ` millisecond: 0-999,
+    /// except that Rekordbox adds two remainders without carrying on a
+    /// last beat its BPM-range fix appends, which can then hold up to
+    /// 1998. The `len_beats` count is recomputed from this slice on write.
+    micros: []u16 = &.{},
+
+    const kind: Kind = .extended_beat_grid;
+    const header_size: u32 = 56;
+
+    /// Whether a `PQT2` section has the layout above; one that does not
+    /// is kept verbatim as [Unknown](#rekordlib.anlz.Unknown).
+    pub fn isCanonical(header: Header, region: []const u8) bool {
+        if (header.size != header_size or region.len < header_size - 12) return false;
+        const len_beats = std.mem.readInt(u32, region[28..32], .big);
+        return @as(u64, len_beats) * 2 == header.contentSize();
+    }
+
+    fn parse(c: *bin.Cursor, alloc: std.mem.Allocator, header: Header) ParseError!ExtendedBeatGrid {
+        if (header.size != header_size) return error.UnexpectedValue;
+        var grid: ExtendedBeatGrid = .{};
+        grid.unknown1 = try c.takeInt(u32, .big);
+        grid.unknown2 = try c.takeInt(u32, .big);
+        grid.unknown3 = try c.takeInt(u32, .big);
+        grid.first = try bin.takeStruct(c, Beat, .big);
+        grid.last = try bin.takeStruct(c, Beat, .big);
+        const len_beats = try c.takeInt(u32, .big);
+        grid.checksum = try c.takeInt(u32, .big);
+        grid.unknown4 = try c.takeInt(u32, .big);
+        grid.unknown5 = try c.takeInt(u32, .big);
+        if (@as(u64, len_beats) * 2 != header.contentSize()) return error.InvalidFormat;
+        const micros = try alloc.alloc(u16, len_beats);
+        for (micros) |*m| m.* = try c.takeInt(u16, .big);
+        grid.micros = micros;
+        return grid;
+    }
+
+    fn contentLen(grid: *const ExtendedBeatGrid) usize {
+        return 2 * grid.micros.len;
+    }
+
+    fn writeTo(grid: *const ExtendedBeatGrid, e: *bin.Emitter) WriteError!void {
+        try e.putInt(u32, grid.unknown1, .big);
+        try e.putInt(u32, grid.unknown2, .big);
+        try e.putInt(u32, grid.unknown3, .big);
+        try bin.putStruct(e, &grid.first, .big);
+        try bin.putStruct(e, &grid.last, .big);
+        try e.putInt(u32, try narrow(u32, grid.micros.len), .big);
+        try e.putInt(u32, grid.checksum, .big);
+        try e.putInt(u32, grid.unknown4, .big);
+        try e.putInt(u32, grid.unknown5, .big);
+        for (grid.micros) |m| try e.putInt(u16, m, .big);
+    }
+};
+
+/// The checksum an [ExtendedBeatGrid](#rekordlib.anlz.ExtendedBeatGrid)
+/// carries for the `PQTZ` grid `beats`.
+pub fn beatChecksum(beats: []const Beat) u32 {
+    var sum: u32 = 0;
+    for (beats) |beat| sum +%= @as(u32, beat.beat_number) +% beat.tempo +% beat.time;
+    return sum;
+}
 
 /// The types of entries found in a cue list section.
 pub const CueListType = enum(u32) {
@@ -1124,6 +1212,7 @@ pub const Unknown = struct {
 /// the wire tags.
 pub const Content = union(enum) {
     beat_grid: BeatGrid,
+    extended_beat_grid: ExtendedBeatGrid,
     cue_list: CueList,
     extended_cue_list: ExtendedCueList,
     path: Path,
@@ -1171,7 +1260,10 @@ fn parseContent(c: *bin.Cursor, alloc: std.mem.Allocator, header: Header) ParseE
     const content: Content = inline for (bin.fieldsOf(Content)) |field| {
         const T = field.type;
         if (T == Unknown) continue;
-        if (T.kind == header.kind) break @unionInit(Content, field.name, try T.parse(&sub, alloc, header));
+        // A known tag in a layout its type does not cover stays verbatim
+        // rather than failing the file.
+        const covered = !@hasDecl(T, "isCanonical") or T.isCanonical(header, region);
+        if (T.kind == header.kind and covered) break @unionInit(Content, field.name, try T.parse(&sub, alloc, header));
     } else .{ .unknown = try Unknown.parse(&sub, alloc, header) };
     if (!sub.atEnd()) return error.InvalidFormat;
     return content;
@@ -1708,6 +1800,12 @@ pub const PerformanceData = struct {
     tempo: ?f64 = null,
     /// Sparse beatgrid markers, in any order.
     beatgrid: []const BeatMarker = &.{},
+    /// A grid from
+    /// [buildBeatgridFromPcm](#rekordlib.anlz.buildBeatgridFromPcm),
+    /// written as it is — `PQTZ` and, with it, `PQT2` — in place of
+    /// `beatgrid` and `tempo`, which are then not read. Its `beats` and
+    /// `micros` must be of one length (`BeatgridMismatch`).
+    analyzed_beatgrid: ?*const AnalyzedBeatgrid = null,
     /// Sample offset of the main (memory) cue; null = none. Prepended as a
     /// colorless memory point cue.
     main_cue: ?f64 = null,
@@ -1746,9 +1844,9 @@ pub const Analysis = struct {
     cue_entry_header_size: u32 = 16,
     /// Seek information for variable bitrate files (`PVBR`), in `.DAT`.
     vbr: ?Vbr = null,
-    /// Extended beat grid (`PQT2`), in `.EXT`: kept verbatim, since the
-    /// section has no payload type.
-    beats_extended: ?Unknown = null,
+    /// Extended beat grid (`PQT2`), in `.EXT`: the microsecond remainders
+    /// of `beats`.
+    beats_extended: ?ExtendedBeatGrid = null,
     /// Song structure (`PSSI`), in `.EXT`.
     song_structure: ?SongStructure = null,
     /// Fixed-width mono preview (`PWAV`), in `.DAT`.
@@ -1865,7 +1963,7 @@ pub fn serializeAnalysis(
         cueListSection(.memory_cues, analysis.memory_cues_in_ext, entry_size),
         extendedCueListSection(.hot_cues, analysis.hot_cues_extended),
         extendedCueListSection(.memory_cues, analysis.memory_cues_extended),
-        if (analysis.beats_extended) |raw| Content{ .unknown = raw } else null,
+        if (analysis.beats_extended) |grid| Content{ .extended_beat_grid = grid } else null,
         if (analysis.color_detail) |cols| Content{ .waveform_color_detail = .{ .data = cols } } else null,
         if (analysis.color_preview) |cols| Content{ .waveform_color_preview = .{ .data = cols } } else null,
         if (analysis.song_structure) |ss| Content{ .song_structure = ss } else null,
@@ -1988,7 +2086,7 @@ pub fn parseAnalysis(alloc: std.mem.Allocator, files: AnalysisFiles) ParseError!
                     .memory_cues => out.memory_cues_extended == null,
                     _ => false,
                 },
-                .unknown => |raw| raw.kind == .extended_beat_grid and out.beats_extended == null,
+                .extended_beat_grid => out.beats_extended == null,
                 .waveform_detail => out.detail_mono == null,
                 .waveform_color_detail => |w| out.color_detail == null and hasDefaultUnknown(w),
                 .waveform_color_preview => |w| out.color_preview == null and hasDefaultUnknown(w),
@@ -2006,7 +2104,7 @@ pub fn parseAnalysis(alloc: std.mem.Allocator, files: AnalysisFiles) ParseError!
                 } else {
                     out.memory_cues_extended = list.cues;
                 },
-                .unknown => |raw| out.beats_extended = raw,
+                .extended_beat_grid => |grid| out.beats_extended = grid,
                 .waveform_detail => |w| out.detail_mono = w.data,
                 .waveform_color_detail => |w| out.color_detail = w.data,
                 .waveform_color_preview => |w| out.color_preview = w.data,
@@ -2513,14 +2611,29 @@ pub fn buildAnalysis(
     alloc: std.mem.Allocator,
     pd: PerformanceData,
     waveforms: *const WaveformColumns,
-) BuildError!AnalysisRecord {
+) (BuildError || error{BeatgridMismatch})!AnalysisRecord {
+    if (pd.analyzed_beatgrid) |grid| {
+        if (grid.micros.len != grid.beats.len) return error.BeatgridMismatch;
+    }
     const arena = try alloc.create(std.heap.ArenaAllocator);
     errdefer alloc.destroy(arena);
     arena.* = std.heap.ArenaAllocator.init(alloc);
     errdefer arena.deinit();
     const a = arena.allocator();
 
-    const beats = try expandBeatgrid(a, pd.beatgrid, pd.sample_rate, pd.tempo, pd.sample_count);
+    const beats = if (pd.analyzed_beatgrid) |grid|
+        try a.dupe(Beat, grid.beats)
+    else
+        try expandBeatgrid(a, pd.beatgrid, pd.sample_rate, pd.tempo, pd.sample_count);
+    const beats_extended: ?ExtendedBeatGrid = if (pd.analyzed_beatgrid) |grid|
+        if (beats.len > 0) .{
+            .first = beats[0],
+            .last = beats[beats.len - 1],
+            .checksum = beatChecksum(beats),
+            .micros = try a.dupe(u16, grid.micros),
+        } else null
+    else
+        null;
 
     const lists = if (pd.main_cue) |main_cue| blk: {
         const head = [1]CueInput{.{ .sample_offset = main_cue }};
@@ -2532,6 +2645,7 @@ pub fn buildAnalysis(
 
     return .{ .arena = arena, .analysis = .{
         .beats = if (beats.len > 0) beats else null,
+        .beats_extended = beats_extended,
         .hot_cues = if (has_cues) lists.hot else null,
         .memory_cues = if (has_cues) lists.memory else null,
         .hot_cues_extended = if (has_cues) lists.hot_extended else null,
@@ -4009,18 +4123,116 @@ pub fn buildColumnsFromPcm(alloc: std.mem.Allocator, pcm: PcmInput) AnalyzeError
     }
 }
 
+/// The BPM range of the beat analysis, Rekordbox's Preferences > Analysis
+/// > BPM Range: a tempo found below the range is doubled into it, one
+/// above it halved. A tempo that doubling would carry past the range
+/// stays as found.
+pub const TempoRange = beatgrid.TempoRange;
+
+/// Options of [buildBeatgridFromPcm](#rekordlib.anlz.buildBeatgridFromPcm).
+pub const BeatgridOptions = struct {
+    /// Rekordbox's default is 70-180.
+    tempo_range: TempoRange = .@"70-180",
+};
+
+/// A beat grid analyzed from audio by
+/// [buildBeatgridFromPcm](#rekordlib.anlz.buildBeatgridFromPcm): one
+/// tempo for the whole track and evenly spaced beats, as Rekordbox's
+/// Normal analysis mode lays them. Hand it to
+/// [buildAnalysis](#rekordlib.anlz.buildAnalysis) through
+/// [PerformanceData](#rekordlib.anlz.PerformanceData).`analyzed_beatgrid`,
+/// and `tempo` to the track row
+/// ([TrackInput](#rekordlib.device_export.TrackInput).`tempo`).
+pub const AnalyzedBeatgrid = struct {
+    /// Track tempo in BPM, a multiple of 0.01; zero when the analysis
+    /// found no beat (silence, a plain tone, a moment of audio). Noise is
+    /// no such case: the analysis lays a grid over it.
+    tempo: f64 = 0,
+    /// The `PQTZ` grid. Rekordbox places a beat on a sample and writes
+    /// its time rounded down to the millisecond.
+    beats: []Beat = &.{},
+    /// Microseconds of each beat past its millisecond, one per beat: the
+    /// `PQT2` half. See
+    /// [ExtendedBeatGrid](#rekordlib.anlz.ExtendedBeatGrid).`micros` for
+    /// its range.
+    micros: []u16 = &.{},
+
+    pub fn deinit(grid: *AnalyzedBeatgrid, alloc: std.mem.Allocator) void {
+        alloc.free(grid.beats);
+        alloc.free(grid.micros);
+        grid.* = .{};
+    }
+};
+
+/// Analyzes decoded PCM into the track's beat grid, replicating the
+/// analysis of Rekordbox 6.8.6 in its Normal mode: the result is the grid
+/// Rekordbox computes for the same samples, beat for beat. The code is a
+/// transcription of the analyzer — its two passes over the audio and the
+/// BPM-range fix — checked against the analyzer's own output stage by
+/// stage, and against the `PQTZ` and `PQT2` sections Rekordbox wrote for
+/// lossless files. Input as for
+/// [buildColumnsFromPcm](#rekordlib.anlz.buildColumnsFromPcm): 44 100 Hz
+/// f32 in [−1, 1).
+///
+/// The Dynamic mode, which lets the tempo vary along the track, is not
+/// implemented. One result is not Rekordbox's on purpose: for a tempo
+/// under the BPM range whose double lies over it (127.8 in 128-255),
+/// Rekordbox writes a doubled grid followed by a quarter-tempo one, with
+/// times that run backwards; the grid is left as found here. In a few
+/// corners the analyzer reads memory it never wrote (a grid of two
+/// beats, a tempo over twice the range's upper bound, under sixteen
+/// beats of audio); what Rekordbox yields there is not determined by
+/// the audio, and the units under
+/// [beatgrid](#rekordlib.beatgrid) say what this code does instead.
+///
+/// A lossy file decodes with a delay that depends on the decoder, and
+/// the grid moves with it: decode as Rekordbox does (see
+/// [mp3_analysis_offset_samples](#rekordlib.anlz.mp3_analysis_offset_samples))
+/// to land on its grid.
+pub fn buildBeatgridFromPcm(
+    alloc: std.mem.Allocator,
+    pcm: PcmInput,
+    options: BeatgridOptions,
+) AnalyzeError!AnalyzedBeatgrid {
+    const grid = switch (pcm) {
+        .planar => |p| blk: {
+            if (p.left.len != p.right.len) return error.ChannelMismatch;
+            break :blk try beatgrid.analyze(alloc, PlanarSource{ .left = p.left, .right = p.right }, options.tempo_range);
+        },
+        .interleaved => |buf| blk: {
+            if (buf.len % 2 != 0) return error.ChannelMismatch;
+            break :blk try beatgrid.analyze(alloc, InterleavedSource{ .buf = buf }, options.tempo_range);
+        },
+        .mono => |m| try beatgrid.analyze(alloc, PlanarSource{ .left = m, .right = m }, options.tempo_range),
+    };
+    defer alloc.free(grid.entries);
+
+    const beats = try alloc.alloc(Beat, grid.entries.len);
+    errdefer alloc.free(beats);
+    const micros = try alloc.alloc(u16, grid.entries.len);
+    for (grid.entries, beats, micros) |entry, *beat, *us| {
+        beat.* = .{ .beat_number = entry.number, .tempo = entry.tempo, .time = entry.ms };
+        us.* = entry.us;
+    }
+    return .{
+        .tempo = @as(f64, @floatFromInt(grid.tempo)) / 100.0,
+        .beats = beats,
+        .micros = micros,
+    };
+}
+
 /// Planar stereo frames: the sample source `analyzePcm` streams.
 const PlanarSource = struct {
     left: []const f32,
     right: []const f32,
 
-    fn frameCount(s: PlanarSource) usize {
+    pub fn frameCount(s: PlanarSource) usize {
         return s.left.len;
     }
-    fn leftAt(s: PlanarSource, i: usize) f32 {
+    pub fn leftAt(s: PlanarSource, i: usize) f32 {
         return s.left[i];
     }
-    fn rightAt(s: PlanarSource, i: usize) f32 {
+    pub fn rightAt(s: PlanarSource, i: usize) f32 {
         return s.right[i];
     }
 };
@@ -4030,13 +4242,13 @@ const PlanarSource = struct {
 const InterleavedSource = struct {
     buf: []const f32,
 
-    fn frameCount(s: InterleavedSource) usize {
+    pub fn frameCount(s: InterleavedSource) usize {
         return s.buf.len / 2;
     }
-    fn leftAt(s: InterleavedSource, i: usize) f32 {
+    pub fn leftAt(s: InterleavedSource, i: usize) f32 {
         return s.buf[i * 2];
     }
-    fn rightAt(s: InterleavedSource, i: usize) f32 {
+    pub fn rightAt(s: InterleavedSource, i: usize) f32 {
         return s.buf[i * 2 + 1];
     }
 };

@@ -146,6 +146,36 @@ defer columns.deinit(alloc);
 
 The result feeds `buildAnalysis` exactly like `buildColumnsFromPcm`'s does. Rolling your own DSP pipeline means filling a `WaveformColumns` (or a whole `Analysis`) yourself.
 
+The beat grid can come from the audio as well. `buildBeatgridFromPcm` runs Rekordbox's beat analysis on the samples and returns the grid it lays: one tempo for the whole track and evenly spaced beats, each with its place in the bar.
+
+```zig
+// The same PCM as buildColumnsFromPcm takes. `.tempo_range` is Rekordbox's
+// BPM Range preference, 70-180 unless you say otherwise.
+var grid = try rekordlib.anlz.buildBeatgridFromPcm(
+    alloc,
+    .{ .planar = .{ .left = left, .right = right } },
+    .{},
+);
+defer grid.deinit(alloc);
+
+var input = try rekordlib.anlz.buildAnalysis(alloc, .{
+    .sample_rate = 44_100,
+    .sample_count = sample_count,
+    // Written as it is; `beatgrid` and `tempo` are not read.
+    .analyzed_beatgrid = &grid,
+}, &columns);
+defer input.deinit();
+
+// The track's BPM, for TrackInput.tempo. Zero: no beat was found.
+const tempo = grid.tempo;
+```
+
+This one is not an approximation. The analyzer of Rekordbox 6.8.6 was transcribed function by function from the binary, and every stage was compared with the binary's own output, run in an emulator, until the two agreed bit for bit: on lossless files the grid is the one Rekordbox writes, `PQTZ` and `PQT2` alike. It covers the Normal analysis mode, where the tempo is constant; the Dynamic mode is not implemented. Mind lossy files: an MP3 decodes with a delay that depends on the decoder, and the grid moves with the samples (see `mp3_analysis_offset_samples`).
+
+An empty grid is a result too: Rekordbox finds no beat in silence, in a plain tone, or in a sample too short to hold a few beats, and writes no grid for those.
+
+One result is deliberately not Rekordbox's. When a tempo lies just under the BPM range and its double just over it (127.8 BPM in the 128-255 range), Rekordbox writes a doubled grid followed by a quarter-tempo one, with beat times that run backwards. `buildBeatgridFromPcm` leaves such a grid as it found it.
+
 `renamePlaylistNode` renames a playlist or a folder, keeping its id, its place in the tree and its entries. `movePlaylistNode` puts a node under another folder, or at another position among its siblings. `removePlaylistNode` removes a playlist with its entries, or a folder with everything under it; the tracks themselves stay in the export.
 
 A playlist's entries can be changed afterwards. `removeTrackFromPlaylist` drops every entry of one track, and `setPlaylistTracks` replaces the whole list, which is how entries are reordered:

@@ -488,3 +488,66 @@ test "an artwork id names its four files" {
     try testing.expectEqual(80, spec.thumbnail_width);
     try testing.expectEqual(240, spec.medium_height);
 }
+
+test "an analysis is built with its beat grid analysed from the audio" {
+    const alloc = testing.allocator;
+
+    // Six seconds of 150 BPM clicks: a decaying square burst every 17640
+    // frames, the track `beatgrid/kick150.grid` was analysed from.
+    const clicks = try alloc.alloc(f32, 6 * 44_100);
+    defer alloc.free(clicks);
+    @memset(clicks, 0);
+    var at: usize = 6_000;
+    while (at < clicks.len) : (at += 17_640) {
+        for (0..@min(4_410, clicks.len - at)) |j| {
+            const level: i32 = @divTrunc(24_000 * @as(i32, @intCast(4_410 - j)), 4_410);
+            clicks[at + j] = @as(f32, @floatFromInt(if ((j / 368) % 2 == 0) level else -level)) / 32768.0;
+        }
+    }
+
+    var pd = std.mem.zeroes(h.rl_performance_data);
+    pd.sample_rate = 44_100;
+    pd.sample_count = clicks.len;
+    var pcm = std.mem.zeroes(h.rl_pcm);
+    pcm.layout = h.RL_PCM_MONO;
+    pcm.samples = clicks.ptr;
+    pcm.len_samples = clicks.len;
+
+    var tempo: f64 = -1;
+    var analysis: ?*h.rl_analysis = null;
+    try ok(h.rl_analysis_build_with_beatgrid(&pd, &pcm, h.RL_TEMPO_RANGE_70_180, &tempo, &analysis));
+    defer h.rl_analysis_free(analysis);
+    try testing.expectEqual(@as(f64, 149.31), tempo);
+
+    var beats: [*c]const h.rl_beat = null;
+    var len: usize = 0;
+    try ok(h.rl_analysis_beats(analysis, &beats, &len));
+    try testing.expectEqual(@as(usize, 15), len);
+    try testing.expectEqual(@as(u32, 139), beats[0].time_ms);
+    try testing.expectEqual(@as(u32, 5765), beats[14].time_ms);
+
+    // The waveforms come from the same audio.
+    var columns: [*c]const u8 = null;
+    var len_columns: usize = 0;
+    try ok(h.rl_analysis_waveform(analysis, h.RL_WAVEFORM_KIND_PREVIEW_MONO, &columns, &len_columns));
+    try testing.expectEqual(@as(usize, 400), len_columns);
+
+    // Halved into a range it lies above; no tempo wanted back.
+    var halved: ?*h.rl_analysis = null;
+    try ok(h.rl_analysis_build_with_beatgrid(&pd, &pcm, h.RL_TEMPO_RANGE_48_95, null, &halved));
+    defer h.rl_analysis_free(halved);
+    try ok(h.rl_analysis_beats(halved, &beats, &len));
+    try testing.expectEqual(@as(usize, 8), len);
+
+    // Silence has no grid.
+    @memset(clicks, 0);
+    var silent: ?*h.rl_analysis = null;
+    try ok(h.rl_analysis_build_with_beatgrid(&pd, &pcm, h.RL_TEMPO_RANGE_70_180, &tempo, &silent));
+    defer h.rl_analysis_free(silent);
+    try testing.expectEqual(@as(f64, 0), tempo);
+    try ok(h.rl_analysis_beats(silent, &beats, &len));
+    try testing.expectEqual(@as(usize, 0), len);
+
+    try testing.expectEqual(@as(c_uint, h.RL_INVALID_ARGUMENT), h.rl_analysis_build_with_beatgrid(&pd, null, h.RL_TEMPO_RANGE_70_180, null, &silent));
+    try testing.expectEqual(@as(c_uint, h.RL_INVALID_ARGUMENT), h.rl_analysis_build_with_beatgrid(&pd, &pcm, 0, null, &silent));
+}

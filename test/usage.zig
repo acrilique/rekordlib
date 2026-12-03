@@ -294,6 +294,42 @@ test "usage: columns from your own bands" {
     try testing.expectEqual(detail_len, built.analysis.detail_mono.?.len);
 }
 
+test "usage: a beat grid from the audio" {
+    const alloc = testing.allocator;
+
+    const left = try makeTone(alloc);
+    defer alloc.free(left);
+    const right = left;
+    const sample_count = left.len;
+    var columns: rekordlib.anlz.WaveformColumns = .{};
+
+    // usage: begin
+    // The same PCM as buildColumnsFromPcm takes. `.tempo_range` is Rekordbox's
+    // BPM Range preference, 70-180 unless you say otherwise.
+    var grid = try rekordlib.anlz.buildBeatgridFromPcm(
+        alloc,
+        .{ .planar = .{ .left = left, .right = right } },
+        .{},
+    );
+    defer grid.deinit(alloc);
+
+    var input = try rekordlib.anlz.buildAnalysis(alloc, .{
+        .sample_rate = 44_100,
+        .sample_count = sample_count,
+        // Written as it is; `beatgrid` and `tempo` are not read.
+        .analyzed_beatgrid = &grid,
+    }, &columns);
+    defer input.deinit();
+
+    // The track's BPM, for TrackInput.tempo. Zero: no beat was found.
+    const tempo = grid.tempo;
+    // usage: end
+
+    // The tempo and the grid come together or not at all.
+    try testing.expectEqual(tempo > 0, input.analysis.beats != null);
+    try testing.expectEqual(tempo > 0, input.analysis.beats_extended != null);
+}
+
 test "usage: change a playlist's entries" {
     const alloc = testing.allocator;
     const io = testing.io;

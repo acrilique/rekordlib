@@ -1315,6 +1315,43 @@ pub enum Pcm<'a> {
     },
 }
 
+/// The BPM range of the beat analysis, Rekordbox's Preferences > Analysis >
+/// BPM Range: a tempo found below the range is doubled into it, one above
+/// it halved. A tempo that doubling would carry past the range stays as
+/// found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TempoRange {
+    /// Rekordbox's default.
+    #[default]
+    Bpm70To180,
+    Bpm48To95,
+    Bpm58To115,
+    Bpm68To135,
+    Bpm78To155,
+    Bpm88To175,
+    Bpm98To195,
+    Bpm108To215,
+    Bpm118To235,
+    Bpm128To255,
+}
+
+impl TempoRange {
+    fn raw(self) -> sys::rl_tempo_range {
+        match self {
+            TempoRange::Bpm70To180 => sys::RL_TEMPO_RANGE_70_180,
+            TempoRange::Bpm48To95 => sys::RL_TEMPO_RANGE_48_95,
+            TempoRange::Bpm58To115 => sys::RL_TEMPO_RANGE_58_115,
+            TempoRange::Bpm68To135 => sys::RL_TEMPO_RANGE_68_135,
+            TempoRange::Bpm78To155 => sys::RL_TEMPO_RANGE_78_155,
+            TempoRange::Bpm88To175 => sys::RL_TEMPO_RANGE_88_175,
+            TempoRange::Bpm98To195 => sys::RL_TEMPO_RANGE_98_195,
+            TempoRange::Bpm108To215 => sys::RL_TEMPO_RANGE_108_215,
+            TempoRange::Bpm118To235 => sys::RL_TEMPO_RANGE_118_235,
+            TempoRange::Bpm128To255 => sys::RL_TEMPO_RANGE_128_255,
+        }
+    }
+}
+
 /// One 150 Hz waveform column of another format: `low`, `mid` and `high`
 /// band energies, and `peak`, the column's overall amplitude or 0 to derive
 /// it from the bands.
@@ -1384,30 +1421,32 @@ fn with_performance_data<T>(
     })
 }
 
+/// The C view of `pcm`, borrowing its samples.
+fn raw_pcm(pcm: Pcm<'_>) -> Result<sys::rl_pcm> {
+    let (samples, right, layout) = match pcm {
+        Pcm::Mono(samples) => (samples, ptr::null(), sys::RL_PCM_MONO),
+        Pcm::Interleaved(samples) => (samples, ptr::null(), sys::RL_PCM_INTERLEAVED),
+        Pcm::Planar { left, right } => {
+            if left.len() != right.len() {
+                return Err(Error::invalid("the two channels differ in length"));
+            }
+            (left, right.as_ptr(), sys::RL_PCM_PLANAR)
+        }
+    };
+    Ok(sys::rl_pcm {
+        samples: samples.as_ptr(),
+        right,
+        len_samples: samples.len(),
+        layout,
+    })
+}
+
 impl Analysis {
     /// Builds an analysis from beats and cues and, with `pcm`, the
     /// waveforms analysed from it. Without `pcm` the analysis has no
     /// waveforms.
     pub fn build(pd: &PerformanceData<'_>, pcm: Option<Pcm<'_>>) -> Result<Analysis> {
-        let raw_pcm = match pcm {
-            None => None,
-            Some(Pcm::Mono(samples)) => Some((samples, ptr::null(), sys::RL_PCM_MONO)),
-            Some(Pcm::Interleaved(samples)) => {
-                Some((samples, ptr::null(), sys::RL_PCM_INTERLEAVED))
-            }
-            Some(Pcm::Planar { left, right }) => {
-                if left.len() != right.len() {
-                    return Err(Error::invalid("the two channels differ in length"));
-                }
-                Some((left, right.as_ptr(), sys::RL_PCM_PLANAR))
-            }
-        }
-        .map(|(samples, right, layout)| sys::rl_pcm {
-            samples: samples.as_ptr(),
-            right,
-            len_samples: samples.len(),
-            layout,
-        });
+        let raw_pcm = pcm.map(raw_pcm).transpose()?;
         let pcm_ptr = raw_pcm
             .as_ref()
             .map_or(ptr::null(), |pcm| pcm as *const sys::rl_pcm);
@@ -1417,6 +1456,35 @@ impl Analysis {
             check(unsafe { sys::rl_analysis_build(pd, pcm_ptr, &mut raw) })
         })?;
         Ok(Analysis { raw })
+    }
+
+    /// Like [`build`](Analysis::build), with the beat grid analysed from
+    /// `pcm` as well, the way Rekordbox's analysis lays it in its Normal
+    /// mode: one tempo and evenly spaced beats. The beat grid and the tempo
+    /// of `pd` are not read. Returns the analysis and the track tempo in
+    /// BPM, the value for the track's row; the tempo is 0, and the analysis
+    /// has no beat grid, when no beat was found.
+    pub fn build_with_beatgrid(
+        pd: &PerformanceData<'_>,
+        pcm: Pcm<'_>,
+        tempo_range: TempoRange,
+    ) -> Result<(Analysis, f64)> {
+        let raw_pcm = raw_pcm(pcm)?;
+        let mut tempo = 0.0;
+        let mut raw = ptr::null_mut();
+        // SAFETY: every pointer is borrowed for the call only.
+        with_performance_data(pd, |pd| {
+            check(unsafe {
+                sys::rl_analysis_build_with_beatgrid(
+                    pd,
+                    &raw_pcm,
+                    tempo_range.raw(),
+                    &mut tempo,
+                    &mut raw,
+                )
+            })
+        })?;
+        Ok((Analysis { raw }, tempo))
     }
 
     /// Like [`build`](Analysis::build), with waveforms approximated from

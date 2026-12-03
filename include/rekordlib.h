@@ -484,6 +484,31 @@ typedef struct rl_pcm {
  * The inputs are borrowed for the call only. */
 rl_status rl_analysis_build(const rl_performance_data *pd, const rl_pcm *pcm, rl_analysis **out);
 
+/* The BPM range of the beat analysis, Rekordbox's Preferences > Analysis >
+ * BPM Range: a tempo found below the range is doubled into it, one above it
+ * halved. A tempo that doubling would carry past the range stays as found. */
+typedef enum rl_tempo_range {
+    /* Rekordbox's default. */
+    RL_TEMPO_RANGE_70_180 = 1,
+    RL_TEMPO_RANGE_48_95 = 2,
+    RL_TEMPO_RANGE_58_115 = 3,
+    RL_TEMPO_RANGE_68_135 = 4,
+    RL_TEMPO_RANGE_78_155 = 5,
+    RL_TEMPO_RANGE_88_175 = 6,
+    RL_TEMPO_RANGE_98_195 = 7,
+    RL_TEMPO_RANGE_108_215 = 8,
+    RL_TEMPO_RANGE_118_235 = 9,
+    RL_TEMPO_RANGE_128_255 = 10
+} rl_tempo_range;
+
+/* Like rl_analysis_build, with the beat grid analysed from `pcm` as well,
+ * the way Rekordbox's analysis lays it in its Normal mode: one tempo and
+ * evenly spaced beats. The beat grid and the tempo of `pd` are not read.
+ * `*out_tempo`, when not NULL, receives the track tempo in BPM, the value
+ * for the track's row; it is 0, and the analysis has no beat grid, when no
+ * beat was found. */
+rl_status rl_analysis_build_with_beatgrid(const rl_performance_data *pd, const rl_pcm *pcm, rl_tempo_range tempo_range, double *out_tempo, rl_analysis **out);
+
 /* One 150 Hz waveform column of another format: band energies, 0 to 255. */
 typedef struct rl_band {
     uint8_t low;

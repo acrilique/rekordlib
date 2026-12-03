@@ -670,6 +670,26 @@ unsafe extern "C" {
         out: *mut *mut rl_analysis,
     ) -> rl_status;
 }
+pub const RL_TEMPO_RANGE_70_180: rl_tempo_range = 1;
+pub const RL_TEMPO_RANGE_48_95: rl_tempo_range = 2;
+pub const RL_TEMPO_RANGE_58_115: rl_tempo_range = 3;
+pub const RL_TEMPO_RANGE_68_135: rl_tempo_range = 4;
+pub const RL_TEMPO_RANGE_78_155: rl_tempo_range = 5;
+pub const RL_TEMPO_RANGE_88_175: rl_tempo_range = 6;
+pub const RL_TEMPO_RANGE_98_195: rl_tempo_range = 7;
+pub const RL_TEMPO_RANGE_108_215: rl_tempo_range = 8;
+pub const RL_TEMPO_RANGE_118_235: rl_tempo_range = 9;
+pub const RL_TEMPO_RANGE_128_255: rl_tempo_range = 10;
+pub type rl_tempo_range = ::core::ffi::c_uint;
+unsafe extern "C" {
+    pub fn rl_analysis_build_with_beatgrid(
+        pd: *const rl_performance_data,
+        pcm: *const rl_pcm,
+        tempo_range: rl_tempo_range,
+        out_tempo: *mut f64,
+        out: *mut *mut rl_analysis,
+    ) -> rl_status;
+}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct rl_band {

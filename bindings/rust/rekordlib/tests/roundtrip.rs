@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use rekordlib::{
     sys, Analysis, BeatMarker, CreateOptions, CueInput, Export, Pcm, PerformanceData,
-    PlaylistNodeId, Status, TrackId, TrackInput, TrackPatch, WaveformKind,
+    PlaylistNodeId, Status, TempoRange, TrackId, TrackInput, TrackPatch, WaveformKind,
 };
 
 const SAMPLE_RATE: u32 = 44_100;
@@ -259,4 +259,37 @@ fn an_artwork_id_names_its_files() {
     assert_eq!(spec.thumbnail_path, "/PIONEER/Artwork/00002/a21.jpg");
     assert_eq!(spec.ol_medium_path, "/PIONEER/Artwork/00002/b21_m.jpg");
     assert_eq!(spec.medium_size, (240, 240));
+}
+
+#[test]
+fn a_beat_grid_is_analysed_from_the_audio() {
+    // Six seconds of 150 BPM clicks: a decaying square burst every 17640
+    // frames.
+    let mut clicks = vec![0.0f32; 6 * 44_100];
+    let mut at = 6_000;
+    while at < clicks.len() {
+        for j in 0..4_410.min(clicks.len() - at) {
+            let level = 24_000 * (4_410 - j as i32) / 4_410;
+            let sample = if (j / 368) % 2 == 0 { level } else { -level };
+            clicks[at + j] = sample as f32 / 32768.0;
+        }
+        at += 17_640;
+    }
+    let pd = PerformanceData {
+        sample_rate: 44_100,
+        sample_count: clicks.len() as u64,
+        ..Default::default()
+    };
+
+    let (mut analysis, tempo) =
+        Analysis::build_with_beatgrid(&pd, Pcm::Mono(&clicks), TempoRange::default()).unwrap();
+    assert_eq!(tempo, 149.31);
+    let beats = analysis.beats().unwrap();
+    assert_eq!(beats.len(), 15);
+    assert_eq!(beats[0].time_ms, 139);
+
+    let (mut halved, tempo) =
+        Analysis::build_with_beatgrid(&pd, Pcm::Mono(&clicks), TempoRange::Bpm48To95).unwrap();
+    assert_eq!(tempo, 74.65);
+    assert_eq!(halved.beats().unwrap().len(), 8);
 }

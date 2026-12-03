@@ -1417,6 +1417,7 @@ test "serialized analysis carries every slot in Rekordbox's order" {
     const private: anlz.Kind = @fromBackingInt(@intCast(anlz.fourcc("PXYZ")));
 
     var beats = [1]anlz.Beat{.{ .beat_number = 1, .tempo = 12_800, .time = 0 }};
+    var micros = [1]u16{617};
     var hot = [1]anlz.Cue{.{ .hot_cue = 1, .time = 100 }};
     var memory = [2]anlz.Cue{ .{ .time = 200 }, .{ .time = 300 } };
     var hot_in_ext = [1]anlz.Cue{.{ .hot_cue = 4, .time = 400 }};
@@ -1443,7 +1444,12 @@ test "serialized analysis carries every slot in Rekordbox's order" {
         .memory_cues_extended = &.{},
         .cue_entry_header_size = 28,
         .vbr = .{ .data = "seek" },
-        .beats_extended = .{ .kind = pqt2, .header_data = "head", .content_data = "grid" },
+        .beats_extended = .{
+            .first = beats[0],
+            .last = beats[0],
+            .checksum = anlz.beatChecksum(&beats),
+            .micros = &micros,
+        },
         .song_structure = .{ .data = .{ .mood = .mid, .phrases = &phrases } },
         .preview_mono = &preview_mono,
         .tiny_preview = &tiny_preview,
@@ -1507,8 +1513,9 @@ test "serialized analysis carries every slot in Rekordbox's order" {
     try testing.expectEqual(@as(u32, 4), ext.sections[4].extended_cue_list.cues[1].hot_cue);
     try testing.expectEqual(anlz.CueListType.memory_cues, ext.sections[5].extended_cue_list.list_type);
     try testing.expectEqual(@as(usize, 0), ext.sections[5].extended_cue_list.cues.len);
-    try testing.expectEqualStrings("head", ext.sections[6].unknown.header_data);
-    try testing.expectEqualStrings("grid", ext.sections[6].unknown.content_data);
+    try testing.expectEqual(beats[0], ext.sections[6].extended_beat_grid.first);
+    try testing.expectEqual(@as(u32, 12_801), ext.sections[6].extended_beat_grid.checksum);
+    try testing.expectEqualSlices(u16, &micros, ext.sections[6].extended_beat_grid.micros);
     try testing.expectEqual(anlz.Mood.mid, ext.sections[9].song_structure.data.mood);
     try testing.expectEqualSlices(anlz.Phrase, &phrases, ext.sections[9].song_structure.data.phrases);
     try testing.expectEqualStrings("ext", ext.sections[10].unknown.content_data);
@@ -1624,7 +1631,14 @@ test "a parsed analysis reads the fixture's cues and phrases" {
     try testing.expectEqual(@as(usize, 2), analysis.hot_cues_extended.?.len);
     try testing.expectEqual(@as(usize, 0), analysis.memory_cues_extended.?.len);
     try testing.expectEqual(@as(u32, 28), analysis.cue_entry_header_size);
-    try testing.expectEqual(anlz.Kind.extended_beat_grid, analysis.beats_extended.?.kind);
+    // The extended grid mirrors the `.DAT` one beat for beat.
+    const grid = analysis.beats.?;
+    const extended = analysis.beats_extended.?;
+    try testing.expectEqual(grid.len, extended.micros.len);
+    try testing.expectEqual(grid[0], extended.first);
+    try testing.expectEqual(grid[grid.len - 1], extended.last);
+    try testing.expectEqual(anlz.beatChecksum(grid), extended.checksum);
+    for (extended.micros) |us| try testing.expect(us < 1000);
     try testing.expect(analysis.song_structure == null);
     // No `.2EX` was passed.
     try testing.expect(analysis.band3_detail == null);
@@ -1841,6 +1855,7 @@ test "an .EXT or .2EX section the fields cannot reproduce is kept verbatim" {
     var color_preview = [1]anlz.WaveformColorPreviewColumn{.{ .energy_low = 3 }};
     var phrases = [1]anlz.Phrase{.{ .index = 1, .beat = 1 }};
     var phrases2 = [1]anlz.Phrase{.{ .index = 2, .beat = 2 }};
+    var micros = [2]u16{ 250, 750 };
 
     const ext_sections = [_]anlz.Content{
         .{ .path = .{ .path = track_path } },
@@ -1857,8 +1872,9 @@ test "an .EXT or .2EX section the fields cannot reproduce is kept verbatim" {
         .{ .extended_cue_list = .{ .list_type = .memory_cues, .cues = &memory_extended } },
         .{ .extended_cue_list = .{ .list_type = .memory_cues, .cues = &memory_extended2 } }, // 6
         .{ .unknown = .{ .kind = private, .content_data = "private" } }, // 7: an unknown tag
-        .{ .unknown = .{ .kind = pqt2, .content_data = "grid" } },
-        .{ .unknown = .{ .kind = pqt2, .content_data = "grid2" } }, // 8: a second PQT2
+        .{ .extended_beat_grid = .{ .micros = &micros } },
+        // 8: a second PQT2, and one in a layout the type does not cover
+        .{ .unknown = .{ .kind = pqt2, .content_data = "grid2" } },
         .{ .waveform_color_detail = .{ .unknown = 9 } }, // 9: unknown
         .{ .waveform_color_detail = .{ .data = &color_detail } },
         .{ .waveform_color_detail = .{} }, // 10: a second one
@@ -1882,7 +1898,7 @@ test "an .EXT or .2EX section the fields cannot reproduce is kept verbatim" {
     try testing.expect(analysis.memory_cues == null);
     try testing.expectEqual(@as(u32, 30), analysis.hot_cues_extended.?[0].time);
     try testing.expectEqual(@as(u32, 50), analysis.memory_cues_extended.?[0].time);
-    try testing.expectEqualStrings("grid", analysis.beats_extended.?.content_data);
+    try testing.expectEqualSlices(u16, &micros, analysis.beats_extended.?.micros);
     try testing.expectEqualSlices(anlz.WaveformColorDetailColumn, &color_detail, analysis.color_detail.?);
     try testing.expectEqualSlices(anlz.WaveformColorPreviewColumn, &color_preview, analysis.color_preview.?);
     try testing.expectEqual(anlz.Mood.mid, analysis.song_structure.?.data.mood);
@@ -2402,4 +2418,193 @@ test "buildAnalysis copies the columns and leaves them with the caller" {
     });
     defer alloc.free(dat);
     try testing.expect(dat.len > 0);
+}
+
+/// One voice of a click track: every `period` frames from `first`, a
+/// burst of `burst` frames of a square wave with half period `half`,
+/// decaying linearly from `amp` (in `i16` units) to zero.
+const ClickVoice = struct {
+    period: usize,
+    first: usize,
+    burst: usize,
+    half: usize,
+    amp: i64,
+    left: bool = true,
+    right: bool = true,
+};
+
+const ClickTrack = struct {
+    left: []f32,
+    right: []f32,
+
+    /// Renders the voices from integers only, so the samples are exactly
+    /// the ones the `.grid` fixtures were analyzed from.
+    fn render(alloc: std.mem.Allocator, frames: usize, voices: []const ClickVoice) !ClickTrack {
+        const sums = try alloc.alloc([2]i64, frames);
+        defer alloc.free(sums);
+        @memset(sums, .{ 0, 0 });
+        for (voices) |voice| {
+            var at = voice.first;
+            while (at < frames) : (at += voice.period) {
+                for (0..@min(voice.burst, frames - at)) |j| {
+                    const level = @divTrunc(voice.amp * @as(i64, @intCast(voice.burst - j)), @as(i64, @intCast(voice.burst)));
+                    const sample = if ((j / voice.half) % 2 == 0) level else -level;
+                    if (voice.left) sums[at + j][0] += sample;
+                    if (voice.right) sums[at + j][1] += sample;
+                }
+            }
+        }
+        const left = try alloc.alloc(f32, frames);
+        errdefer alloc.free(left);
+        const right = try alloc.alloc(f32, frames);
+        for (sums, left, right) |sum, *l, *r| {
+            l.* = @as(f32, @floatFromInt(std.math.clamp(sum[0], -32768, 32767))) / 32768.0;
+            r.* = @as(f32, @floatFromInt(std.math.clamp(sum[1], -32768, 32767))) / 32768.0;
+        }
+        return .{ .left = left, .right = right };
+    }
+
+    fn deinit(track: *ClickTrack, alloc: std.mem.Allocator) void {
+        alloc.free(track.left);
+        alloc.free(track.right);
+    }
+};
+
+/// Checks `grid` against a `.grid` fixture: the grid the analyzer code of
+/// Rekordbox 6.8.6, run in an emulator, laid for the same samples — a
+/// `tempo count` line in centi-BPM, then one `number tempo ms us` line
+/// per beat.
+fn expectGridFixture(alloc: std.mem.Allocator, sub_path: []const u8, grid: *const anlz.AnalyzedBeatgrid) !void {
+    const text = try readFixture(alloc, sub_path);
+    defer alloc.free(text);
+    var lines = std.mem.tokenizeAny(u8, text, "\r\n");
+    var head = std.mem.tokenizeScalar(u8, lines.next().?, ' ');
+    const tempo = try std.fmt.parseInt(u32, head.next().?, 10);
+    const count = try std.fmt.parseInt(usize, head.next().?, 10);
+    try testing.expectEqual(@as(f64, @floatFromInt(tempo)) / 100.0, grid.tempo);
+    try testing.expectEqual(count, grid.beats.len);
+    try testing.expectEqual(count, grid.micros.len);
+    for (grid.beats, grid.micros) |beat, us| {
+        var fields = std.mem.tokenizeScalar(u8, lines.next().?, ' ');
+        try testing.expectEqual(try std.fmt.parseInt(u16, fields.next().?, 10), beat.beat_number);
+        try testing.expectEqual(try std.fmt.parseInt(u16, fields.next().?, 10), beat.tempo);
+        try testing.expectEqual(try std.fmt.parseInt(u32, fields.next().?, 10), beat.time);
+        try testing.expectEqual(try std.fmt.parseInt(u16, fields.next().?, 10), us);
+    }
+    try testing.expect(lines.next() == null);
+}
+
+const kick: ClickVoice = .{ .period = 17_640, .first = 6_000, .burst = 4_410, .half = 368, .amp = 24_000 };
+
+// Most tracks are a few seconds long to keep the debug-mode run short; the
+// analyzer settles on a grid from six seconds of clicks, a little off
+// the tempo it reaches with more audio. One runs forty seconds: only
+// then does the estimator's 32-beat window fill, and the second pass
+// have the sixteen beats it needs to look at the bars.
+test "buildBeatgridFromPcm lays the analyzer's grid beat for beat" {
+    const alloc = testing.allocator;
+    const cases = [_]struct {
+        fixture: []const u8,
+        range: anlz.TempoRange = .@"70-180",
+        seconds: usize = 6,
+        voices: []const ClickVoice,
+    }{
+        .{ .fixture = "beatgrid/kick150.grid", .voices = &.{kick} },
+        // A hat between the kicks, in the left channel only.
+        .{ .fixture = "beatgrid/kick120_hats.grid", .voices = &.{
+            .{ .period = 22_050, .first = 300, .burst = 4_410, .half = 368, .amp = 24_000 },
+            .{ .period = 22_050, .first = 11_325, .burst = 1_323, .half = 3, .amp = 8_000, .right = false },
+        } },
+        // 150 BPM lies above the 48-95 range and is halved into it.
+        .{ .fixture = "beatgrid/kick150_range48.grid", .range = .@"48-95", .voices = &.{kick} },
+        // A kick on one and a snare on three, over sixteenth hats: the
+        // first pass numbers the first beat 3, the second pass makes it 1.
+        .{ .fixture = "beatgrid/halfbar120.grid", .seconds = 40, .voices = &.{
+            .{ .period = 44_100, .first = 300, .burst = 4_410, .half = 368, .amp = 24_000 },
+            .{ .period = 44_100, .first = 22_350, .burst = 2_000, .half = 20, .amp = 16_000 },
+            .{ .period = 11_025, .first = 300, .burst = 600, .half = 3, .amp = 5_000 },
+        } },
+    };
+    for (cases) |case| {
+        var track = try ClickTrack.render(alloc, case.seconds * 44_100, case.voices);
+        defer track.deinit(alloc);
+        var grid = try anlz.buildBeatgridFromPcm(
+            alloc,
+            .{ .planar = .{ .left = track.left, .right = track.right } },
+            .{ .tempo_range = case.range },
+        );
+        defer grid.deinit(alloc);
+        try expectGridFixture(alloc, case.fixture, &grid);
+    }
+}
+
+test "buildBeatgridFromPcm finds no grid in silence or in a moment of audio" {
+    const alloc = testing.allocator;
+    const silence = try alloc.alloc(f32, 2 * 44_100);
+    defer alloc.free(silence);
+    @memset(silence, 0);
+    for ([_][]const f32{ silence, silence[0..1000], silence[0..1], silence[0..0] }) |samples| {
+        var grid = try anlz.buildBeatgridFromPcm(alloc, .{ .mono = samples }, .{});
+        defer grid.deinit(alloc);
+        try testing.expectEqual(@as(f64, 0), grid.tempo);
+        try testing.expectEqual(@as(usize, 0), grid.beats.len);
+        try testing.expectEqual(@as(usize, 0), grid.micros.len);
+    }
+    try testing.expectError(error.ChannelMismatch, anlz.buildBeatgridFromPcm(alloc, .{ .interleaved = silence[0..3] }, .{}));
+    try testing.expectError(error.ChannelMismatch, anlz.buildBeatgridFromPcm(alloc, .{ .planar = .{
+        .left = silence[0..4],
+        .right = silence[0..3],
+    } }, .{}));
+}
+
+test "an analyzed grid is written as PQTZ and PQT2" {
+    const alloc = testing.allocator;
+    // A grid as the analysis returns it; the writer does not look at
+    // where it came from.
+    var grid_beats = [3]anlz.Beat{
+        .{ .beat_number = 4, .tempo = 15_000, .time = 143 },
+        .{ .beat_number = 1, .tempo = 15_000, .time = 543 },
+        .{ .beat_number = 2, .tempo = 15_000, .time = 943 },
+    };
+    var grid_micros = [3]u16{ 696, 696, 697 };
+    const grid: anlz.AnalyzedBeatgrid = .{ .tempo = 150.0, .beats = &grid_beats, .micros = &grid_micros };
+
+    // The marker grid and the tempo are not read once a grid is given.
+    var built = try anlz.buildAnalysis(alloc, .{
+        .sample_rate = 44_100,
+        .sample_count = 88_200,
+        .tempo = 99.0,
+        .beatgrid = &.{ .{ .index = 0, .sample_offset = 0 }, .{ .index = 8, .sample_offset = 88_200 } },
+        .analyzed_beatgrid = &grid,
+    }, &.{});
+    defer built.deinit();
+    try testing.expectEqualSlices(anlz.Beat, grid.beats, built.analysis.beats.?);
+
+    var files = try anlz.serializeAnalysis(alloc, &built.analysis, "/Contents/kick.wav");
+    defer files.deinit(alloc);
+    var parsed = try anlz.parseAnalysis(alloc, files);
+    defer parsed.deinit();
+    const beats = parsed.analysis.beats.?;
+    const extended = parsed.analysis.beats_extended.?;
+    try testing.expectEqualSlices(anlz.Beat, grid.beats, beats);
+    try testing.expectEqualSlices(u16, grid.micros, extended.micros);
+    try testing.expectEqual(beats[0], extended.first);
+    try testing.expectEqual(beats[2], extended.last);
+    // (4 + 1 + 2) + 3 x 15000 + (143 + 543 + 943)
+    try testing.expectEqual(@as(u32, 46_636), extended.checksum);
+
+    // A grid whose halves differ in length is refused.
+    const lopsided: anlz.AnalyzedBeatgrid = .{ .tempo = 150.0, .beats = &grid_beats, .micros = grid_micros[0..2] };
+    try testing.expectError(error.BeatgridMismatch, anlz.buildAnalysis(alloc, .{
+        .sample_rate = 44_100,
+        .sample_count = 88_200,
+        .analyzed_beatgrid = &lopsided,
+    }, &.{}));
+
+    // An analysis without a grid has neither section.
+    const empty: anlz.AnalyzedBeatgrid = .{};
+    var bare = try anlz.buildAnalysis(alloc, .{ .sample_rate = 44_100, .sample_count = 0, .analyzed_beatgrid = &empty }, &.{});
+    defer bare.deinit();
+    try testing.expect(bare.analysis.beats == null);
+    try testing.expect(bare.analysis.beats_extended == null);
 }

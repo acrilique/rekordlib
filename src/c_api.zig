@@ -123,7 +123,7 @@ fn statusOf(err: anyerror) Status {
         error.NotATagCategory => .not_a_tag_category,
         error.DuplicateName => .duplicate_name,
         error.EmptyName => .empty_name,
-        error.InvalidIsrc, error.ChannelMismatch => .invalid_argument,
+        error.InvalidIsrc, error.ChannelMismatch, error.BeatgridMismatch => .invalid_argument,
         // What is left is the file system's: a missing file, a denied
         // access, a full disk.
         else => .io,
@@ -1155,8 +1155,13 @@ pub const Band = extern struct {
 };
 
 /// Joins `columns` and the performance data into an analysis object.
-/// `columns` stays the caller's.
-fn buildAnalysis(pd: *const PerformanceData, columns: *const anlz.WaveformColumns) anyerror!*Analysis {
+/// `columns` stays the caller's, and so does `grid`, which replaces the
+/// performance data's beat grid and tempo when given.
+fn buildAnalysis(
+    pd: *const PerformanceData,
+    columns: *const anlz.WaveformColumns,
+    grid: ?*const anlz.AnalyzedBeatgrid,
+) anyerror!*Analysis {
     if (pd.beatgrid == null and pd.len_beatgrid > 0) return error.NullBeatgrid;
     if (pd.cues == null and pd.len_cues > 0) return error.NullCues;
 
@@ -1184,6 +1189,7 @@ fn buildAnalysis(pd: *const PerformanceData, columns: *const anlz.WaveformColumn
         .sample_count = pd.sample_count,
         .tempo = if (pd.has_tempo) pd.tempo else null,
         .beatgrid = beatgrid,
+        .analyzed_beatgrid = grid,
         .main_cue = if (pd.has_main_cue) pd.main_cue else null,
         .cues = cues,
     }, columns);
@@ -1201,6 +1207,30 @@ fn buildFailure(err: anyerror) Status {
     };
 }
 
+/// The audio of a `Pcm`, checked.
+fn pcmInput(p: *const Pcm) error{ UnknownLayout, NullSamples, NullRight }!anlz.PcmInput {
+    const layout = std.enums.fromInt(PcmLayout, p.layout) orelse return error.UnknownLayout;
+    const samples: []const f32 = if (p.samples) |ptr| ptr[0..p.len_samples] else &.{};
+    if (samples.len != p.len_samples) return error.NullSamples;
+    return switch (layout) {
+        .mono => .{ .mono = samples },
+        .interleaved => .{ .interleaved = samples },
+        .planar => .{ .planar = .{
+            .left = samples,
+            .right = if (p.right) |ptr| ptr[0..p.len_samples] else return error.NullRight,
+        } },
+    };
+}
+
+fn pcmFailure(err: anyerror) Status {
+    return switch (err) {
+        error.UnknownLayout => invalid("unknown PCM layout"),
+        error.NullSamples => invalid("samples is NULL"),
+        error.NullRight => invalid("right is NULL"),
+        else => fail(null, err),
+    };
+}
+
 pub export fn rl_analysis_build(pd: ?*const PerformanceData, pcm: ?*const Pcm, out: ?*?*Analysis) Status {
     const o = out orelse return invalid("out is NULL");
     o.* = null;
@@ -1209,20 +1239,49 @@ pub export fn rl_analysis_build(pd: ?*const PerformanceData, pcm: ?*const Pcm, o
     var columns: anlz.WaveformColumns = .{};
     defer columns.deinit(gpa);
     if (pcm) |p| {
-        const layout = std.enums.fromInt(PcmLayout, p.layout) orelse return invalid("unknown PCM layout");
-        const samples: []const f32 = if (p.samples) |ptr| ptr[0..p.len_samples] else &.{};
-        if (samples.len != p.len_samples) return invalid("samples is NULL");
-        const input: anlz.PcmInput = switch (layout) {
-            .mono => .{ .mono = samples },
-            .interleaved => .{ .interleaved = samples },
-            .planar => .{ .planar = .{
-                .left = samples,
-                .right = if (p.right) |ptr| ptr[0..p.len_samples] else return invalid("right is NULL"),
-            } },
-        };
+        const input = pcmInput(p) catch |err| return pcmFailure(err);
         columns = anlz.buildColumnsFromPcm(gpa, input) catch |err| return fail(null, err);
     }
-    o.* = buildAnalysis(data, &columns) catch |err| return buildFailure(err);
+    o.* = buildAnalysis(data, &columns, null) catch |err| return buildFailure(err);
+    return .ok;
+}
+
+pub const TempoRange = enum(c_int) {
+    @"70_180" = 1,
+    @"48_95" = 2,
+    @"58_115" = 3,
+    @"68_135" = 4,
+    @"78_155" = 5,
+    @"88_175" = 6,
+    @"98_195" = 7,
+    @"108_215" = 8,
+    @"118_235" = 9,
+    @"128_255" = 10,
+};
+
+pub export fn rl_analysis_build_with_beatgrid(
+    pd: ?*const PerformanceData,
+    pcm: ?*const Pcm,
+    tempo_range: c_int,
+    out_tempo: ?*f64,
+    out: ?*?*Analysis,
+) Status {
+    const o = out orelse return invalid("out is NULL");
+    o.* = null;
+    if (out_tempo) |t| t.* = 0;
+    const data = pd orelse return invalid("performance data is NULL");
+    const p = pcm orelse return invalid("pcm is NULL");
+    const range = std.enums.fromInt(TempoRange, tempo_range) orelse return invalid("unknown tempo range");
+    const input = pcmInput(p) catch |err| return pcmFailure(err);
+
+    var columns = anlz.buildColumnsFromPcm(gpa, input) catch |err| return fail(null, err);
+    defer columns.deinit(gpa);
+    var grid = anlz.buildBeatgridFromPcm(gpa, input, .{
+        .tempo_range = @fromBackingInt(@intCast(@backingInt(range))),
+    }) catch |err| return fail(null, err);
+    defer grid.deinit(gpa);
+    o.* = buildAnalysis(data, &columns, &grid) catch |err| return buildFailure(err);
+    if (out_tempo) |t| t.* = grid.tempo;
     return .ok;
 }
 
@@ -1245,7 +1304,7 @@ pub export fn rl_analysis_build_from_bands(
     }
     var columns = anlz.buildColumnsFromBands(gpa, list) catch |err| return fail(null, err);
     defer columns.deinit(gpa);
-    o.* = buildAnalysis(data, &columns) catch |err| return buildFailure(err);
+    o.* = buildAnalysis(data, &columns, null) catch |err| return buildFailure(err);
     return .ok;
 }
 
@@ -1561,6 +1620,14 @@ comptime {
     }
     for (std.enums.values(PcmLayout)) |layout| {
         expectConstant("RL_PCM_" ++ upper(@tagName(layout)), @backingInt(layout));
+    }
+    for (std.enums.values(TempoRange)) |range| {
+        expectConstant("RL_TEMPO_RANGE_" ++ @tagName(range), @backingInt(range));
+        // The C values are the analysis' own.
+        const own = std.enums.fromInt(anlz.TempoRange, @backingInt(range)).?;
+        const bounds = own.bounds();
+        if (!std.mem.eql(u8, @tagName(range), std.fmt.comptimePrint("{d}_{d}", .{ bounds.low, bounds.high })))
+            @compileError("tempo range " ++ @tagName(range) ++ " names another range than the analysis");
     }
     for (bin.fieldsOf(de.TrackPatch), 0..) |f, i| {
         expectConstant("RL_PATCH_" ++ upper(f.name), patchBit(i));
