@@ -111,20 +111,23 @@ const FlushToZero = struct {
     }
 };
 
-// `MXCSR` only moves through memory.
+// `MXCSR` only moves through memory. The address goes in a named register:
+// the LLVM backend miscompiles an `"m"` input operand, and the self-hosted
+// one takes no `(%[ptr])` operand.
 fn readMxcsr() u32 {
-    var csr: u32 = undefined;
-    asm volatile ("stmxcsr %[csr]"
-        : [csr] "=m" (csr),
-    );
+    var csr: u32 = 0;
+    asm volatile ("stmxcsr (%%rax)"
+        :
+        : [ptr] "{rax}" (&csr),
+        : .{ .memory = true });
     return csr;
 }
 
 fn writeMxcsr(value: u32) void {
-    asm volatile ("ldmxcsr %[csr]"
+    asm volatile ("ldmxcsr (%%rax)"
         :
-        : [csr] "m" (value),
-    );
+        : [ptr] "{rax}" (&value),
+        : .{ .memory = true });
 }
 
 /// The driver's hand-off: the analyzer takes its samples as `i16`-ranged
